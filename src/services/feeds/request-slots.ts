@@ -4,6 +4,8 @@
  * @module services/feeds/request-slots
  */
 
+import { Turns } from '@/services/turns.js';
+
 const CALL_REQUESTS = 5;
 const CALL_REQUESTS_PER_HOST = 2;
 const PROCESS_REQUESTS = 10;
@@ -47,9 +49,11 @@ interface Applicant {
   readonly host: string;
 }
 
-/** Hands out the process's slots, first come first served among the requests that may go. */
+/** Hands out the process's slots: calls take turns, with those of their requests that may go. */
 export class RequestSlots {
   readonly #process = new RequestBudget(PROCESS_REQUESTS, PROCESS_REQUESTS_PER_HOST);
+  readonly #turns = new Turns();
+  /** In the order of arrival. */
   readonly #waiting: Applicant[] = [];
 
   /**
@@ -87,12 +91,11 @@ export class RequestSlots {
 
   /** Lets in every waiting request that now has room. Called again when another call joins one. */
   admit(): void {
-    for (const applicant of [...this.#waiting]) {
+    for (let next = this.#next(); next; next = this.#next()) {
+      const { applicant, budget } = next;
       const { grant, host } = applicant;
-      if (!this.#process.hasRoom(host)) continue;
-      const budget = [...applicant.budgets()].find((candidate) => candidate.hasRoom(host));
-      if (!budget) continue;
       this.#waiting.splice(this.#waiting.indexOf(applicant), 1);
+      this.#turns.take([budget]);
       this.#process.add(host);
       budget.add(host);
       grant(() => {
@@ -101,5 +104,17 @@ export class RequestSlots {
         this.admit();
       });
     }
+  }
+
+  /** The waiting request to go next, and the budget with room that it counts against. */
+  #next(): { applicant: Applicant; budget: RequestBudget } | undefined {
+    const able = this.#waiting
+      .filter(({ host }) => this.#process.hasRoom(host))
+      .flatMap((applicant) =>
+        [...applicant.budgets()]
+          .filter((budget) => budget.hasRoom(applicant.host))
+          .map((budget) => ({ applicant, budget })),
+      );
+    return this.#turns.next(able, ({ budget }) => [budget]);
   }
 }

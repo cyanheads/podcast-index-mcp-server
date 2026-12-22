@@ -212,14 +212,15 @@ export function placeAndTermsLine(
 const FEED_PROBLEMS: Readonly<Record<FeedFailureReason, string>> = {
   unreachable: 'its host did not answer in full within 10 seconds, or answered with an error',
   timed_out: 'there was no time left to read it',
-  too_large: 'it is over this server’s limit of 50 MB, 50,000 episodes or 10 seconds of parsing',
+  too_large:
+    'it is over this server’s limit of 50 MB, 50,000 episodes, a million characters in one episode or 10 seconds of parsing',
   truncated: 'the document broke off before its end',
   not_a_feed: 'its address returns something other than a podcast feed',
 };
 
 /** What each status of a feed says, for the schemas that carry one. */
 export const FEED_STATUS_TEXT =
-  'ok: read within the last 15 minutes. stale: an older copy, from read_at. Not read: unreachable (no full answer within 10 seconds, or an HTTP error), timed_out (this call’s 30 seconds ran out first), too_large (over 50 MB, 50,000 episodes or 10 seconds of parsing), truncated, not_a_feed.';
+  'ok: read within the last 15 minutes. stale: an older copy, from read_at. Not read: unreachable (no full answer within 10 seconds, or an HTTP error), timed_out (this call’s 30 seconds ran out first), too_large (over 50 MB, 50,000 episodes, a million characters in one episode or 10 seconds of parsing), truncated, not_a_feed.';
 
 /** A feed there is no copy of. */
 export type UnreadFeed = FeedFailure & { feedId: number };
@@ -303,7 +304,7 @@ export const transcriptSchema = z.object({
           reason: z
             .enum(TRANSCRIPT_FAILURE_REASONS)
             .describe(
-              'empty: it holds no text. unreadable: it is not a transcript. unreachable: no full answer within 10 seconds, or an HTTP error. timed_out: this call’s 30 seconds ran out first. too_large: over 10 MB or 10 seconds of parsing.',
+              'empty: it holds no text. unreadable: it is not a transcript. unreachable: no full answer within 10 seconds, or an HTTP error. timed_out: this call’s 30 seconds ran out first. too_large: over 10 MB, 250,000 captions or lines, or 10 seconds of parsing.',
             ),
         })
         .describe('One file.'),

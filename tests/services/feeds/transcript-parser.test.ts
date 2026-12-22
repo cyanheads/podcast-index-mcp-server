@@ -887,6 +887,43 @@ describe('passages', () => {
   });
 });
 
+describe('limits', () => {
+  const CUE = '00:01.000 --> 00:02.000\n';
+
+  it.each<[name: string, make: (count: number) => string]>([
+    ['lines of text', (count) => 'a\n'.repeat(count)],
+    ['captions', (count) => `WEBVTT\n\n${`${CUE}a\n\n`.repeat(count)}`],
+    ['words as JSON', (count) => `[${'{"text":"a"},'.repeat(count - 1)}{"text":"a"}]`],
+    ['paragraphs of HTML', (count) => '<p>a'.repeat(count)],
+  ])('a file may have 250,000 %s', (_name, make) => {
+    expect(parseTranscript(make(250_000)).ok).toBe(true);
+    expect(parseTranscript(make(250_001))).toEqual({ ok: false, reason: 'too_large' });
+  });
+
+  it('blank lines do not count', () => {
+    expect(text(`${'\n'.repeat(300_000)}a\n${' \n'.repeat(300_000)}b`)).toEqual([
+      [null, null, null, 'a b'],
+    ]);
+  });
+
+  it('a name before a colon is no speaker past 1,000 characters', () => {
+    const name = `Ada ${'Q'.repeat(996)}`;
+    const turn = (label: string) => `${label}: one\nBo Lin: two\n${label}: three\nBo Lin: four`;
+    expect(text(turn(name))[0]).toEqual([null, null, name, 'one']);
+    expect(text(turn(`${name}Q`))[0]?.[2]).toBeNull();
+  });
+
+  it.each<[name: string, make: (speaker: string) => string]>([
+    ['a voice tag', (speaker) => `WEBVTT\n\n${CUE}<v ${speaker}>a`],
+    ['JSON', (speaker) => JSON.stringify([{ speaker, text: 'a' }])],
+    ['a cite', (speaker) => `<cite>${speaker}:</cite><p>a</p>`],
+  ])('a file is unreadable when %s names a speaker in over 1,000 characters', (_name, make) => {
+    const speaker = 'Q'.repeat(1_000);
+    expect(parseTranscript(make(speaker))).toMatchObject({ ok: true, passages: [{ speaker }] });
+    expect(parseTranscript(make(`${speaker}Q`))).toEqual({ ok: false, reason: 'unreadable' });
+  });
+});
+
 describe('cost', () => {
   const cue = '00:01.000 --> 00:02.000\n';
 
@@ -923,6 +960,7 @@ describe('cost', () => {
       (size) => `WEBVTT\n\n${cue}Ab: x.\n${'ab cd,\nab: x\n'.repeat(size)}`,
       50,
     ],
+    ['a caption of many lines', (size) => `WEBVTT\n\n${cue}${'and a\n'.repeat(size)}x.`, 100],
     ['headings never closed', (size) => '<h2>A<p>b'.repeat(size), 100],
     ['cites never closed', (size) => '<cite>A'.repeat(size), 100],
     ['blank lines', (size) => `x${'\n'.repeat(size)}y`, 2_000],

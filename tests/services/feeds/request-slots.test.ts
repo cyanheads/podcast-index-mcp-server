@@ -109,6 +109,26 @@ describe('the process', () => {
   });
 });
 
+describe('a slot that comes free', () => {
+  it('goes to the call whose last one is longest ago, and in one call to the oldest request', async () => {
+    const line = new Line();
+    const [a, b, c] = [new RequestBudget(), new RequestBudget(), new RequestBudget()];
+    for (let i = 1; i <= 7; i++) void line.ask(`a${i}`, `a${i}.example`, a);
+    for (let i = 1; i <= 7; i++) void line.ask(`b${i}`, `b${i}.example`, b);
+    void line.ask('c1', 'c1.example', c);
+    void line.ask('c2', 'c2.example', c);
+    await settle();
+    expect(line.going.toSorted()).toEqual(
+      [1, 2, 3, 4, 5].flatMap((i) => [`a${i}`, `b${i}`]).toSorted(),
+    );
+    // Both calls have room again, and the third has waited behind their later requests.
+    await line.finish('a1', 'b1');
+    expect(line.going.slice(10)).toEqual(['c1', 'a6']);
+    await line.finish('a2', 'b2', 'a3');
+    expect(line.going.slice(12)).toEqual(['b6', 'c2', 'a7']);
+  });
+});
+
 describe('a request wanted by several calls', () => {
   it('goes as soon as one of them has room, and counts against that one', async () => {
     const line = new Line();

@@ -7,10 +7,13 @@
 import { threadId } from 'node:worker_threads';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 
-/** Imported by URL: Node runs this file as it is, and would not find `worker-client.js`. */
-const { serveWorker } = (await import(
-  new URL('../../src/services/worker-client.ts', import.meta.url).href
-)) as typeof import('@/services/worker-client.js');
+/** Imported by URL: Node runs this file as it is, and would not find `source.js`. */
+const { importSource } = (await import(
+  new URL('./source.ts', import.meta.url).href
+)) as typeof import('./source.js');
+const { serveWorker } = await importSource<typeof import('@/services/worker-client.js')>(
+  'services/worker-client.ts',
+);
 
 /** `gate` holds two cells: the worker sets the first when it arrives, the test the second to let it go on. */
 export type Script =

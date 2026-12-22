@@ -7,6 +7,7 @@
 
 import { HTML_ELEMENTS, type HtmlEvents, scanHtml } from '@/services/text/html.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
+import { TooLargeError } from '@/services/text/too-large-error.js';
 import { parseClock, parseSeconds } from './dates.js';
 import { isRecord, oneLine } from './decode.js';
 import {
@@ -16,6 +17,7 @@ import {
   captionLabelOf,
   clockTimes,
   labelOf,
+  MAX_NAME_CHARS,
   prefixOf,
   resolveSpeakers,
   timesOf,
@@ -24,19 +26,29 @@ import type { Passage, PassageCue, TranscriptFormat, TranscriptParseResult } fro
 
 const MAX_PASSAGE_S = 60;
 const MAX_PASSAGE_CHARS = 1200;
+/** Captions, words or lines, whichever the file separates. The most in 289 real files is 19,351. */
+const MAX_CUES = 250_000;
 
 /**
  * Parses a decoded transcript body. `empty` means a file without a word in it,
- * and `unreadable` one that is damaged or is not a transcript: a PDF, or a
- * login page where captions were declared.
+ * `unreadable` one that is damaged or is not a transcript: a PDF, or a login page
+ * where captions were declared, and `too_large` one past {@link MAX_CUES}.
  * @param declaredType The feed's `type` for the file, which settles what the text leaves open.
  */
 export function parseTranscript(text: string, declaredType = ''): TranscriptParseResult {
   const body = text.replace(/\r{1,2}\n|\r/g, '\n').trimStart();
   if (body === '') return { ok: false, reason: 'empty' };
   const format = detectFormat(body, declaredType);
-  const cues = format && READERS[format](body);
-  if (!cues) return { ok: false, reason: 'unreadable' };
+  let cues: Cue[] | undefined;
+  try {
+    cues = format && READERS[format](body);
+  } catch (error) {
+    if (error instanceof TooLargeError) return { ok: false, reason: 'too_large' };
+    throw error;
+  }
+  if (!format || !cues || cues.some(({ speaker = '' }) => speaker.length > MAX_NAME_CHARS)) {
+    return { ok: false, reason: 'unreadable' };
+  }
 
   // Captions and JSON always carry times or speakers, so words alone are some other page.
   const isSubstitute =
@@ -52,8 +64,7 @@ const READERS: Readonly<Record<TranscriptFormat, (body: string) => Cue[] | undef
   html: readHtml,
   json: readJson,
   srt: (body) => resolveSpeakers(readCaptions(body, false)),
-  text: (body) =>
-    resolveSpeakers(readLines([...linesOf(body)].map((line) => ({ text: oneLine(line) })))),
+  text: (body) => resolveSpeakers(readLines(readText(body))),
   vtt: (body) => resolveSpeakers(readCaptions(body, true)),
 };
 
@@ -80,6 +91,12 @@ function* linesOf(text: string): Generator<string> {
     from = end + 1;
   }
   yield text.slice(from);
+}
+
+/** @throws {TooLargeError} Past {@link MAX_CUES}. */
+function addCue(cues: Cue[], cue: Cue): void {
+  if (cues.length === MAX_CUES) throw new TooLargeError();
+  cues.push(cue);
 }
 
 // WebVTT and SRT
@@ -146,17 +163,18 @@ function pushVoices(cues: Cue[], timing: CueTimes, caption: string, isPunctuated
   const push = (end: number) => {
     const raw = caption.slice(from, end).replace(/<br[\s/]*>/gi, '\n');
     let cue: Cue | undefined;
+    let before = isPunctuated ? cues.at(-1)?.text : undefined;
     for (const line of linesOf(raw.replace(CAPTION_MARKUP, ''))) {
       const text = oneLine(line);
       if (!text) continue;
-      const before = isPunctuated ? cues.at(-1)?.text : undefined;
       const label = speaker === undefined ? captionLabelOf(text, before) : undefined;
       if (cue && !label) {
         cue.text += ` ${text}`;
       } else {
         cue = { ...timing, label, speaker, text };
-        cues.push(cue);
+        addCue(cues, cue);
       }
+      if (isPunctuated) before = text;
     }
   };
   for (const voice of caption.matchAll(VOICE)) {
@@ -186,7 +204,7 @@ function readJson(body: string): Cue[] | undefined {
     const { speaker } = entry;
     const text = entry.body ?? entry.text;
     if (typeof text !== 'string') continue;
-    cues.push({
+    addCue(cues, {
       ...timesOf(
         parseSeconds(entry.startTime ?? entry.start),
         parseSeconds(entry.endTime ?? entry.end),
@@ -302,7 +320,7 @@ class HtmlTranscript implements HtmlEvents {
       // A heading is said by nobody, and leaves a speaker already named to the words below it.
       const speaker = this.#isHeading ? '' : this.#speaker;
       const label = speaker === undefined && !this.#isWord ? prefixOf(text) : undefined;
-      this.#cues.push({ label, speaker, startS: this.#startS, text });
+      addCue(this.#cues, { label, speaker, startS: this.#startS, text });
       if (!this.#isHeading) this.#speaker = undefined;
       this.#startS = undefined;
     }
@@ -319,7 +337,17 @@ const TIME_FIRST = new RegExp(`^(?:[[(] ?${CLOCK_RANGE} ?[\\])](?:$|[ :-]+)|${CL
 /** `00:04 text`. A sentence can begin with a time of day, so one such line proves nothing. */
 const BARE_TIME_FIRST = new RegExp(`^${CLOCK_RANGE}[ :-]+(?=\\D)(.*)$`);
 
-/** @param lines Each on one line already; blank ones are ignored. */
+/** Every line but the blank ones. */
+function readText(body: string): Cue[] {
+  const lines: Cue[] = [];
+  for (const line of linesOf(body)) {
+    const text = oneLine(line);
+    if (text) addCue(lines, { text });
+  }
+  return lines;
+}
+
+/** @param lines Each on one line already. */
 function readLines(lines: readonly Pick<Cue, 'speaker' | 'text'>[]): Cue[] {
   const hasBareTimes = lines.filter(({ text }) => BARE_TIME_FIRST.test(text)).length > 1;
   const cues: Cue[] = [];

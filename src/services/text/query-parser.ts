@@ -6,7 +6,7 @@
  */
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import { type FoldedText, foldKey, isSearchable, unifyForms } from './normalize.js';
+import { type FoldedText, foldKey, isSearchable, tokensBefore, unifyForms } from './normalize.js';
 
 const MAX_TERMS = 32;
 const MAX_CHARACTERS = 1_000;
@@ -161,7 +161,8 @@ export function toFts5(
 }
 
 /** Whether a folded term, or a phrase of them, occurs in a field. */
-export const holds = (field: FoldedText, term: string) => field.text.includes(` ${term} `);
+export const holds = ({ text }: Pick<FoldedText, 'text'>, term: string) =>
+  text.includes(` ${term} `);
 
 /**
  * Whether a record matches. Different terms may match in different fields, a phrase
@@ -169,25 +170,15 @@ export const holds = (field: FoldedText, term: string) => field.text.includes(` 
  */
 export function matchesText(
   { groups, excluded }: QueryTerms,
-  fields: readonly FoldedText[],
+  fields: readonly Pick<FoldedText, 'text'>[],
 ): boolean {
   const present = (term: string) => fields.some((field) => holds(field, term));
   return groups.every((group) => group.some(present)) && !excluded.some(present);
 }
 
-/** Where a folded term first occurs, as an offset into the original text. */
-export function findTerm(field: FoldedText, term: string): number | undefined {
-  const at = field.text.indexOf(` ${term} `);
-  if (at === -1) return;
-  let token = 0;
-  for (let i = field.text.indexOf(' '); i < at; i = field.text.indexOf(' ', i + 1)) token++;
-  return field.offsets[token];
-}
-
-/** Where the earliest of these terms begins in the original text. */
+/** Where the earliest of these folded terms begins in the original text. */
 export function firstTerm(field: FoldedText, terms: readonly string[]): number | undefined {
-  const offsets = terms
-    .filter((term) => holds(field, term))
-    .map((term) => findTerm(field, term) ?? 0);
-  return offsets.length > 0 ? Math.min(...offsets) : undefined;
+  const { text } = field;
+  const found = terms.map((term) => text.indexOf(` ${term} `)).filter((at) => at !== -1);
+  return found.length > 0 ? field.offsetOf(tokensBefore(text, Math.min(...found))) : undefined;
 }

@@ -89,7 +89,7 @@ One paragraph. Anything longer belongs in the published skill.
 `services/text/query-parser.ts` produces `{ groups: string[][], excluded: string[], title?: string, rereadings: string[] }`. Terms are folded. `title` is the whole folded query, set only for plain words or one phrase, for the exact-title rule. `rereadings` are the notice sentences for a query read other than as written. Two back ends consume it:
 
 - `toFts5()`: every term becomes a quoted FTS5 string, and `AND`/`OR` are emitted as a balanced binary tree. The caller's text never reaches `MATCH` as syntax.
-- `matchesText()`: for episodes and transcripts. Text is folded to `" tok tok tok "` and each term is an `includes(" term ")`, which is linear. The folder also returns each token's offset in the original text, so a match can be placed in an excerpt or at a cue's time.
+- `matchesText()`: for episodes and transcripts. Text is folded to `" tok tok tok "` and each term is an `includes(" term ")`, which is linear. The earliest match is then placed in the original text, for its excerpt or its cue's time: the text is halved, and the half that holds it folded again, until 64 characters are left to fold one by one.
 
 The two agree on fields as well: different terms may match in different fields, a phrase matches inside one field, and an excluded term counts in any field.
 
@@ -137,7 +137,7 @@ export function resolveLimit(ctx: Context, o: { tool: string; field: string; req
 | Text | Rendering | Why it is safe and lossless |
 |:-----|:----------|:----------------------------|
 | One-line values (titles, names, labels, categories, chapter titles) | `escapeMarkdownInline()`. Runs of whitespace and control characters are collapsed to one space when the value is loaded or parsed, so both surfaces agree and a heading cannot be broken | Parses back to the exact string |
-| Blocks (descriptions, notes, excerpts, passages) | `markdown().codeBlock(text, 'text')`, whose fence outgrows any backtick run in the text. Line endings are normalized to LF at parse time | Verbatim; nothing inside a fence runs as markup |
+| Blocks (descriptions, notes, excerpts, passages) | `markdown().codeBlock(text, 'text')`, whose fence outgrows any backtick run in the text. Line endings are normalized to LF at parse time, and every control character but the tab is dropped, those written as entities included | Verbatim; nothing inside a fence runs as markup |
 | Images (`image_url`) | `markdownImage('Artwork', url)` | The image shows as an image, and the URL reads back byte for byte. A URL that is not http(s) falls back to literal text |
 | Links (pages, feeds, audio, transcripts, chapters, funding) | `markdownLink(label, url)` | Same |
 | Values to send back (`episode`, `feed_id`, `deferred`) | `markdown().inlineCode(value)`, which sizes its delimiter past any backtick in the value | Copied without escapes. A GUID's whitespace and control characters are collapsed when the feed is parsed, and an incoming reference gets the same treatment, so the two always compare equal |
@@ -159,7 +159,7 @@ Contracts are declared inline on each tool and raised with `throw ctx.fail(...)`
 
 | Reason | Code | When | Recovery | Retryable |
 |:-------|:-----|:-----|:---------|:----------|
-| `catalog_not_ready` | `ServiceUnavailable` | No complete catalog store exists yet | `Build the catalog on the machine that runs this server with "npx -y @cyanheads/podcast-index-mcp-server mirror init", setting the same PODCAST_INDEX_DATA_DIR if the server has one, or for a container with "docker exec <container> bun dist/index.js mirror init". It downloads 1.9 GB and needs 13 GB of free disk. Then call this tool again; podcast_list_reference with topic coverage shows whether a build is running.` | no |
+| `catalog_not_ready` | `ServiceUnavailable` | No complete catalog store exists yet, or the one there cannot be read. For the second, the recovery names `mirror verify` instead | `Build the catalog on the machine that runs this server with "npx -y @cyanheads/podcast-index-mcp-server mirror init", setting the same PODCAST_INDEX_DATA_DIR if the server has one, or for a container with "docker exec <container> bun dist/index.js mirror init". It downloads 1.9 GB and needs 13 GB of free disk. Then call this tool again; podcast_list_reference with topic coverage shows whether a build is running.` | no |
 | `search_timed_out` | `Timeout` | A catalog query, its wait for a free search worker included, passed 10 s. The message says whether it ran or only waited | `podcast_search_shows`: `Call the tool again. If it repeats, use less common words, add a category or language, or use a smaller offset.` Every other tool: `The catalog is busy. Call the tool again in a few seconds.` | yes |
 | `invalid_query` | `ValidationError` | No word to search for, over 32 terms, or over 1,000 characters | `Send up to 32 plain words or "quoted phrases", with OR between alternatives and -word to exclude.` | no |
 | `invalid_date` | `ValidationError` | Unreadable date, or a start after its end | `Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with the start on or before the end.` `podcast_search_shows`, which takes no end date, stops after `YYYY` | no |
@@ -424,10 +424,10 @@ Output, one flat object: `topic`, `rows?: { value, shows }[]` with `total?` and 
 | `CatalogService` (`services/catalog/`) | The store's read side, on a pool of two worker threads | All tools |
 | `CatalogBuilder` (`services/catalog/build/`) | Download, unpack, load, publish; its own process | CLI, schedule |
 | `FeedService` (`services/feeds/`) | Feed, transcript and chapter reads (`PublisherFiles`, with the limits in `request-slots.ts`); one worker thread that parses, caches and searches (`FeedIndex`) | The five live tools |
-| `services/text/` | Folding, query parser, matchers. Pure functions | Both |
-| `WorkerClient` (`services/worker-client.ts`) | Request/response over `node:worker_threads` with queue, deadline, cancel and respawn | Both services |
+| `services/text/` | Folding, query parser, matchers, language values, publishers’ HTML and links. Pure functions | Both |
+| `WorkerClient` (`services/worker-client.ts`) | Request/response over `node:worker_threads` with queue, turns, deadline, cancel and respawn | Both services |
 
-**`WorkerClient` rules.** The queue lives on the main thread and a worker holds one request at a time. A request whose deadline passes or whose caller cancels while queued is dropped without running. A worker that has run one request for 10 s is terminated and replaced; the requests queued behind it go to the replacement. The clock starts when the worker takes the request, so a long queue never gets a healthy worker killed.
+**`WorkerClient` rules.** The queue lives on the main thread and a worker holds one request at a time. Calls take turns (`services/turns.ts`): the next request is one of the call whose last turn is longest ago, a call that has had none goes before those, and the requests of one call keep their order. A request several calls want goes in the turn of any of them. A request that names no call, which is every request to the catalog, goes in the order of arrival. A request whose deadline passes or whose caller cancels while queued is dropped without running. A worker that has run one request for 10 s is terminated and replaced; the requests queued behind it go to the replacement. The clock starts when the worker takes the request, so a long queue never gets a healthy worker killed.
 
 ### Catalog store
 
@@ -479,7 +479,7 @@ With `W` the FTS expression, plus joins to `facts` for the date and episode filt
 
 **Where it runs.** Two worker threads, each with one read-only connection and a 64 MB page cache, behind one FIFO queue. The serving thread never calls SQLite.
 
-**When it is busy.** The ninth caller at once waits for four rounds. For ordinary queries that is about 0.1 s, and for nine `podcast` queries with a date filter 4.4 s. When all nine ask for the slowest page there is, the last answer comes at 7 s on Bun and would come at 14 s on Node, so the last three on Node get `search_timed_out`.
+**When it is busy.** The ninth caller at once waits for four rounds. For ordinary queries that is about 0.1 s. One that has waited 10 s gets `search_timed_out`, whose message says it never ran.
 
 **How a slow query is bounded.** Neither driver can interrupt a running statement, and `worker.terminate()` takes effect only when the statement returns (measured on both runtimes; the main loop kept running). So the design keeps every statement short, and:
 
@@ -541,7 +541,7 @@ A failure or kill before the pointer is written leaves `current.json` untouched,
 | `refresh` | The same build; the name for scheduled use | same |
 | `verify` | Prints snapshot date, shows and file; runs `PRAGMA integrity_check`, which has FTS5 check its own index too | 1 when there is no store or a check fails |
 
-`package.json` gains `mirror:init`, `mirror:refresh` and `mirror:verify`, each running `./dist/index.js mirror …`.
+The `package.json` scripts `mirror:init`, `mirror:refresh` and `mirror:verify` each run `./dist/index.js mirror …` from a built checkout.
 
 ### Scheduled refresh
 
@@ -561,8 +561,20 @@ With `PODCAST_INDEX_REFRESH_CRON` set, `setup()` schedules the build process thr
 - The server fetches only addresses it found itself: a feed URL from the catalog, or a transcript or chapter URL from that feed. No tool takes a URL to fetch, so a feed URL missing from the catalog is a miss.
 - Every one of those addresses was written by a stranger. All go through `fetchWithTimeout` with `rejectPrivateIPs: true`, which re-checks each redirect and stops after five. Only `http:` and `https:` are allowed.
 - **`services/public-fetch.ts` is the one caller of `fetchWithTimeout`.** `createPublicFetch({ rejectPrivateIPs })` returns a function that resolves to the response for a 2xx, and to a bodiless 304 response where `fetchWithTimeout` throws an `McpError` with `data.status === 304` (sent with `expectedStatuses: [304]`, so it logs at debug). Every other error passes through, logged at debug and without the response body: the caller decides what a status means, and an error page can be a whole feed, its owner's address included. The timeout covers the body as well as the headers, but not the name lookup that `rejectPrivateIPs` makes first, so `PublisherFiles` stops waiting at its own 10 s whatever the request is doing. Each request sends `User-Agent: podcast-index-mcp-server/<version>`.
-- **Body caps count unpacked bytes.** The body is read as a stream after decompression and canceled at the cap: 50 MB for a feed, 10 MB for a transcript, 1 MB for chapters. A capped body is `too_large`, never parsed. So is a feed with more than 50,000 episodes, or 10,000 fields in one item: the longest real feed lists 9,156, and 50 MB of empty elements would otherwise take 1.9 GB as objects.
-- **Limits.** One call has at most five requests going at once and two to one host. The whole process has ten and four, first come first served, so many callers together cannot flood a podcast host or fill memory. A slot is held until the worker has parsed the body, so at most ten bodies are ever in memory: 500 MB if every one is at the cap, a few tens of MB in practice. The host counted is the one in the file's own address: where feeds redirect to one other host, only the process-wide ten bounds what reaches it. Waiting for a slot counts against the call's 30 s, and what is still waiting then is `timed_out`.
+- **A packed body is unpacked only as far as it is read.** Node's `fetch` does that itself. Bun's unpacks a body as it arrives, read or not, so on Bun the request asks for packed bodies (`decompress: false`, with `Accept-Encoding: gzip, deflate, br`) and `services/unpack-body.ts` undoes `Content-Encoding` with `node:zlib` as the caller reads: gzip, deflate with or without its header, br and zstd, up to five in a row, a zstd window of at most 8 MB. A body under an unknown coding stays packed. One that is damaged or cut off fails like a broken connection. The request's timeout and the caller's cancel end the unpacking too.
+- **Body caps count unpacked bytes.** The body is read as a stream after decompression and canceled at the cap: 50 MB for a feed, 10 MB for a transcript, 1 MB for chapters. A capped body is `too_large`, never parsed.
+- **Content caps.** What a document holds is capped too, since objects take many times the memory of their text and a reply repeats a show's title and credits for each episode. A document past one is `too_large` as a whole, so nothing is cut without a word. Each is far above anything seen in 86 real feeds with 27,642 episodes and 289 real transcripts:
+
+  | Cap | Most seen |
+  |:----|:----------|
+  | 50,000 episodes in a feed | 9,156, in the whole catalog |
+  | 10,000 fields in one item, 256 attributes on one element | A few dozen |
+  | 10,000 characters in a value of one line: a title, a name, an address | 336 |
+  | 1,000,000 characters in one episode, notes included, or in what a show says of itself | 30,848 |
+  | 250,000 captions, words or lines in a transcript | 19,351 |
+
+  Values are measured as they are kept, so a picture written into the notes counts for nothing. A language over 100 characters is left out. A speaker over 1,000 is no name: words before a colon stay in the text, and a file that marks one is `unreadable`. The longest of 23,682 real ones has 41.
+- **Limits.** One call has at most five requests going at once and two to one host. The whole process has ten and four, for which calls take turns as they do at the worker, so many callers together cannot flood a podcast host or fill memory. A slot is held until the worker has parsed the body, so at most ten bodies are ever in memory: 500 MB if every one is at the cap, a few tens of MB in practice. The host counted is the one in the file's own address: where feeds redirect to one other host, only the process-wide ten bounds what reaches it. Waiting for a slot counts against the call's 30 s, and what is still waiting then is `timed_out`.
 - One retry after 500 ms for a network failure, a 5xx or a truncated document. A request that takes its whole 10 s is `unreachable` and is not retried, nor is a 5xx with `Retry-After`. Only the call's own 30 s make a file `timed_out`: a caller told that there was no time would split the call, which does nothing for a silent host.
 - **Shared reads.** Calls that want the same address while it is being read share one request. It keeps its own 10 s timeout and is aborted only when every caller waiting on it has gone, so one caller's cancel never fails another's read. It may start as soon as any of those calls has room in its limits.
 - **Conditional reads.** `If-None-Match` and `If-Modified-Since` go out when the cached copy has validators. A 304 marks the copy fresh; if it was evicted meanwhile, the feed is read again without validators.
@@ -574,10 +586,10 @@ Held in the feed worker: parsed feeds, up to 128 MB, least recently used out fir
 Each feed is handled on its own, start to finish:
 
 1. The main thread asks the worker the call's question about one feed. A fresh copy answers it: the feed's counts and its first `offset + limit` matching rows in the requested order, or only the page itself when the call has one feed.
-2. Without one, the main thread fetches the feed and transfers the body as an `ArrayBuffer` (no copy), with the questions of every call waiting on it. The worker parses it once and answers them all, so nothing depends on the feed still being cached a moment later.
+2. Without one, the main thread fetches the feed and transfers the body as an `ArrayBuffer` (no copy), with the questions of every call waiting on it by the time the worker is free to take it. The worker parses it once and answers them all, so nothing depends on the feed still being cached a moment later.
 3. When every feed has answered or failed, the main thread merges the sorted lists and cuts the page.
 
-A call therefore never needs its 25 feeds in memory together, so a call over large feeds cannot evict its own, and a slow feed holds up only its own row. `podcast_get_episodes`, transcripts and chapters follow the same shape, one file per request, and an episode's files are read as soon as its own feed has answered. A document that breaks its parser, or the worker itself, costs its own file only, and the fault is logged as an error without the message, which could quote the document. A worker that dies was most likely out of memory, so its file is `too_large`.
+A call therefore never needs its 25 feeds in memory together, so a call over large feeds cannot evict its own, and a slow feed holds up only its own row. What a call asks of a copy first waits for the one file the worker has, and for no later file of another call. `podcast_get_episodes`, transcripts and chapters follow the same shape, one file per request, and an episode's files are read as soon as its own feed has answered. A document that breaks its parser, or the worker itself, costs its own file only, and the fault is logged as an error without the message, which could quote the document. A worker that dies was most likely out of memory, so its file is `too_large`.
 
 ### Parse
 
@@ -592,7 +604,7 @@ A call therefore never needs its 25 feeds in memory together, so a call over lar
 - **Notes** are the longest of `content:encoded`, `description` and `itunes:summary`, converted from HTML to Markdown. Links, images, lists, headings and emphasis survive.
 - Dates are parsed by one RFC 822 / ISO 8601 function, since `Date.parse` differs between engines. Durations accept seconds, `MM:SS` and `HH:MM:SS`; anything else is absent.
 
-**Bounds.** Parsing is linear in the body and capped at 50 MB. Elements nested past 256 levels end the parse as `not_a_feed`. The HTML-to-Markdown converter appends to a list and tracks pending whitespace and line breaks in variables. It must never re-read its accumulated output: a version that did took 33 s on 200,000 `<br>` tags, and this one takes 0.1 s. A pending space is written before a link opens. A document that still takes the worker 10 s, to parse or to answer from, is reported as `too_large`, since another call would end the same way. The worker is replaced under the `WorkerClient` rules; its cache is lost.
+**Bounds.** Parsing is linear in the body and capped at 50 MB. Elements nested past 256 levels end the parse as `not_a_feed`. The HTML-to-Markdown converter appends to a list and tracks pending whitespace and line breaks in variables. It must never re-read its accumulated output. A pending space is written before a link opens. A document that still takes the worker 10 s, to parse or to answer from, is reported as `too_large`, since another call would end the same way. The worker is replaced under the `WorkerClient` rules; its cache is lost, so a feed another call asks for next is read again. A file that took all of that time, or the worker itself, is left alone for as long as a copy of it would be fresh, whatever is asked of it and whether or not its caller waited for the end: until then it is `too_large` without a request. No other failure is remembered. A search matches the show's credits once, for all the episodes that have none of their own. Workers get no heap limit (`resourceLimits`): Bun ignores one, and Node does not hold every allocation to it. The caps above bound the memory instead.
 
 **Loading the worker.** `new Worker(new URL('./feed-worker.js', import.meta.url))`, a plain file beside the module, resolves from `dist/`, an installed package, and an unpacked `.mcpb` on both runtimes. Under tests the client picks `.ts` when its own URL ends in `.ts`. That works on Bun, which `bun run test` uses; Node does not map the `.js` specifiers inside a worker to `.ts` files, so Node is covered by a smoke test against `dist/`. Workers write nothing to stdout, which on stdio is the protocol channel.
 
@@ -629,9 +641,9 @@ Each goes into `server.json` and `manifest.json` (`user_config` plus `mcp_config
 | Network | `FeedService` and the downloader take the function `createPublicFetch` returns. Tests install `createFetchMock` as the global `fetch` and build it with `rejectPrivateIPs: false`, so status mapping, redirects and timeouts are the real ones and no test makes a DNS lookup. One test asserts that production turns the guard on |
 | Clock | Both take `now: () => number`, for freshness and default dates |
 | Filesystem | `CatalogService` and `CatalogBuilder` take the data directory, so tests use a temporary one. A script-built source database of about 200 synthetic rows covers every script, collision, blank and bad value |
-| Workers | The logic behind each worker is a plain class (`CatalogQueries`, `FeedIndex`) tested directly. `WorkerClient` has its own tests for deadline, cancel and respawn |
+| Workers | The logic behind each worker is a plain class (`CatalogQueries`, `FeedIndex`) tested directly. `WorkerClient` has its own tests for turns, deadline, cancel and respawn |
 
-Required cases: a build killed at each step leaves the old store serving, and the next run removes what it left; a second build is refused while the first is blocked in one long statement, and accepted after a SIGKILL; every page of a small store equals the same slice of a full ordering computed in JavaScript, for each sort, with pinned titles, at offsets inside, at and past them; the in-memory matcher and FTS5 agree on Latin, Hindi, Cyrillic, Greek, Arabic, Thai and Japanese text; a 25-feed call larger than the cache completes; two callers share one read and one of them cancels; a worker killed mid-parse fails only its own feed; words in separate passages give a zero with `no_match` counts; an invalid `PODCAST_INDEX_CLAMP_LIMITS` stops startup with the banner; a cut-off feed is `truncated`; an empty first transcript falls through to the second; a phrase crosses word-level segments; the limit switch in both positions; none of the dropped contact values appears in the store, a result or a log; `content[]`, parsed back, equals `structuredContent` for titles and notes holding Markdown, HTML and backtick runs; converter time doubles, not quadruples, when its input doubles.
+Required cases: a build killed at each step leaves the old store serving, and the next run removes what it left; a second build is refused while the first is blocked in one long statement, and accepted after a SIGKILL; every page of a small store equals the same slice of a full ordering computed in JavaScript, for each sort, with pinned titles, at offsets inside, at and past them; the in-memory matcher and FTS5 agree on Latin, Hindi, Cyrillic, Greek, Arabic, Thai and Japanese text; a 25-feed call larger than the cache completes; two callers share one read and one of them cancels; a worker killed mid-parse fails only its own feed, which is then left alone until a copy would no longer be fresh; a copy answers a second caller between two files of the first; words in separate passages give a zero with `no_match` counts; an invalid `PODCAST_INDEX_CLAMP_LIMITS` stops startup with the banner; a cut-off feed is `truncated`; an empty first transcript falls through to the second; a phrase crosses word-level segments; the limit switch in both positions; none of the dropped contact values appears in the store, a result or a log; `content[]`, parsed back, equals `structuredContent` for titles and notes holding Markdown, HTML and backtick runs; converter time doubles, not quadruples, when its input doubles.
 
 ## Measured Numbers
 
@@ -647,9 +659,9 @@ Apple M2 Max, 32 GB, NVMe. Bun 1.4.5 and Node 24.24.0. Source: the 2026-12-19 ca
 | Store size | 4.75 GB | 4.75 GB |
 
 - Peak disk is during the load: source 5.19 GB, sorter 3.2 GB, new store 4.2 GB. That is 12.6 GB, or 17.4 GB with a previous store in place.
-- The table is from the prototype on an idle machine. The finished builder produced the same 4.75 GB store on Bun with 314 s of CPU time and 724 MB resident, but took 1,663 s of wall time on the same machine with its memory exhausted and other work on the disk: 465 s to sort, 680 s to write rows and URL keys, 118 s to merge the text index, 348 s for the other indexes. `mirror verify` took 327 s (Node) and 414 s (Bun) under the same load.
-- A trial that read the source by ID in rank order took 512 s, 289 s of it random reads; batching those reads used 2.2 GB of memory. The sorted single pass replaced both.
-- In that trial, titles, authors, descriptions and links were 2.96 GB, and the FTS index 1.19 GB.
+- The table is from an idle machine. On the same machine with its memory exhausted and other work on the disk, a Bun build of the same store took 314 s of CPU time, 724 MB resident and 1,663 s of wall time: 465 s to sort, 680 s to write rows and URL keys, 118 s to merge the text index, 348 s for the other indexes. `mirror verify` took 327 s (Node) and 414 s (Bun) under that load.
+- Reading the source by ID in rank order, in place of the sorted single pass, took 512 s, 289 s of it random reads; batching those reads used 2.2 GB of memory.
+- Titles, authors, descriptions and links take 2.96 GB of the store, and the FTS index 1.19 GB.
 
 ### Queries
 
@@ -680,7 +692,7 @@ Milliseconds in the worker for the count and one page, repeated call, Bun. Fetch
 
 - Node takes about the same time on every row. The slowest class on both is a date-sorted page deep in 2 million matches, 1.1 s of CPU time.
 - Ranking the 2 million matches for `podcast` with `bm25()` took 1.3–4.9 s. The first page in stored order takes 0.2 ms and the exact count 73 ms.
-- These ran before the 25-show limit on exact titles; that limit only removes work.
+- The timings include pinning every exact title; the 25-show limit on pinned titles only removes work.
 - The worst zero-hit report takes about 4 s: 32 counts of a 2-million-match word (2.4 s) and seven dropped filters (1.6 s).
 - A category or language filter speeds up a common word (`podcast` 103 ms, with `sv` 79 ms, with `technology` 55 ms). A date filter slows it (396 ms), since each match is looked up in `facts`.
 
@@ -729,6 +741,8 @@ Milliseconds in the worker for the count and one page, repeated call, Bun. Fetch
 | An SQLite exclusive lock marks a running build | The system drops it when the process dies, however it dies, and it holds while one statement blocks the build for minutes | A lock file with a heartbeat, which the four-minute sort would let go stale |
 | Each feed is searched on its own and the pages merged | Memory is bounded by the cache and ten bodies, and failures stay per feed | One query over all of a call's feeds, which must then all fit at once |
 | Fetch limits are process-wide as well as per call | Many callers at once must not add up to a flood on one host or an exhausted heap | Per-call limits alone |
+| Calls take turns at the feed worker and at the request slots, the one served longest ago first | A call for one feed is answered between the files of a call for 25 | The order of arrival, and a second worker, which would split the cache |
+| A file that exhausted the worker is left alone for as long as a copy would be fresh | Asking again would end the same way, for any caller | Remembering the question too, which another question would get around |
 | A notice instead of an echo of the parsed input | The notice says what was changed. An echo adds about 1.1 KB to each tool's advertised schema and repeats what the caller just sent | A required `applied` object on every tool |
 | A truncated feed is a failure | A cut document still parses, and its missing episodes would read as "not released" | Serving what parsed |
 | Transcript failures fall through to the next format | Hosts serve empty files beside good ones | Trying only the preferred format |
@@ -739,7 +753,7 @@ Milliseconds in the worker for the count and one page, repeated call, Bun. Fetch
 
 ## Published Skill
 
-One: `skills/podcast-index-guide/SKILL.md`, for the agents that install this server, also served over MCP through `createApp({ skills: 'skills' })`. Each gate in it was checked against the running server. It covers what the instructions and descriptions leave out:
+One: `skills/podcast-index-guide/SKILL.md`, for the agents that install this server, also served over MCP through `createApp({ skills: 'skills' })`. It covers what the instructions and descriptions leave out:
 
 - **Scope:** no charts, shows live now, play counts, or search across every episode at once.
 - **Finding a guest:** gather likely shows first, then search their episodes for the quoted name and its other spellings. A show with no match may simply not list episodes that old: check `oldest_in_feed`.

@@ -65,11 +65,11 @@ export function searchPassages(
   const folded = passages.map(({ text }) => foldText(text));
 
   /** This passage and the next as one text, when one speaker says both and one of these terms runs across them. */
-  const joined = (index: number, running: readonly string[]): FoldedText | undefined => {
+  const joined = (index: number, running: readonly string[]): { text: string } | undefined => {
     const [here, next] = [folded[index], folded[index + 1]];
     if (running.length === 0 || !here || !next) return;
     if ((passages[index]?.speaker || '') !== (passages[index + 1]?.speaker || '')) return;
-    const text: FoldedText = { offsets: [], text: here.text + next.text.slice(1) };
+    const text = { text: here.text + next.text.slice(1) };
     const crosses = (term: string) => holds(text, term) && !holds(here, term) && !holds(next, term);
     return running.some(crosses) ? text : undefined;
   };

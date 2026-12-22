@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { baseLanguage, normalizeLanguage } from '@/services/text/language-names.js';
+import { expectLinearCost } from '../../helpers/growth.js';
 
 describe('a language', () => {
   it.each([
@@ -33,6 +34,16 @@ describe('a language', () => {
   ])('%j is stored as %j and belongs to %j', (written, stored, base) => {
     expect(normalizeLanguage(written)).toBe(stored);
     expect(baseLanguage(stored)).toBe(base);
+  });
+
+  it('is no name when it is longer than any', () => {
+    expect(normalizeLanguage(`English${' '.repeat(50)}`)).toBe('en');
+    const long = `english${'!'.repeat(100)}`;
+    expect(normalizeLanguage(long)).toBe(long);
+  });
+
+  it('costs in proportion to its length', () => {
+    expectLinearCost((size) => `x${'\u0301\u0323'.repeat(size)}`, normalizeLanguage, 100);
   });
 
   it('is replaced only when the whole first word is a code or a name', () => {

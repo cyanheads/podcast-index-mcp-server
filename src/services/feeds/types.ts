@@ -16,7 +16,7 @@ export const FEED_FAILURE_REASONS = [
 ] as const;
 export type FeedFailureReason = (typeof FEED_FAILURE_REASONS)[number];
 
-/** Why a declared transcript file could not be read. The parser reports the first two; fetching reports the rest. */
+/** Why a declared transcript file could not be read. The parser reports the first two and `too_large`; fetching reports the rest, and a body over its cap. */
 export const TRANSCRIPT_FAILURE_REASONS = [
   'empty',
   'unreadable',
@@ -173,4 +173,4 @@ export interface Passage {
 
 export type TranscriptParseResult =
   | { format: TranscriptFormat; ok: true; passages: Passage[] }
-  | { ok: false; reason: Extract<TranscriptFailureReason, 'empty' | 'unreadable'> };
+  | { ok: false; reason: Extract<TranscriptFailureReason, 'empty' | 'too_large' | 'unreadable'> };

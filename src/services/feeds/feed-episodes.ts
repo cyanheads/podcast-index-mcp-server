@@ -22,6 +22,7 @@ import {
   type FeedCounts,
   type FeedDetails,
   type ListedEpisode,
+  MATCH_FIELDS,
   type MatchField,
 } from './feed-operations.js';
 import type { Chapter, Credit, ParsedEpisode, ParsedFeed } from './types.js';
@@ -178,7 +179,7 @@ function toSummary(episode: ParsedEpisode): FeedRow {
 // Listing and searching episodes
 
 /**
- * An episode's searchable text. Each name is a field of its own, so no phrase runs from one to
+ * An episode's own searchable text. Each name is a field of its own, so no phrase runs from one to
  * the next, and so is the second spelling that {@link spellingsOf} gives a name or a title.
  */
 interface EpisodeText {
@@ -193,6 +194,41 @@ function spellingsOf(name: string): FoldedText[] {
   return joined === name ? [foldText(name)] : [foldText(name), foldText(joined)];
 }
 
+const namesOf = (people: readonly Credit[]) => people.flatMap(({ name }) => spellingsOf(name));
+
+const textOf = ({ notes = '', people, title = '' }: ParsedEpisode): EpisodeText => ({
+  names: namesOf(people),
+  notes: foldText(notes),
+  titles: spellingsOf(title),
+});
+
+/** What the show's credits settle of a query, for every episode that has none of its own. */
+interface ShowMatch {
+  /** Whether they hold one of its terms. */
+  isFound: boolean;
+  /** What such an episode's own text has yet to match. Absent when they hold an excluded term. */
+  left?: Pick<ParsedQuery, 'excluded' | 'groups'>;
+}
+
+/** Matches the show's credits, which is done once for a query and never for each episode. */
+function matchShow({ excluded, groups }: ParsedQuery, people: readonly Credit[]): ShowMatch {
+  const names = namesOf(people);
+  const isHeld = (term: string) => names.some((name) => holds(name, term));
+  const left = groups.filter((group) => !group.some(isHeld));
+  return {
+    isFound: left.length < groups.length,
+    ...(!excluded.some(isHeld) && { left: { excluded, groups: left } }),
+  };
+}
+
+/** Whether an episode matches a query, by its own text and, without credits of its own, the show's. */
+function isMatch(query: ParsedQuery, episode: ParsedEpisode, show: ShowMatch): boolean {
+  const asked = episode.people.length > 0 ? query : show.left;
+  if (!asked) return false;
+  const { names, notes, titles } = textOf(episode);
+  return matchesText(asked, [...titles, notes, ...names]);
+}
+
 export function listEpisodes(
   feed: ParsedFeed,
   { count, order, query, skip, ...filter }: ListQuestion,
@@ -200,22 +236,14 @@ export function listEpisodes(
 ): FeedList {
   const { episodes } = feed;
   const isBounded = filter.sinceMs !== undefined || filter.untilMs !== undefined;
-  const showNames = query ? feed.people.flatMap(({ name }) => spellingsOf(name)) : [];
-  const textOf = ({ notes = '', people, title = '' }: ParsedEpisode): EpisodeText => ({
-    names: people.length > 0 ? people.flatMap(({ name }) => spellingsOf(name)) : showNames,
-    notes: foldText(notes),
-    titles: spellingsOf(title),
-  });
+  const search = query && { query, show: matchShow(query, feed.people) };
 
   const matches: ParsedEpisode[] = [];
   let undatedLeftOut = 0;
   for (const [index, episode] of episodes.entries()) {
     if (index % CHECKPOINT_EVERY === 0) checkpoint();
     if (!passesFilter(episode, filter)) continue;
-    if (query) {
-      const text = textOf(episode);
-      if (!matchesText(query, [...text.titles, text.notes, ...text.names])) continue;
-    }
+    if (search && !isMatch(search.query, episode, search.show)) continue;
     if (isBounded && episode.publishedMs === undefined) undatedLeftOut++;
     else matches.push(episode);
   }
@@ -234,7 +262,7 @@ export function listEpisodes(
       if (index % CHECKPOINT_EVERY === 0) checkpoint();
       return {
         ...toSummary(episode),
-        ...(query ? explain(query, episode, textOf(episode)) : opening(episode)),
+        ...(search ? explain(search.query, episode, search.show) : opening(episode)),
       };
     }),
     ...(feed.title && { title: feed.title }),
@@ -261,14 +289,20 @@ function passesFilter(
 /** Where in an episode the query was found, and the notes around it. */
 function explain(
   { groups }: ParsedQuery,
-  { notes }: ParsedEpisode,
-  text: EpisodeText,
+  episode: ParsedEpisode,
+  show: ShowMatch,
 ): Pick<ListedEpisode, 'excerpt' | 'matchedIn'> {
   const terms = groups.flat();
-  const fields = { notes: [text.notes], people: text.names, title: text.titles };
-  const matchedIn = (['title', 'people', 'notes'] as const satisfies MatchField[]).filter((name) =>
-    fields[name].some((field) => terms.some((term) => holds(field, term))),
-  );
+  const { notes } = episode;
+  const text = textOf(episode);
+  const isIn = (fields: readonly FoldedText[]) =>
+    fields.some((field) => terms.some((term) => holds(field, term)));
+  const found = {
+    notes: isIn([text.notes]),
+    people: episode.people.length > 0 ? isIn(text.names) : show.isFound,
+    title: isIn(text.titles),
+  } satisfies Record<MatchField, boolean>;
+  const matchedIn = MATCH_FIELDS.filter((field) => found[field]);
   return {
     ...(notes && { excerpt: excerptAround(notes, firstTerm(text.notes, terms) ?? 0) }),
     ...(matchedIn.length > 0 && { matchedIn }),
@@ -277,19 +311,39 @@ function explain(
 
 const opening = ({ notes }: ParsedEpisode) => (notes ? { excerpt: excerptAround(notes, 0) } : {});
 
-/** The address of a link or an image, as `notesToMarkdown` writes it after the label. */
-const LINK_ADDRESS = /(?<=\])\(<[^>\n]*>\)/g;
+/** The end of a label and the start of the address of a link or an image, as `notesToMarkdown` writes them. */
+const ADDRESS_OPENING = '](<';
+
+/**
+ * Where the address whose text begins at `from` ends, its `>)` included. `notesToMarkdown` puts a
+ * backslash before a `<`, `>` or `\` in one, so a bare `<` means that this is no address, and no
+ * character is read for two of them. A loop needs no stack, however long the address is.
+ */
+function endOfAddress(notes: string, from: number): number | undefined {
+  for (let i = from; i < notes.length; i++) {
+    const character = notes[i];
+    if (character === '\\') i++;
+    else if (character === '>') return notes[i + 1] === ')' ? i + 2 : undefined;
+    else if (character === '<' || character === '\n') break;
+  }
+  return undefined;
+}
 
 /** The notes less their links' addresses, which would fill an excerpt. One that holds the match stays. */
 function withoutAddresses(notes: string, at: number): { at: number; text: string } {
+  const kept: string[] = [];
+  let keptTo = 0;
   let removedBefore = 0;
-  const text = notes.replace(LINK_ADDRESS, (address: string, start: number) => {
-    const end = start + address.length;
-    if (start <= at && at < end) return address;
-    if (end <= at) removedBefore += address.length;
-    return '';
-  });
-  return { at: at - removedBefore, text };
+  let label = notes.indexOf(ADDRESS_OPENING);
+  for (; label !== -1; label = notes.indexOf(ADDRESS_OPENING, label + 1)) {
+    const start = label + 1;
+    const end = endOfAddress(notes, label + ADDRESS_OPENING.length);
+    if (end === undefined || (start <= at && at < end)) continue;
+    kept.push(notes.slice(keptTo, start));
+    keptTo = end;
+    if (end <= at) removedBefore += end - start;
+  }
+  return { at: at - removedBefore, text: kept.join('') + notes.slice(keptTo) };
 }
 
 /** Up to 240 characters of the notes, with the match near their start. */

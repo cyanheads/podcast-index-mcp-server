@@ -12,6 +12,7 @@ import {
   queueMarker,
   readDetails,
   recordLogs,
+  type ServedFeeds,
   serveFeeds,
   show,
   staying,
@@ -26,7 +27,7 @@ vi.mock('node:worker_threads', async (original) =>
 
 describe('a worker that dies while it holds a feed', () => {
   it('costs that feed alone, is logged without a word of it, and is replaced', async () => {
-    const { host, service } = serveFeeds();
+    const { clock, host, service } = serveFeeds();
     const logs = recordLogs();
     const urls = ['https://a.example/1', 'https://b.example/2', 'https://c.example/3'] as const;
     const [first, second, third] = urls;
@@ -61,14 +62,153 @@ describe('a worker that dies while it holds a feed', () => {
     expect(errors[0]?.text).toContain('fault');
     expect(logs.map(({ text }) => text).join('\n')).not.toMatch(/<title>|Out of memory/);
 
-    // The next call asks for that feed again, and the new worker reads it.
+    // Once a copy of it would no longer be fresh, that feed is asked for again, and the new worker reads it.
+    clock.nowMs += 15 * 60_000 + 1;
     await expect(readDetails(service, feeds)).resolves.toEqual([
       [1, 'ok', 1],
       [2, 'ok', 1],
       [3, 'ok', 1],
     ]);
-    expect(urls.map((url) => host.requests(url).length)).toEqual([2, 1, 1]);
+    expect(urls.map((url) => host.requests(url).length)).toEqual([2, 2, 2]);
     expect(feedWorkers.threads).toHaveLength(2);
+  });
+});
+
+describe('a file that took the worker’s whole time, or the worker itself', () => {
+  const FEED_URL = 'https://a.example/feed';
+  const FILE_URL = 'https://files.example/1.vtt';
+  const MINUTE_MS = 60_000;
+  const VTT = 'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nBees.\n';
+
+  /**
+   * Runs a read whose file the worker is held at, and ends that worker's time, or the worker.
+   * @param options.meanwhile Runs while the worker is held.
+   */
+  async function exhaust<Result>(
+    { timers }: ServedFeeds,
+    end: 'death' | 'time',
+    read: () => Promise<Result>,
+    { meanwhile, place = 'load' }: { meanwhile?: () => void; place?: 'ask' | 'load' } = {},
+  ): Promise<Result> {
+    feedWorkers.hold(place);
+    const reading = read();
+    await feedWorkers.held();
+    meanwhile?.();
+    if (end === 'time') timers.passLimit();
+    else await feedWorkers.kill();
+    feedWorkers.release();
+    return reading;
+  }
+
+  it.each(['time', 'death'] as const)(
+    'is not read again for as long as a copy would be fresh, whatever is asked of it (%s)',
+    async (end) => {
+      const feeds = serveFeeds();
+      const { clock, host, service } = feeds;
+      host.serve(FEED_URL, feedXml('A'));
+      const feed = show(1, FEED_URL);
+      await expect(exhaust(feeds, end, () => readDetails(service, [feed]))).resolves.toEqual([
+        [1, 'too_large'],
+      ]);
+
+      clock.nowMs += 15 * MINUTE_MS;
+      await expect(readDetails(service, [feed])).resolves.toEqual([[1, 'too_large']]);
+      const listing = await service.listEpisodes(
+        { feeds: [feed], limit: 5, offset: 0, order: 'newest' },
+        staying(),
+      );
+      expect(listing.feeds).toEqual([{ feedId: 1, status: 'too_large' }]);
+      expect(host.requests(FEED_URL)).toHaveLength(1);
+      expect(feedWorkers.counted).toBe(1);
+
+      clock.nowMs++;
+      await expect(readDetails(service, [feed])).resolves.toEqual([[1, 'ok', 1]]);
+      expect(host.requests(FEED_URL)).toHaveLength(2);
+    },
+  );
+
+  it('is remembered when its caller left before the worker’s time was up', async () => {
+    const feeds = serveFeeds();
+    const { host, service } = feeds;
+    host.serve(FEED_URL, feedXml('A'));
+    const caller = new AbortController();
+    const reason = new Error('Left.');
+    const read = () => readDetails(service, [show(1, FEED_URL)], caller);
+    const leave = () => caller.abort(reason);
+    await expect(exhaust(feeds, 'time', read, { meanwhile: leave })).rejects.toBe(reason);
+    await expect(readDetails(service, [show(1, FEED_URL)])).resolves.toEqual([[1, 'too_large']]);
+    expect(host.requests(FEED_URL)).toHaveLength(1);
+  });
+
+  it('is remembered when it was a question about its copy that took so long', async () => {
+    const feeds = serveFeeds();
+    const { host, service } = feeds;
+    host.serve(FEED_URL, feedXml('A'));
+    const read = () => readDetails(service, [show(1, FEED_URL)]);
+    await read();
+    await expect(exhaust(feeds, 'time', read, { place: 'ask' })).resolves.toEqual([
+      [1, 'too_large'],
+    ]);
+    await expect(read()).resolves.toEqual([[1, 'too_large']]);
+    expect(host.requests(FEED_URL)).toHaveLength(1);
+  });
+
+  it('is not read again for those who came while the worker had it', async () => {
+    const feeds = serveFeeds();
+    const { host, service } = feeds;
+    host.serve(FEED_URL, feedXml('A'));
+    let later: ReturnType<typeof readDetails> | undefined;
+    const come = () => {
+      later = readDetails(service, [show(2, FEED_URL)]);
+    };
+    const first = exhaust(feeds, 'time', () => readDetails(service, [show(1, FEED_URL)]), {
+      meanwhile: come,
+    });
+    await expect(first).resolves.toEqual([[1, 'too_large']]);
+    await expect(later).resolves.toEqual([[2, 'too_large']]);
+    expect(host.requests(FEED_URL)).toHaveLength(1);
+  });
+
+  it('is left alone for an hour when it is a transcript, while its feed is still read', async () => {
+    const feeds = serveFeeds();
+    const { clock, host, service } = feeds;
+    host.serve(
+      FEED_URL,
+      rss(`<item><guid>a</guid><podcast:transcript url="${FILE_URL}" type="text/vtt"/></item>`),
+    );
+    host.serve(FILE_URL, VTT);
+    const read = async () => {
+      const reading = await service.readTranscript(
+        { episode: { feed: show(1, FEED_URL), id: 'a' }, limit: 1, offset: 0 },
+        staying(),
+      );
+      return 'failed' in reading
+        ? [reading.status, ...reading.failed.map((file) => file.reason)]
+        : [];
+    };
+    await readDetails(service, [show(1, FEED_URL)]);
+    await expect(exhaust(feeds, 'time', read)).resolves.toEqual(['unavailable', 'too_large']);
+    clock.nowMs += 60 * MINUTE_MS;
+    await expect(read()).resolves.toEqual(['unavailable', 'too_large']);
+    expect(host.requests(FILE_URL)).toHaveLength(1);
+    clock.nowMs++;
+    await expect(read()).resolves.toEqual(['read']);
+    expect(host.requests(FILE_URL)).toHaveLength(2);
+  });
+
+  it('is the only kind remembered: any other failure is asked about again', async () => {
+    const { host, service } = serveFeeds();
+    const failures: [reply: Reply, status: string][] = [
+      [{ status: 404 }, 'unreachable'],
+      ['<!doctype html><p>Hello</p>', 'not_a_feed'],
+      [{ headers: { 'content-length': '50000001' } }, 'too_large'],
+      [rss(`<item>${'<link>a</link>'.repeat(10_001)}</item>`), 'too_large'],
+    ];
+    for (const [index, [reply, status]] of failures.entries()) {
+      const url = host.serve(`https://host${index}.example/feed`, reply, feedXml('A'));
+      await expect(readDetails(service, [show(index, url)])).resolves.toEqual([[index, status]]);
+      await expect(readDetails(service, [show(index, url)])).resolves.toEqual([[index, 'ok', 1]]);
+    }
   });
 });
 

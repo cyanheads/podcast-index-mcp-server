@@ -1,13 +1,14 @@
 /**
  * @fileoverview Request/response over worker threads, both halves of it. The main thread
  * keeps one queue and gives each worker a single request at a time, so a request can be
- * dropped while it waits, and a worker stuck in one long native call can be replaced
- * without losing the requests behind it.
+ * dropped while it waits, calls can take turns, and a worker stuck in one long native call
+ * can be replaced without losing the requests behind it.
  * @module services/worker-client
  */
 
 import { parentPort, type Transferable, Worker } from 'node:worker_threads';
 import { type JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { Turns } from './turns.js';
 
 const DEFAULT_STALL_MS = 10_000;
 const CLOSE_GRACE_MS = 5_000;
@@ -66,7 +67,8 @@ interface WorkerRequest {
 type ToWorker = WorkerRequest | { kind: 'close' };
 type FromWorker = { id: number; value: unknown } | { error: WireError; id: number };
 
-interface Job {
+interface Job extends Pick<WorkerRequestOptions, 'onWorkerLost'> {
+  readonly calls: () => Iterable<object>;
   readonly cancel: SharedArrayBuffer;
   readonly id: number;
   readonly payload: unknown;
@@ -93,6 +95,14 @@ export interface WorkerClientOptions {
 }
 
 export interface WorkerRequestOptions {
+  /**
+   * The calls the request is for, which take turns at the workers. Asked for again each time a
+   * worker comes free, since they can change while the request waits.
+   * @default None, which waits in the order of arrival.
+   */
+  calls?: () => Iterable<object>;
+  /** Told that the request took its worker with it, even when its caller has gone by then. */
+  onWorkerLost?: (error: WorkerDeadlineError | WorkerExitError) => void;
   /** The caller's cancel combined with the call's deadline (`AbortSignal.any`). */
   signal: AbortSignal;
   /** Buffers handed over without a copy. */
@@ -101,8 +111,10 @@ export interface WorkerRequestOptions {
 
 export class WorkerClient {
   readonly #options: Required<WorkerClientOptions>;
+  /** In the order of arrival. */
   readonly #queue: Job[] = [];
   readonly #slots = new Set<Slot>();
+  readonly #turns = new Turns();
   /** Workers taken out of service that have not exited yet. */
   readonly #leaving = new Set<Slot>();
   #closed = false;
@@ -114,12 +126,16 @@ export class WorkerClient {
 
   /**
    * Runs one request on a worker.
+   * @param payload What the handler gets, or a function that makes it when a worker takes the request.
    * @throws {WorkerDeadlineError} when `signal` aborts with a `TimeoutError`, or the worker
    *   is replaced while running this request.
    * @throws {WorkerExitError} when the worker dies while running this request.
    * @throws the signal's own reason when the caller cancels, and whatever the handler threw.
    */
-  request<T>(payload: unknown, { signal, transfer = [] }: WorkerRequestOptions): Promise<T> {
+  request<T>(
+    payload: unknown,
+    { calls = () => [], onWorkerLost, signal, transfer = [] }: WorkerRequestOptions,
+  ): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       if (this.#closed) {
         reject(new Error('The worker client is closed.'));
@@ -140,8 +156,10 @@ export class WorkerClient {
         id: this.#nextId++,
         payload,
         transfer,
+        calls,
         cancel,
         started: false,
+        ...(onWorkerLost && { onWorkerLost }),
         resolve: (value) => {
           detach();
           resolve(value as T);
@@ -196,8 +214,11 @@ export class WorkerClient {
       let slot = [...this.#slots].find((candidate) => !candidate.job);
       if (!slot && this.#slots.size < this.#options.size) slot = this.#spawn();
       if (!slot) return;
-      const job = this.#queue.shift();
-      if (job) this.#run(slot, job);
+      const job = this.#turns.next(this.#queue, ({ calls }) => calls());
+      if (!job) return;
+      this.#queue.splice(this.#queue.indexOf(job), 1);
+      this.#turns.take(job.calls());
+      this.#run(slot, job);
     }
   }
 
@@ -211,16 +232,17 @@ export class WorkerClient {
   }
 
   #run(slot: Slot, job: Job): void {
-    const message: ToWorker = {
-      kind: 'request',
-      id: job.id,
-      payload: job.payload,
-      cancel: job.cancel,
-    };
+    const { cancel, id, payload } = job;
     try {
+      const message: ToWorker = {
+        kind: 'request',
+        id,
+        payload: typeof payload === 'function' ? payload() : payload,
+        cancel,
+      };
       slot.worker.postMessage(message, job.transfer);
     } catch (error) {
-      /** The payload cannot cross to a thread, which is the caller's fault and not the worker's. */
+      /** There is no payload, or it cannot cross to a thread: the caller's fault and not the worker's. */
       job.reject(error);
       return;
     }
@@ -247,10 +269,17 @@ export class WorkerClient {
   #replace(slot: Slot): void {
     this.#slots.delete(slot);
     this.#leaving.add(slot);
-    slot.job?.reject(new WorkerDeadlineError(true));
-    slot.job = undefined;
+    this.#lose(slot, new WorkerDeadlineError(true));
     this.#terminate(slot);
     this.#pump();
+  }
+
+  /** Ends the request a worker was running when it was lost, if there was one. */
+  #lose(slot: Slot, error: WorkerDeadlineError | WorkerExitError): void {
+    const { job } = slot;
+    slot.job = undefined;
+    job?.onWorkerLost?.(error);
+    job?.reject(error);
   }
 
   #askToClose(slot: Slot): void {
@@ -268,8 +297,7 @@ export class WorkerClient {
     clearTimeout(slot.stallTimer);
     this.#slots.delete(slot);
     this.#leaving.delete(slot);
-    slot.job?.reject(new WorkerExitError(error));
-    slot.job = undefined;
+    this.#lose(slot, new WorkerExitError(error));
     if (!this.#closed) this.#pump();
   }
 }

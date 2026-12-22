@@ -13,6 +13,7 @@ import { HTML_ELEMENTS } from '@/services/text/html.js';
 import { httpUrl } from '@/services/text/http-url.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { notesToMarkdown } from '@/services/text/notes-markdown.js';
+import { TooLargeError } from '@/services/text/too-large-error.js';
 import { parseDate, parseSeconds } from './dates.js';
 import { oneLine } from './decode.js';
 import {
@@ -35,12 +36,23 @@ import {
 const MAX_DEPTH = 256;
 
 /**
- * More than any podcast needs: the longest of 4.8 million lists 9,156 episodes. Without these, a
- * body of nothing but tiny elements would take gigabytes.
+ * More than any podcast needs: the longest of 4.8 million lists 9,156 episodes. As objects,
+ * elements take many times the memory of their text.
  */
 const MAX_EPISODES = 50_000;
 const MAX_FIELDS_PER_ITEM = 10_000;
 const PIECES_PER_JOIN = 10_000;
+/** On one element. A feed's root has the most, a few dozen, and each costs far more than its text. */
+const MAX_ATTRIBUTES = 256;
+/** In a title, a name, an address or any other value of one line. Of 27,000 real episodes, the longest has 336. */
+const MAX_LINE_CHARS = 10_000;
+/**
+ * In one episode, its notes included, or in what a show says of itself. Replies repeat a show's
+ * credits for each episode. The longest of the same 27,000 has 30,848.
+ */
+const MAX_RECORD_CHARS = 1_000_000;
+/** Longer than any language tag. */
+const MAX_LANGUAGE_CHARS = 100;
 
 const ROOTS: ReadonlySet<string> = new Set(['rss', 'rdf:rdf', 'feed', 'atom:feed']);
 const ITEM_ELEMENTS: ReadonlySet<string> = new Set(['item', 'entry']);
@@ -119,7 +131,7 @@ interface Capture extends Field {
   pieces: string[];
 }
 
-/** Adds to the text of a capture. Millions of pieces, one per tag, would take gigabytes in one list. */
+/** Adds to the text of a capture, which is joined every so often: a list of pieces takes many times the memory of its text. */
 function append(capture: Capture, piece: string): void {
   if (capture.pieces.push(piece) === PIECES_PER_JOIN) joinPieces(capture);
 }
@@ -147,18 +159,24 @@ interface Container {
 /**
  * Parses a decoded feed document. A failure is `truncated` when the document
  * ended inside its root element, `not_a_feed` when the root is not that of a
- * feed, and `too_large` past {@link MAX_EPISODES} or {@link MAX_FIELDS_PER_ITEM}. A malformed feed is read as far as its structure allows.
+ * feed, and `too_large` past any of the limits above. A malformed feed is read as far
+ * as its structure allows.
  */
 export function parseFeed(xml: string): FeedParseResult {
   const reader = new FeedReader();
-  // The root's end tag has to turn up in `write`: `end()` would only imply the missing ones.
-  new Parser(reader, {
-    decodeEntities: false,
-    lowerCaseAttributeNames: true,
-    lowerCaseTags: true,
-    xmlMode: true,
-  }).write(xml);
-  return reader.finish();
+  try {
+    // The root's end tag has to turn up in `write`: `end()` would only imply the missing ones.
+    new Parser(reader, {
+      decodeEntities: false,
+      lowerCaseAttributeNames: true,
+      lowerCaseTags: true,
+      xmlMode: true,
+    }).write(xml);
+    return reader.finish();
+  } catch (error) {
+    if (error instanceof TooLargeError) return { ok: false, reason: 'too_large' };
+    throw error;
+  }
 }
 
 /**
@@ -175,16 +193,18 @@ class FeedReader implements Partial<Handler> {
     fieldKinds: NO_FIELDS,
     fields: new Map(),
   };
+  /** Of the element whose start tag is being read. */
+  #attributeCount = 0;
   #capture: Capture | undefined;
   #inCdata = false;
   #isAtom = false;
   /** Resolved names of the open elements. */
   readonly #open: string[] = [];
-  #outcome: 'complete' | 'not_a_feed' | 'too_large' | undefined;
+  #outcome: 'complete' | 'not_a_feed' | undefined;
   #parser: Parser | undefined;
 
   /** The conventional prefix each prefix in scope stands for. */
-  readonly #prefixes = new Map<string, string | undefined>(
+  readonly #prefixes = new Map<string, string>(
     [...CONVENTIONAL_PREFIXES].map((prefix) => [prefix, prefix]),
   );
   /** What each declaration in scope replaced, undone as its element ends. */
@@ -197,13 +217,21 @@ class FeedReader implements Partial<Handler> {
   finish(): FeedParseResult {
     if (this.#outcome === 'complete') {
       numberRepeats(this.#episodes);
-      return { feed: toFeed(this.#feedFields, this.#episodes), ok: true };
+      const show = toShow(this.#feedFields);
+      checkSize(show);
+      return { feed: { ...show, episodes: this.#episodes }, ok: true };
     }
     const isCut = this.#open.length > 0;
     return { ok: false, reason: this.#outcome ?? (isCut ? 'truncated' : 'not_a_feed') };
   }
 
+  /** Called before the parser keeps the attribute, so an element is given up while it is still small. */
+  onattribute(): void {
+    if (++this.#attributeCount > MAX_ATTRIBUTES) throw new TooLargeError();
+  }
+
   onopentag(tag: string, attributes: Record<string, string>): void {
+    this.#attributeCount = 0;
     if (this.#outcome) return;
     const depth = this.#open.length + 1;
     this.#declareNamespaces(attributes, depth);
@@ -240,7 +268,7 @@ class FeedReader implements Partial<Handler> {
     const depth = this.#open.length;
     const name = this.#open.pop() ?? '';
     for (let last = this.#replaced.at(-1); last?.depth === depth; last = this.#replaced.at(-1)) {
-      this.#prefixes.set(last.prefix, last.meaning);
+      this.#setPrefix(last.prefix, last.meaning);
       this.#replaced.pop();
     }
     if (this.#capture) this.#closeInCapture(this.#capture, name, depth);
@@ -249,9 +277,8 @@ class FeedReader implements Partial<Handler> {
     else if (depth < this.#container.childDepth) this.#container.childDepth = depth;
   }
 
-  /** The first outcome stands: a feed that is too large may still be closing its root. */
-  #stop(outcome: 'complete' | 'not_a_feed' | 'too_large'): void {
-    this.#outcome ??= outcome;
+  #stop(outcome: 'complete' | 'not_a_feed'): void {
+    this.#outcome = outcome;
     this.#parser?.pause();
   }
 
@@ -266,8 +293,14 @@ class FeedReader implements Partial<Handler> {
       // The elements of a feed and of its notes have no prefix, whatever default they are under.
       if (prefix === '' && (depth === 1 || meaning === 'atom')) meaning = '';
       this.#replaced.push({ depth, meaning: this.#prefixes.get(prefix), prefix });
-      this.#prefixes.set(prefix, meaning);
+      this.#setPrefix(prefix, meaning);
     }
+  }
+
+  /** One that means nothing is not kept. */
+  #setPrefix(prefix: string, meaning: string | undefined): void {
+    if (meaning === undefined) this.#prefixes.delete(prefix);
+    else this.#prefixes.set(prefix, meaning);
   }
 
   /** The name under its conventional prefix, or as written when its prefix means nothing here. */
@@ -332,10 +365,12 @@ class FeedReader implements Partial<Handler> {
 
   #leaveContainer(): void {
     const { fieldKinds: kinds, fields, parent } = this.#container;
-    // An item without a single field is not an episode, and a hostile feed can hold millions.
+    // An item without a single field is not an episode.
     if (kinds === ITEM_FIELDS && fields.size > 0) {
-      if (this.#episodes.length === MAX_EPISODES) this.#stop('too_large');
-      else this.#episodes.push(toEpisode(fields));
+      if (this.#episodes.length === MAX_EPISODES) throw new TooLargeError();
+      const episode = toEpisode(fields);
+      checkSize(episode);
+      this.#episodes.push(episode);
     }
     if (parent) this.#container = parent;
   }
@@ -392,7 +427,7 @@ class FeedReader implements Partial<Handler> {
 
   #addField(name: string, field: Field): void {
     const { fields } = this.#container;
-    if (++this.#container.fieldCount > MAX_FIELDS_PER_ITEM) this.#stop('too_large');
+    if (++this.#container.fieldCount > MAX_FIELDS_PER_ITEM) throw new TooLargeError();
     const sameName = fields.get(name);
     if (sameName) sameName.push(field);
     else fields.set(name, [field]);
@@ -427,16 +462,40 @@ function numberRepeats(episodes: readonly ParsedEpisode[]): void {
   }
 }
 
+/** What a feed says of the show, apart from its episodes. */
+type ParsedShow = Omit<ParsedFeed, 'episodes'>;
+
+/**
+ * Measures the values that are kept, not the source: a picture written into the notes or into
+ * the address of the artwork can be of any size, and is dropped.
+ * @throws {TooLargeError} When a line, or all of it together, is over its limit.
+ */
+function checkSize({
+  notes = '',
+  ...values
+}: Partial<ParsedEpisode> | (ParsedShow & { notes?: string })): void {
+  let total = notes.length;
+  const measure = (value: unknown): void => {
+    if (typeof value === 'string') {
+      total += value.length;
+      if (value.length > MAX_LINE_CHARS) throw new TooLargeError();
+    } else if (typeof value === 'object' && value !== null) {
+      for (const inner of Object.values(value)) measure(inner);
+    }
+  };
+  measure(values);
+  if (total > MAX_RECORD_CHARS) throw new TooLargeError();
+}
+
 // Fields to values. One that is missing or unreadable is left out.
 
-function toFeed(fields: Fields, episodes: ParsedEpisode[]): ParsedFeed {
+function toShow(fields: Fields): ParsedShow {
   const title = lineOf(fields, ['title', 'itunes:title']);
-  const language = lineOf(fields, ['language', 'dc:language']);
+  const language = firstOf(fields, ['language', 'dc:language'], ({ text }) => toLanguage(text));
   const license = firstOf(fields, ['podcast:license'], toLicense);
   const location = locationOf(fields);
   const medium = lineOf(fields, ['podcast:medium']);
   return {
-    episodes,
     funding: allOf(fields, 'podcast:funding', toFunding),
     people: allOf(fields, 'podcast:person', toCredit),
     trailers: allOf(fields, 'podcast:trailer', toTrailer),
@@ -539,6 +598,11 @@ function keyword(text: string): string {
 function toNumber(text: string, pattern: RegExp): number | undefined {
   const digits = text.trim();
   return pattern.test(digits) ? Number(digits) : undefined;
+}
+
+function toLanguage(text: string): string | undefined {
+  const language = oneLine(text);
+  return language.length > MAX_LANGUAGE_CHARS ? undefined : language;
 }
 
 const EXPLICIT: ReadonlyMap<string, boolean> = new Map([
@@ -647,7 +711,7 @@ function toTranscriptLink(field: Field): TranscriptLink | undefined {
   const url = linkedUrl(field);
   if (!url) return;
   const type = oneLine(attribute(field, 'type'));
-  const language = oneLine(attribute(field, 'language'));
+  const language = toLanguage(attribute(field, 'language'));
   return { url, ...(type && { type }), ...(language && { language }) };
 }
 

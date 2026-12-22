@@ -4,8 +4,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { ask, list } from '../../helpers/feed-index.js';
-import { rss } from '../../helpers/feeds.js';
+import { listEpisodes } from '@/services/feeds/feed-episodes.js';
+import { parseQuery } from '@/services/text/query-parser.js';
+import { ask, list, present } from '../../helpers/feed-index.js';
+import { feedOf, rss } from '../../helpers/feeds.js';
+import { expectLinearCost } from '../../helpers/growth.js';
 
 const PSC = '<psc:chapters xmlns:psc="http://podlove.org/simple-chapters">';
 const MONDAY = Date.UTC(2024, 2, 4, 10);
@@ -168,6 +171,26 @@ describe('a query', () => {
     ]);
   });
 
+  it('counts the show’s credits in every part of it, for those episodes alone', () => {
+    expect(found('ana honey')).toEqual([
+      ['swarm', ['people', 'notes']],
+      ['first', ['title', 'people']],
+      ['no date', ['title', 'people']],
+    ]);
+    expect(found('swarms OR ana undated')).toEqual([['no date', ['title', 'people']]]);
+    expect(found('honey -ana')).toEqual([]);
+    expect(found('-ana')).toEqual([['winter', undefined]]);
+
+    const xml = rss(
+      `<podcast:person>Ana Example</podcast:person><podcast:person>Cy O’Brell</podcast:person>
+<item><guid>a</guid><title>Bees</title></item>`,
+    );
+    const where = (query: string) => list(xml, { query }).rows.map(({ matchedIn }) => matchedIn);
+    expect(where('"example cy"')).toEqual([]);
+    expect(where('"cy obrell" "ana example" bees')).toEqual([['title', 'people']]);
+    expect(where('"cy obrell" "ana example" wasps')).toEqual([]);
+  });
+
   it('finds no phrase that runs from one field or one name into the next', () => {
     expect(found('"guest example"')).toEqual([]);
     expect(found('"bees queens"')).toEqual([]);
@@ -294,5 +317,28 @@ describe('the details of a show', () => {
       people: [],
       trailers: [{ publishedMs: MONDAY, title: 'Soon', url: 'https://example.com/t.mp3' }],
     });
+  });
+});
+
+describe('a search of a feed with many credits', () => {
+  /** A show with this many credits, and as many episodes that have none of their own. */
+  const credited = (size: number) =>
+    feedOf(
+      rss(
+        '<podcast:person>Ana</podcast:person>'.repeat(size) +
+          Array.from(
+            { length: size },
+            (_, i) => `<item><guid>${i}</guid><title>Bees</title></item>`,
+          ).join(''),
+      ),
+    );
+
+  it.each([
+    ['finds nothing', 'wasps'],
+    ['finds every episode by its title', 'bees'],
+  ])('costs in proportion to the feed when it %s', (_what, words) => {
+    const query = parseQuery(words);
+    const everything = { count: 10_000, order: 'newest', query, skip: 0 } as const;
+    expectLinearCost(credited, (feed) => listEpisodes(feed, everything, present), 50);
   });
 });

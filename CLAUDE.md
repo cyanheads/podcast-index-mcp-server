@@ -192,12 +192,15 @@ src/
     server-config.ts                    # PODCAST_INDEX_* variables and the default data directory
   services/
     public-fetch.ts                     # The only place that makes an HTTP request: User-Agent, private-address check, 304s
+    unpack-body.ts                      # Undoes a response's Content-Encoding as it is read, on Bun
     worker-client.ts                    # Request/response over worker threads: queue, deadline, cancel, respawn
+    turns.ts                            # Whose turn it is when several calls wait for the worker or for a request slot
     text/
       normalize.ts, query-parser.ts     # Folding and the query syntax, shared by the index and the in-memory matcher
       language-names.ts                 # Language values in one form
       html.ts, notes-markdown.ts        # One pass over publishers' HTML, and its conversion to Markdown
       http-url.ts                       # The rule for a link a publisher wrote
+      too-large-error.ts                # Gives up a document that holds more than this server keeps
     catalog/
       schema.ts                         # Tables, SCHEMA_VERSION, index tags, hashes and value normalizers
       sqlite.ts                         # openSqlite(): one interface over bun:sqlite and node:sqlite

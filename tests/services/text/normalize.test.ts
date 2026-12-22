@@ -14,7 +14,9 @@ import {
   joinApostrophes,
   normalizeText,
 } from '@/services/text/normalize.js';
-import { findTerm } from '@/services/text/query-parser.js';
+import { firstTerm } from '@/services/text/query-parser.js';
+import { expectLinearCost } from '../../helpers/growth.js';
+import { offsetsOf } from '../../helpers/offsets.js';
 import { openSearchIndex } from '../../helpers/search-index.js';
 
 describe('normalizeText', () => {
@@ -67,7 +69,7 @@ describe('the words of a text', () => {
     const folded = foldText(text);
     expect(folded.text.split(' ').filter(Boolean)).toEqual(words);
     expect(index.tokensOf(text)).toEqual(words);
-    expect(folded.offsets).toHaveLength(words.length);
+    expect(offsetsOf(folded)).toHaveLength(words.length);
   });
 });
 
@@ -91,7 +93,9 @@ describe('foldText', () => {
   });
 
   it.each(['', '   ', '?!…', '🐝🐝'])('holds a lone space and no tokens for %j', (text) => {
-    expect(foldText(text)).toMatchObject({ text: ' ', offsets: [] });
+    const folded = foldText(text);
+    expect(folded.text).toBe(' ');
+    expect(offsetsOf(folded)).toEqual([]);
   });
 
   it.each([
@@ -115,7 +119,22 @@ describe('foldText', () => {
     ['emoji', '🎙️Bee 5️⃣hive', [3, 7, 10]],
     ['conjoining Hangul jamo', '\u1112\u1161\u11ab\u1100\u116e\u11a8 ok', [0, 3, 7]],
   ])('places the tokens of %s in the original', (_name, text, expected) => {
-    expect(foldText(text).offsets).toEqual(expected);
+    expect(offsetsOf(foldText(text))).toEqual(expected);
+  });
+});
+
+describe('the tokens of a long text', () => {
+  it.each([
+    ['words', 'Слово дня, café! ', [0, 6, 11]],
+    ['letters that are words', '東京のラジオ', [0, 1, 2, 3, 4, 5]],
+    ['words around a character that shows nothing', 'мёд\ufeffок улей ', [0, 7]],
+    ['a mark after a space, which it is placed at', 'улей \u0940 пчела ', [0, 4, 7]],
+    ['Hangul letters that compose', 'ㅅㅏ랑 улей ', [0, 2, 4]],
+  ])('are placed as in a short one: %s', (_name, part, offsets) => {
+    expect(offsetsOf(foldText(part))).toEqual(offsets);
+    expect(offsetsOf(foldText(part.repeat(40)))).toEqual(
+      Array.from({ length: 40 }, (_, i) => offsets.map((at) => at + i * part.length)).flat(),
+    );
   });
 });
 
@@ -246,11 +265,51 @@ describe('offsets where Hangul letters compose', () => {
     ['\uac00\u11a8 bee', [0, 3]],
     ['하\u2060ᆫ bee', [0, 4]],
   ])('gives %j one offset per token', (text, offsets) => {
-    expect(foldText(text).offsets).toEqual(offsets);
+    expect(offsetsOf(foldText(text))).toEqual(offsets);
   });
 
   it('finds a match after them where it is', () => {
-    expect(findTerm(foldText('ㅅㅏ랑해 bee'), 'bee')).toBe(5);
+    expect(firstTerm(foldText('ㅅㅏ랑해 bee'), ['bee'])).toBe(5);
+  });
+});
+
+describe('a long run of marks', () => {
+  /** A Devanagari vowel sign, which is part of its word. */
+  const SIGN = '\u0940';
+
+  it('stays one word, the same in SQLite and in memory', () => {
+    const index = openSearchIndex();
+    try {
+      const text = `bee क${SIGN.repeat(100)} hive${'\u0301'.repeat(100)} hour`;
+      const folded = foldText(text);
+      const words = ['bee', `क${SIGN.repeat(30)}`, 'hive', 'hour'];
+      expect(folded.text.trim().split(' ')).toEqual(words);
+      expect(index.tokensOf(text)).toEqual(words);
+      expect(offsetsOf(folded)).toEqual([0, 4, 106, 211]);
+    } finally {
+      index.close();
+    }
+  });
+
+  it('is kept whole up to 30 marks and what is typed between them', () => {
+    const word = `क${SIGN.repeat(30)}`;
+    expect(foldKey(word)).toBe(word);
+  });
+
+  it.each<[name: string, run: string]>([
+    ['marks of two classes', '\u0301\u0323'],
+    ['marks between joiners', '\u0301\u200d\u0323\u200d'],
+    ['marks between half-width voicing marks', '\uff9e\u0323'],
+    ['marks between enclosing ones', '\u0301\u20dd\u0323'],
+  ])('costs in proportion to its %s', (_name, run) => {
+    const make = (size: number) => `bee ${run.repeat(size)} hive`;
+    expectLinearCost(make, foldKey, 100);
+    expectLinearCost(make, (text) => foldText(text).offsetOf(1), 100);
+  });
+
+  it('costs in proportion where separators stand between tone marks', () => {
+    const make = (size: number) => `hive ${'.\u302e\u20dd'.repeat(size)}`;
+    expectLinearCost(make, (text) => foldText(text).offsetOf(1), 100);
   });
 });
 

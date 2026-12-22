@@ -1,6 +1,6 @@
 /**
  * @fileoverview The thread's half of `tests/helpers/held-workers.ts`: stands still where the test
- * says, through shared memory, and runs one of the server's own workers from source on either runtime.
+ * says, through shared memory.
  * @module tests/fixtures/held-thread
  */
 
@@ -38,22 +38,4 @@ export function passOnMessage(placeOf: (message: unknown) => string): void {
     });
     return port;
   }) as typeof port.on;
-}
-
-/** Imports a module of the server, named by its path below `src/`. */
-export async function runSource(path: string): Promise<void> {
-  const source = new URL('../../src/', import.meta.url).href;
-  /** Node runs TypeScript as it is, but knows neither the `@/` alias nor that `.js` names a `.ts` here. */
-  if (!process.versions.bun) {
-    process.getBuiltinModule('node:module').registerHooks({
-      resolve(specifier, context, next) {
-        if (!/^(?:@\/|\.)/.test(specifier) || !context.parentURL?.startsWith(source)) {
-          return next(specifier, context);
-        }
-        const target = specifier.replace(/^@\//, source).replace(/\.js$/, '.ts');
-        return next(new URL(target, context.parentURL).href, context);
-      },
-    });
-  }
-  await import(new URL(path, source).href);
 }

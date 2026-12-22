@@ -15,6 +15,7 @@ import {
   siblingModule,
   WorkerClient,
   WorkerDeadlineError,
+  WorkerExitError,
 } from '@/services/worker-client.js';
 import type { Script } from '../fixtures/scripted-worker.js';
 import { rejectionOf } from '../helpers/failures.js';
@@ -143,6 +144,174 @@ describe('the queue', () => {
     await expect(third).resolves.toBe(second);
     gates[0].open();
     await expect(held[0]).resolves.toBe(first);
+  });
+});
+
+describe('requests of several calls', () => {
+  /** One worker held by a request of the first call, and requests that say when they are answered. */
+  async function startLine(first: object) {
+    const { client } = start();
+    const { signal } = new AbortController();
+    const answered: string[] = [];
+    const send = (value: string, calls: readonly object[]) =>
+      client
+        .request<string>({ do: 'answer', value }, { calls: () => calls, signal })
+        .then((answer) => answered.push(answer));
+    const hold = async (call: object) => {
+      const gate = new Gate();
+      const held = client.request(
+        { do: 'hold', gate: gate.buffer },
+        { calls: () => [call], signal },
+      );
+      return { gate, held };
+    };
+    const { gate, held } = await hold(first);
+    await gate.arrival();
+    return { answered, gate, held, hold, send };
+  }
+
+  it('are taken in turn, and those of one call in order', async () => {
+    const [a, b] = [{}, {}];
+    const { answered, gate, send } = await startLine(a);
+    const all = [
+      ...['a1', 'a2', 'a3'].map((value) => send(value, [a])),
+      ...['b1', 'b2'].map((value) => send(value, [b])),
+    ];
+    gate.open();
+    await Promise.all(all);
+    expect(answered).toEqual(['b1', 'a1', 'b2', 'a2', 'a3']);
+  });
+
+  it('go first for a call that has had no turn yet, however long the others have waited', async () => {
+    const [a, b, c] = [{}, {}, {}];
+    const { answered, gate, hold, send } = await startLine(a);
+    const later = [send('a1', [a]), send('a2', [a])];
+    const second = await hold(b);
+    gate.open();
+    await second.gate.arrival();
+    later.push(send('b1', [b]), send('c1', [c]));
+    second.gate.open();
+    await Promise.all(later);
+    expect(answered).toEqual(['c1', 'a1', 'b1', 'a2']);
+  });
+
+  it('go in the turn of any call that wants them, one that joined while they waited included', async () => {
+    const [a, b] = [{}, {}];
+    const { answered, gate, send } = await startLine(a);
+    const callers = [a];
+    const all = [send('a1', [a]), send('shared', callers), send('a2', [a])];
+    callers.push(b);
+    gate.open();
+    await Promise.all(all);
+    expect(answered).toEqual(['shared', 'a1', 'a2']);
+  });
+
+  it('take the turn of every call they are for', async () => {
+    const [a, b] = [{}, {}];
+    const { answered, gate, send } = await startLine(a);
+    const all = [send('shared', [a, b]), send('a1', [a]), send('b1', [b]), send('c1', [{}])];
+    gate.open();
+    await Promise.all(all);
+    expect(answered).toEqual(['shared', 'c1', 'a1', 'b1']);
+  });
+});
+
+describe('a payload given as a function', () => {
+  it('is made when a worker takes the request', async () => {
+    const { client, hold } = start();
+    const { signal } = new AbortController();
+    const gate = new Gate();
+    const running = hold(gate);
+    await gate.arrival();
+    const words = ['early'];
+    const answer = client.request<string[]>(() => ({ do: 'answer', value: words }), { signal });
+    words.push('late');
+    gate.open();
+    await running;
+    await expect(answer).resolves.toEqual(['early', 'late']);
+  });
+
+  it('that throws fails its own request, and leaves the worker serving', async () => {
+    const { client, thread } = start();
+    const first = await thread();
+    const { signal } = new AbortController();
+    const error = new Error('Nothing to send.');
+    const failing = client.request(
+      () => {
+        throw error;
+      },
+      { signal },
+    );
+    await expect(failing).rejects.toBe(error);
+    await expect(thread()).resolves.toBe(first);
+  });
+});
+
+describe('the loss of a worker', () => {
+  /** Sends a request that notes what it is told of its worker's loss. */
+  function sendWatched(script: Script, signal = new AbortController().signal) {
+    const { client, thread } = start();
+    const losses: unknown[] = [];
+    const answer = client.request(script, { onWorkerLost: (error) => losses.push(error), signal });
+    return { answer, losses, thread };
+  }
+
+  it('is told to the request that ran out of time, even after its caller has gone', async () => {
+    const stayed = sendWatched({ do: 'hold', gate: new Gate().buffer });
+    const outcome = rejectionOf(stayed.answer);
+    await vi.advanceTimersByTimeAsync(stallMs);
+    expect(stayed.losses).toEqual([await outcome]);
+
+    const gate = new Gate();
+    const caller = new AbortController();
+    const left = sendWatched({ do: 'hold', gate: gate.buffer }, caller.signal);
+    const gone = rejectionOf(left.answer);
+    await gate.arrival();
+    caller.abort(new Error('Gone.'));
+    await gone;
+    expect(left.losses).toEqual([]);
+    await vi.advanceTimersByTimeAsync(stallMs);
+    expect(left.losses).toEqual([expect.any(WorkerDeadlineError)]);
+  });
+
+  it('is told to the request the worker died of', async () => {
+    const { answer, losses } = sendWatched({ do: 'crash' });
+    const error = await rejectionOf(answer);
+    expect(error).toBeInstanceOf(WorkerExitError);
+    expect(losses).toEqual([error]);
+  });
+
+  it('is not told to a request that was answered, failed, or was given up in time', async () => {
+    const answered = sendWatched({ do: 'answer', value: 1 });
+    await answered.answer;
+    const failed = sendWatched({ do: 'fail', how: 'error' });
+    await rejectionOf(failed.answer);
+
+    const gate = new Gate();
+    const caller = new AbortController();
+    const left = sendWatched({ do: 'hold', gate: gate.buffer }, caller.signal);
+    const gone = rejectionOf(left.answer);
+    await gate.arrival();
+    caller.abort(new Error('Gone.'));
+    await gone;
+    gate.open();
+    await left.thread();
+
+    for (const { thread } of [answered, failed, left]) await thread();
+    await vi.advanceTimersByTimeAsync(stallMs * 2);
+    expect([answered, failed, left].flatMap(({ losses }) => losses)).toEqual([]);
+  });
+
+  it('is not told to a request that only waited behind it', async () => {
+    const { client, hold } = start();
+    const { signal } = new AbortController();
+    const stuck = rejectionOf(hold(new Gate()));
+    const onWorkerLost = vi.fn();
+    const behind = client.request({ do: 'answer', value: 'b' }, { onWorkerLost, signal });
+    await vi.advanceTimersByTimeAsync(stallMs);
+    await stuck;
+    await expect(behind).resolves.toBe('b');
+    expect(onWorkerLost).not.toHaveBeenCalled();
   });
 });
 

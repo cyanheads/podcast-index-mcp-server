@@ -130,8 +130,10 @@ export class PublisherFiles {
   readonly #now: () => number;
   readonly #reads = new Map<string, SharedRead>();
   readonly #running = new Set<Promise<void>>();
+  /** The files that took the worker's whole time or the worker itself, by key, and until when each is left alone. */
+  readonly #setAside = new Map<string, number>();
   readonly #slots = new RequestSlots();
-  /** One worker, so there is one cache, and a question sent after a body is answered after it. */
+  /** One worker, so there is one cache, and what is asked while it has a body is answered after it. */
   readonly #worker = new WorkerClient({
     size: 1,
     url: siblingModule('./feed-worker', import.meta.url),
@@ -181,6 +183,7 @@ export class PublisherFiles {
       if (cached.hit) return toReading(cached, false);
       /** From here to the join is one turn, so a read never starts for a caller who has gone. */
       call.signal.throwIfAborted();
+      if (this.#isSetAside(file)) return { ok: false, reason: 'too_large' };
       const read = this.#reads.get(fileKey(file)) ?? this.#start(file, cached.validators, call);
       /** The next question reaches the worker after the body, and finds the file in the cache. */
       if (read.isParsing) continue;
@@ -197,24 +200,37 @@ export class PublisherFiles {
     file: PublisherFile,
     question: FileQuestion,
     maxAgeMs: number,
-    { context, signal }: FileCall,
+    call: FileCall,
   ): Promise<CachedAnswer> {
+    const sinceMs = this.#now() - maxAgeMs;
+    const request: FeedWorkerRequest = { action: 'ask', file, question, sinceMs };
     try {
-      const sinceMs = this.#now() - maxAgeMs;
-      return await this.#send<CachedAnswer>({ action: 'ask', file, question, sinceMs }, signal);
+      return await this.#worker.request<CachedAnswer>(request, {
+        calls: () => [call],
+        onWorkerLost: (error) => {
+          if (error instanceof WorkerDeadlineError) this.#putAside(file);
+        },
+        signal: call.signal,
+      });
     } catch (error) {
       if (!(error instanceof WorkerExitError)) throw error;
-      logWorkerDeath(error, file, context);
+      logWorkerDeath(error, file, call.context);
       return { hit: false };
     }
   }
 
-  #send<Reply>(
-    request: FeedWorkerRequest,
-    signal: AbortSignal,
-    transfer: ArrayBuffer[] = [],
-  ): Promise<Reply> {
-    return this.#worker.request<Reply>(request, { signal, transfer });
+  /** Leaves a file alone for as long as a copy of it would be fresh. */
+  #putAside(file: PublisherFile): void {
+    const nowMs = this.#now();
+    for (const [key, untilMs] of this.#setAside) {
+      if (untilMs < nowMs) this.#setAside.delete(key);
+    }
+    this.#setAside.set(fileKey(file), nowMs + POLICIES[file.kind].freshMs);
+  }
+
+  #isSetAside(file: PublisherFile): boolean {
+    const untilMs = this.#setAside.get(fileKey(file));
+    return untilMs !== undefined && this.#now() <= untilMs;
   }
 
   // Shared reads
@@ -326,7 +342,11 @@ export class PublisherFiles {
       const { validators } = download;
       const readAtMs = this.#now();
       const answered = await this.#deliver(read, readAtMs, (questions) => ({
-        request: { action: 'renew', file, questions, readAtMs, validators },
+        action: 'renew',
+        file,
+        questions,
+        readAtMs,
+        validators,
       }));
       if (answered) return answered;
       /** The worker dropped its copy meanwhile, so the whole file is wanted after all. */
@@ -338,8 +358,10 @@ export class PublisherFiles {
     /** A 304 to a request that named no version. */
     if (!body) return { isTransient: false, ok: false, reason: 'unreachable', status: 304 };
     const readAtMs = this.#now();
-    const answered = await this.#deliver(read, readAtMs, (questions) => ({
-      request: {
+    const answered = await this.#deliver(
+      read,
+      readAtMs,
+      (questions) => ({
         action: 'load',
         body,
         file,
@@ -347,9 +369,9 @@ export class PublisherFiles {
         readAtMs,
         validators,
         ...(contentType && { contentType }),
-      },
-      transfer: [body],
-    }));
+      }),
+      [body],
+    );
     if (!answered) throw new Error('The feed worker gave no answer to a file it was sent.');
     return answered;
   }
@@ -402,21 +424,30 @@ export class PublisherFiles {
   }
 
   /**
-   * Hands the worker a file with every question waiting on it.
+   * Hands the worker a file with every question waiting on it by the time the worker takes it.
    * @returns `undefined` when the worker had no copy to renew.
    */
   async #deliver(
     read: SharedRead,
     readAtMs: number,
-    make: (questions: FileQuestion[]) => { request: FeedWorkerRequest; transfer?: ArrayBuffer[] },
+    toRequest: (questions: FileQuestion[]) => FeedWorkerRequest,
+    transfer: ArrayBuffer[] = [],
   ): Promise<Answered | AttemptFailure | undefined> {
     const { cancel, context, file } = read;
-    const waiters = [...read.waiters];
-    const { request, transfer } = make(waiters.map(({ question }) => question));
-    read.isParsing = true;
+    let waiters: Waiter[] = [];
+    const makeRequest = () => {
+      read.isParsing = true;
+      waiters = [...read.waiters];
+      return toRequest(waiters.map(({ question }) => question));
+    };
     let result: LoadResult | undefined;
     try {
-      result = await this.#send<LoadResult | undefined>(request, cancel.signal, transfer);
+      result = await this.#worker.request<LoadResult | undefined>(makeRequest, {
+        calls: () => Array.from(read.waiters, ({ call }) => call),
+        onWorkerLost: () => this.#putAside(file),
+        signal: cancel.signal,
+        transfer,
+      });
     } catch (error) {
       if (error instanceof WorkerExitError) logWorkerDeath(error, file, context);
       else if (!(error instanceof WorkerDeadlineError) || cancel.signal.aborted) throw error;

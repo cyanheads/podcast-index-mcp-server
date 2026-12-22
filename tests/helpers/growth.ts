@@ -1,5 +1,5 @@
 /**
- * @fileoverview Checks that a function's cost grows in proportion to its input.
+ * @fileoverview Checks what a function costs, against the size of its input or another function.
  * @module tests/helpers/growth
  */
 
@@ -60,4 +60,19 @@ export function expectLinearCost<Input>(
   expect.fail(
     `One input ${PIECES} times as long cost ${longMs} ms, and ${PIECES} short ones ${shortMs} ms.`,
   );
+}
+
+/**
+ * Fails when `run` costs more than `times` what `reference` does. The least of several
+ * measurements counts, as above.
+ */
+export function expectCostWithin(times: number, run: () => void, reference: () => void): void {
+  let runMs = Number.POSITIVE_INFINITY;
+  let referenceMs = Number.POSITIVE_INFINITY;
+  for (let i = 0; i < ATTEMPTS; i++) {
+    referenceMs = Math.min(referenceMs, cpuMs(reference));
+    runMs = Math.min(runMs, cpuMs(run));
+    if (i > 0 && runMs < referenceMs * times) return;
+  }
+  expect.fail(`It cost ${runMs} ms, over ${times} times the ${referenceMs} ms to compare with.`);
 }

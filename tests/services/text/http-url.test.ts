@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { httpUrl } from '@/services/text/http-url.js';
+import { expectLinearCost } from '../../helpers/growth.js';
 
 describe('httpUrl', () => {
   it.each([
@@ -36,4 +37,21 @@ describe('httpUrl', () => {
   ])('drops %j', (value) => {
     expect(httpUrl(value)).toBeUndefined();
   });
+
+  it('has no limit on a path, and one of 1,000 characters on what names the host', () => {
+    const long = `https://example.com/${'a'.repeat(20_000)}?b=${'c'.repeat(20_000)}`;
+    expect(httpUrl(long)).toBe(long);
+    const signedIn = `https://bee:${'k'.repeat(900)}@example.com/a`;
+    expect(httpUrl(signedIn)).toBe(signedIn);
+    for (const start of ['https://', 'https:', 'https:/', 'https:\\\\', 'https:////']) {
+      expect(httpUrl(`${start}${'a.'.repeat(600)}example.com/a`)).toBeUndefined();
+    }
+  });
+
+  it.each(['\u0301', '\u0301\u0323', 'ü', 'a.', '%41', '\u00ad'])(
+    'costs in proportion to a host of %j',
+    (part) => {
+      expectLinearCost((size) => `http://a${part.repeat(size)}`, httpUrl, 100);
+    },
+  );
 });

@@ -11,7 +11,7 @@ import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import papaparse from 'papaparse';
 import { isHtml } from '@/services/text/html.js';
 import { normalizeLanguage } from '@/services/text/language-names.js';
-import { collapseWhitespace, normalizeText } from '@/services/text/normalize.js';
+import { cleanLines, collapseWhitespace, normalizeText } from '@/services/text/normalize.js';
 import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 import {
   authorIdentity,
@@ -316,12 +316,12 @@ const addressOrNull = (value: string) => textOrNull(value.replace(/\p{Cc}+/gu, '
 const numberOrNull = (value: number) => value || null;
 
 /**
- * A description with its HTML as Markdown and its line endings as LF. Left as it is, its tags would be found as words:
+ * A description with its HTML as Markdown, its line endings as LF and no control characters. Left as it is, its tags would be found as words:
  * `style` or `target` in every tenth show that has one. The source cuts descriptions at 1,000
  * characters, which can leave the start of a tag at the end.
  */
 function readDescription(text: string): string {
-  return isHtml(text) ? notesToMarkdown(text.replace(/<\/?$/, '')) : text.replace(/\r\n?/g, '\n');
+  return isHtml(text) ? notesToMarkdown(text.replace(/<\/?$/, '')) : cleanLines(text);
 }
 
 /** Writes every show in rank order. Blocks for minutes, most of it before the first row, while SQLite sorts. */

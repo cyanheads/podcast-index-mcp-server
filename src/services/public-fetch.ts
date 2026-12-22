@@ -13,6 +13,7 @@ import {
   type RequestContext,
   requestContextService,
 } from '@cyanheads/mcp-ts-core/utils';
+import { ACCEPTED_CODINGS, unpackBody } from './unpack-body.js';
 
 /** Two levels up from both `src/services/` and `dist/services/`. */
 const { version } = z
@@ -39,6 +40,15 @@ export interface PublicFetchInit {
  */
 export type PublicFetch = (url: string | URL, init: PublicFetchInit) => Promise<Response>;
 
+/**
+ * Node unpacks a body as far as it is read. Bun does so as the body arrives, read or not, so it is
+ * asked for packed bodies, which {@link unpackBody} unpacks. It then names no codings of its own to
+ * the host.
+ */
+const isBun = process.versions.bun !== undefined;
+const PACKED = isBun ? { decompress: false } : {};
+const PACKED_HEADERS = isBun ? { 'Accept-Encoding': ACCEPTED_CODINGS } : {};
+
 /** Every status that is thrown. The caller decides what one means, so none is logged as this server's error. */
 const FAILURE_STATUSES = Array.from({ length: 300 }, (_, index) => 300 + index);
 
@@ -57,14 +67,16 @@ export function createPublicFetch({
   rejectPrivateIPs: boolean;
 }): PublicFetch {
   return async (url, { context, headers, method = 'GET', signal, timeoutMs }) => {
+    const startedMs = performance.now();
     try {
-      return await fetchWithTimeout(
+      const response = await fetchWithTimeout(
         url,
         timeoutMs,
         context ?? requestContextService.createRequestContext({ operation: 'publicFetch' }),
         {
+          ...PACKED,
           method,
-          headers: { 'User-Agent': USER_AGENT, ...headers },
+          headers: { ...PACKED_HEADERS, 'User-Agent': USER_AGENT, ...headers },
           rejectPrivateIPs,
           expectedStatuses: FAILURE_STATUSES,
           /** An error page can be a whole feed, its owner's address included, and this text is logged. */
@@ -73,6 +85,10 @@ export function createPublicFetch({
           ...(signal && { signal }),
         },
       );
+      if (!isBun) return response;
+      /** The timeout given above ends once the packed body is here, however long it takes to unpack. */
+      const remainingMs = Math.max(0, startedMs + timeoutMs - performance.now());
+      return unpackBody(response, { signal, timeoutMs: remainingMs });
     } catch (error) {
       if (!isNotModified(error)) throw error;
       const validators = z.record(z.string(), z.string()).safeParse(error.data?.headers);

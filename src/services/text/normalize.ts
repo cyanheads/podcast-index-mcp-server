@@ -32,6 +32,18 @@ const LATIN_ACCENTS = /(\p{Script=Latin})[\u{0300}-\u{036f}]+/gu;
 const INVISIBLE_CHARACTERS = String.raw`\u{34f}\u{180b}-\u{180f}\u{fe00}-\u{fe0f}\u{ad}\u{61c}\u{200c}-\u{200f}\u{202a}-\u{202e}\u{2060}-\u{206f}\u{feff}\u{e0000}-\u{e0fff}`;
 const INVISIBLE = new RegExp(`[${INVISIBLE_CHARACTERS}]+`, 'gu');
 
+/** Half-width katakana voicing marks: letters whose compatibility forms are marks. */
+const VOICING_MARKS = String.raw`\u{ff9e}\u{ff9f}`;
+
+/**
+ * More marks in a row than any writing uses, with what shows nothing between them. A word keeps
+ * its first 30, the limit Unicode's Stream-Safe Text Format sets for normalizing text.
+ */
+const LONG_MARKS = new RegExp(
+  String.raw`([\p{M}${VOICING_MARKS}${INVISIBLE_CHARACTERS}]{30})[\p{M}${VOICING_MARKS}${INVISIBLE_CHARACTERS}]+`,
+  'gu',
+);
+
 /** ™ and ℠, whose compatibility forms are letters: `Podcast™` would become the word `podcasttm`. */
 const TRADEMARKS = /[\u{2120}\u{2122}]/gu;
 
@@ -45,13 +57,14 @@ const SEARCHABLE = /[\p{L}\p{N}]/u;
 
 /**
  * A base character with its marks. Conjoining Hangul jamo stay together, and so do half-width
- * katakana and their voicing marks, which are letters: NFKC composes across both.
+ * katakana and their voicing marks: NFKC composes across both.
  */
 const CLUSTER = new RegExp(
-  String.raw`[\u{1100}-\u{115f}][\u{1160}-\u{11a7}]*[\u{11a8}-\u{11ff}]*\p{M}*|\P{M}[\p{M}\u{ff9e}\u{ff9f}${INVISIBLE_CHARACTERS}]*|\p{M}+`,
+  String.raw`(?:[\u{1100}-\u{115f}][\u{1160}-\u{11a7}]*[\u{11a8}-\u{11ff}]*|\P{M})[\p{M}${VOICING_MARKS}${INVISIBLE_CHARACTERS}]*|\p{M}+`,
   'gu',
 );
-const HANGUL = /\p{Script=Hangul}/u;
+/** A cluster whose base is a Hangul letter, which a Hangul mark after other text is not. */
+const HANGUL_LETTER = /^(?=\p{L})\p{Script=Hangul}/u;
 
 /** What publishers write for an apostrophe: quotes, accents and primes, and letters such as the Hawaiian okina. */
 const APOSTROPHE = String.raw`['\u{60}\u{b4}\u{2b9}\u{2bb}\u{2bc}\u{2be}\u{2bf}\u{5f3}\u{2018}\u{2019}\u{2032}\u{ff07}]`;
@@ -74,7 +87,7 @@ export function joinApostrophes(text: string): string {
 
 /** Compatibility forms unified: full-width letters, ligatures and styled letters become plain ones. */
 export function unifyForms(text: string): string {
-  return text.replace(TRADEMARKS, ' ').normalize('NFKC');
+  return text.replace(TRADEMARKS, ' ').replace(LONG_MARKS, '$1').normalize('NFKC');
 }
 
 /** Folds text that is not all ASCII: words in one case, without optional marks, between spaces. */
@@ -102,34 +115,73 @@ export function normalizeText(text: string): string {
 
 /** Text folded for in-memory matching. */
 export interface FoldedText {
-  /** Start of each token in the original string, in token order. Computed on first read. */
-  readonly offsets: readonly number[];
+  /** Where a token begins in the original string, counting tokens from 0. Costs little more than folding did. */
+  offsetOf(token: number): number | undefined;
   /** Tokens as ` tok tok tok `, so a term is present when `includes(` + '` term `' + `)` is. A lone space when there are none. */
   readonly text: string;
 }
 
-class LazyFoldedText implements FoldedText {
-  readonly text: string;
-  readonly #original: string;
-  #offsets: readonly number[] | undefined;
+/** Folds text for {@link matchesText}-style matching. Linear in the text. */
+export function foldText(original: string): FoldedText {
+  const tokens = NON_ASCII.test(original)
+    ? fold(original).replace(SPACES, ' ')
+    : original.toLowerCase().replace(ASCII_SEPARATORS, ' ');
+  const trimmed = tokens.trim();
+  return {
+    offsetOf: (token) => tokenOffset(original, token),
+    text: trimmed ? ` ${trimmed} ` : ' ',
+  };
+}
 
-  constructor(original: string) {
-    this.#original = original;
-    const tokens = NON_ASCII.test(original)
-      ? fold(original).replace(SPACES, ' ')
-      : original.toLowerCase().replace(ASCII_SEPARATORS, ' ');
-    const trimmed = tokens.trim();
-    this.text = trimmed ? ` ${trimmed} ` : ' ';
-  }
+/** How many tokens stand before `at`, the index of a space in a {@link FoldedText}'s `text`. */
+export function tokensBefore(text: string, at: number): number {
+  let tokens = 0;
+  for (let i = text.indexOf(' '); i < at; i = text.indexOf(' ', i + 1)) tokens++;
+  return tokens;
+}
 
-  get offsets(): readonly number[] {
-    this.#offsets ??= tokenOffsets(this.#original);
-    return this.#offsets;
+/** Text of up to this length is folded one character cluster at a time, which takes many times as long. */
+const CLUSTERWISE_CHARS = 64;
+
+/**
+ * What text can be cut in front of, with each part folded on its own: whitespace, and letters that
+ * are a word each and compose with nothing before them. U+FEFF counts as whitespace in a pattern,
+ * but it shows nothing, so it is part of a word.
+ */
+const CUTTABLE = /[^\S\u{feff}]|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+
+/** Finds one token by folding one half of what is left of the text at a time. */
+function tokenOffset(original: string, token: number): number | undefined {
+  let from = 0;
+  let to = original.length;
+  let ahead = token;
+  while (to - from > CLUSTERWISE_CHARS) {
+    const cut = cutNearMiddle(original, from, to);
+    if (cut === undefined) break;
+    const { text } = foldText(original.slice(from, cut));
+    const tokens = tokensBefore(text, text.length - 1);
+    if (ahead < tokens) {
+      to = cut;
+    } else {
+      ahead -= tokens;
+      from = cut;
+    }
   }
+  const offset = tokenOffsets(original.slice(from, to))[ahead];
+  return offset === undefined ? undefined : from + offset;
+}
+
+/** The first place to cut after the middle, else the last one before it. */
+function cutNearMiddle(text: string, from: number, to: number): number | undefined {
+  const middle = (from + to) >> 1;
+  for (let i = middle; i < to; i++) if (CUTTABLE.test(text.charAt(i))) return i;
+  for (let i = middle - 1; i > from; i--) if (CUTTABLE.test(text.charAt(i))) return i;
+  return;
 }
 
 /**
- * Folds one character cluster at a time, recording where each folded unit came from. Clusters
+ * Where every token begins. Folds one character cluster at a time, recording where each folded unit
+ * came from. Clusters
  * fold independently, except that Hangul letters typed one by one compose into a syllable
  * (`ㅅㅏ` is `사`): a cluster that does so joins the one before it. The tokens are therefore
  * the ones folding the whole string gives.
@@ -142,7 +194,7 @@ function tokenOffsets(original: string): number[] {
   for (const { 0: text, index } of original.matchAll(CLUSTER)) {
     const folded = normalizeText(text).toLowerCase();
     const previous = pieces.at(-1);
-    if (previous && HANGUL.test(text) && HANGUL.test(previous.text)) {
+    if (previous && HANGUL_LETTER.test(text) && HANGUL_LETTER.test(previous.text)) {
       const joined = normalizeText(previous.text + text);
       if (joined.length < previous.folded.length + folded.length) {
         previous.text += text;
@@ -159,11 +211,6 @@ function tokenOffsets(original: string): number[] {
     folded += piece.folded;
   }
   return Array.from(folded.matchAll(TOKEN), (match) => source[match.index] as number);
-}
-
-/** Folds text for {@link matchesText}-style matching. Linear in the text. */
-export function foldText(text: string): FoldedText {
-  return new LazyFoldedText(text);
 }
 
 /** Folded tokens joined by single spaces: equal for two strings that differ only in case, Latin accents or punctuation. */
@@ -184,6 +231,11 @@ export function displayTerm(term: string): string {
 /** Collapses every run of whitespace and control characters to one space, for values shown on one line. */
 export function collapseWhitespace(text: string): string {
   return text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+}
+
+/** Every line break Unicode knows as LF, and no other control character but the tab, for text of several lines. */
+export function cleanLines(text: string): string {
+  return text.replace(/\r\n?|[\v\f\u{85}\u{2028}\u{2029}]/gu, '\n').replace(/[^\P{Cc}\t\n]+/gu, '');
 }
 
 /**

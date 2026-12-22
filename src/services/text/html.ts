@@ -6,6 +6,7 @@
 
 import { decodeHTMLStrict } from 'entities';
 import { Tokenizer } from 'htmlparser2';
+import { cleanLines } from './normalize.js';
 
 /** Line breaks a block element puts before and after itself: 1 starts a line, 2 a paragraph. */
 export const BLOCK_BREAKS: ReadonlyMap<string, 1 | 2> = new Map([
@@ -47,6 +48,11 @@ export function isHtml(text: string): boolean {
   return ANY_TAG.test(text);
 }
 
+/** `text` with its entities decoded. They can stand for control characters, which are dropped only now. */
+export function decodeText(text: string): string {
+  return cleanLines(decodeHTMLStrict(text));
+}
+
 /** What {@link scanHtml} reports. Names are lowercase, and entities are decoded. */
 export interface HtmlEvents {
   close(name: string): void;
@@ -86,10 +92,9 @@ function openRawText(html: string): string {
 
 /**
  * Reports the tags and text of `html` in order, leaving out what a browser
- * does not show. It drives the tokenizer directly because `Parser` keeps a
- * stack of open elements that costs time in proportion to its depth, so deeply
- * nested input would be quadratic. Tags are therefore reported as written,
- * unbalanced ones included.
+ * does not show. It drives the tokenizer directly, since the stack of open
+ * elements that `Parser` keeps costs time in proportion to its depth. Tags are
+ * therefore reported as written, unbalanced ones included.
  */
 export function scanHtml(source: string, events: HtmlEvents): void {
   const html = openRawText(source);
@@ -125,7 +130,7 @@ export function scanHtml(source: string, events: HtmlEvents): void {
       },
       onattribend() {
         if (READ_ATTRIBUTES.has(attribute) && !attributes.has(attribute)) {
-          attributes.set(attribute, decodeHTMLStrict(value));
+          attributes.set(attribute, decodeText(value));
         }
         value = '';
       },
@@ -153,7 +158,7 @@ export function scanHtml(source: string, events: HtmlEvents): void {
         events.close(tag);
       },
       ontext(start, end) {
-        if (start >= visibleFrom) events.text(decodeHTMLStrict(html.slice(start, end)));
+        if (start >= visibleFrom) events.text(decodeText(html.slice(start, end)));
       },
       ontextentity: ignored,
     },

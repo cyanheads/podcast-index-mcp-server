@@ -3,9 +3,13 @@
  * @module tests/fixtures/idle-client
  */
 
-const { WorkerClient } = (await import(
-  new URL('../../src/services/worker-client.ts', import.meta.url).href
-)) as typeof import('@/services/worker-client.js');
+/** Imported by URL: Node runs this file as it is, and would not find `source.js`. */
+const { importSource } = (await import(
+  new URL('./source.ts', import.meta.url).href
+)) as typeof import('./source.js');
+const { WorkerClient } = await importSource<typeof import('@/services/worker-client.js')>(
+  'services/worker-client.ts',
+);
 
 const client = new WorkerClient({ size: 1, url: new URL('./scripted-worker.ts', import.meta.url) });
 const { signal } = new AbortController();

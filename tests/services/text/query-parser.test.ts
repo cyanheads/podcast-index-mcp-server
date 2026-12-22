@@ -8,7 +8,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterAll, describe, expect, it } from 'vitest';
 import { foldText } from '@/services/text/normalize.js';
 import {
-  findTerm,
+  firstTerm,
   fts5All,
   fts5Any,
   fts5String,
@@ -16,6 +16,7 @@ import {
   parseQuery,
   toFts5,
 } from '@/services/text/query-parser.js';
+import { expectCostWithin } from '../../helpers/growth.js';
 import { openSearchIndex } from '../../helpers/search-index.js';
 
 const STRAY_OR = 'An OR without a word to match on both sides was ignored.';
@@ -265,7 +266,7 @@ describe('matching', () => {
   });
 });
 
-describe('findTerm', () => {
+describe('firstTerm', () => {
   it.each([
     ['the first whole word', 'Beekeepers’ hour: bee time, bee', 'bee', 18],
     ['a phrase', 'raw honey, raw bee honey', 'raw bee', 11],
@@ -273,11 +274,21 @@ describe('findTerm', () => {
     ['a word after characters that grow or vanish', 'ﬁne مُحَمَّد bee', 'bee', 13],
     ['a sequence inside unspaced text', '今日の東京ラジオ', '東 京', 3],
   ])('places %s', (_name, text, term, expected) => {
-    expect(findTerm(foldText(text), term)).toBe(expected);
+    expect(firstTerm(foldText(text), [term])).toBe(expected);
   });
 
   it('is undefined for a term the text lacks', () => {
-    expect(findTerm(foldText('Beekeepers'), 'bee')).toBeUndefined();
-    expect(findTerm(foldText(''), 'bee')).toBeUndefined();
+    expect(firstTerm(foldText('Beekeepers'), ['bee'])).toBeUndefined();
+    expect(firstTerm(foldText(''), ['bee'])).toBeUndefined();
+  });
+
+  it.each([
+    ['words', 'слово дня '],
+    ['text without spaces', '今日の東京ラジオ'],
+  ])('costs little more than folding the text, in %s', (_name, filler) => {
+    const text = `${filler.repeat(4_000)} улей пчела`;
+    const present = ['улей', 'пчела', 'улей пчела'];
+    const run = () => expect(firstTerm(foldText(text), present)).toBe(text.length - 10);
+    expectCostWithin(6, run, () => foldText(text));
   });
 });

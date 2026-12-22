@@ -241,6 +241,9 @@ function shortestCode(code: string): string {
 
 const FIRST_LETTERS = /[\p{L}\p{M}]+/u;
 
+/** Longer than any language's name, however its accents are typed. */
+const MAX_NAME_CHARS = 100;
+
 /** ISO 639 codes withdrawn in 1989 that publishers still write, and their replacements. */
 const REPLACED_LANGUAGES = new Map([
   ['in', 'id'],
@@ -261,6 +264,7 @@ export function normalizeLanguage(value: string): string {
     return language.replace(base, REPLACED_LANGUAGES.get(base) ?? base);
   }
   if (/^[a-z]{3}$/.test(base)) return language.replace(base, shortestCode(base));
+  if (language.length > MAX_NAME_CHARS) return language;
   return codeOfName(language) ?? language;
 }
 

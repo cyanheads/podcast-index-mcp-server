@@ -569,6 +569,15 @@ describe('both surfaces', () => {
   });
 });
 
+it('gives notes without their control characters, on both surfaces', async () => {
+  const notes = xml('<p>Bees&#27;[31m and&#7;</p><pre>a\tb&#8;\nc</pre>');
+  serveShows({ 7001: rss(item('g', { rest: `<description>${notes}</description>` })) });
+  const { blocks, structured } = await ask(podcastGetEpisodes, { episodes: ['7001/g'] });
+  const shown = 'Bees[31m and\n\n```\na\tb\nc\n```';
+  expect(structured.results[0]?.notes).toBe(shown);
+  expect(blocks).toContainEqual({ kind: 'code', language: 'text', text: shown });
+});
+
 it('takes no contact of an owner or author from a feed', async () => {
   const contact =
     '<itunes:owner><itunes:name>zqname</itunes:name><itunes:email>zqa@mail.example</itunes:email></itunes:owner><podcast:locked owner="zqb@mail.example">yes</podcast:locked><managingEditor>zqc@mail.example (zqname)</managingEditor><webMaster>zqd@mail.example</webMaster>';

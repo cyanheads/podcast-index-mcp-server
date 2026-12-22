@@ -494,18 +494,18 @@ describe('lookalike pairs', () => {
   });
 });
 
-it('a line break inside a GUID is a space, and one in a description is a line feed', async () => {
+it('a line break inside a GUID is a space, and a line feed in a description, which keeps no other control character but the tab', async () => {
   const path = join(directory, 'lines.sqlite');
   const show = sourceShow({
     id: 1,
-    description: 'One.\r\nTwo.\rThree.',
+    description: 'One\u{1b}[31m.\r\nTwo.\u{7}\rThree\t\u{9d}.',
     podcastGuid: 'hive\nguid',
   });
   await buildStore(path, { shows: [show] });
   const store = openSqlite(path, { readonly: true });
   const row = store.prepare('SELECT description, guid FROM show').get();
   store.close();
-  expect(row).toEqual({ description: 'One.\nTwo.\nThree.', guid: 'hive guid' });
+  expect(row).toEqual({ description: 'One[31m.\nTwo.\nThree\t.', guid: 'hive guid' });
 });
 
 describe('a description that holds HTML', () => {

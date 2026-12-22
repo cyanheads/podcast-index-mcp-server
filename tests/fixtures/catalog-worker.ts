@@ -5,12 +5,15 @@
  */
 
 /** Imported by URL: Node runs this file as it is, and would not find `held-thread.js`. */
-const { count, pass, passOnMessage, runSource } = (await import(
+const { count, pass, passOnMessage } = (await import(
   new URL('./held-thread.ts', import.meta.url).href
 )) as typeof import('./held-thread.js');
+const { importSource } = (await import(
+  new URL('./source.ts', import.meta.url).href
+)) as typeof import('./source.js');
 
 passOnMessage(() => 'request');
-await runSource('services/catalog/catalog-worker.ts');
+await importSource('services/catalog/catalog-worker.ts');
 
 /** From here on only a search reads the clock: loading the modules above does too. */
 const readClock = Date.now;

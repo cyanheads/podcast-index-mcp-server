@@ -5,9 +5,17 @@
  * @module services/text/notes-markdown
  */
 
-import { decodeHTMLStrict } from 'entities';
-import { BLOCK_BREAKS, BREAKING_TAG, type HtmlEvents, isHtml, scanHtml } from './html.js';
+import {
+  BLOCK_BREAKS,
+  BREAKING_TAG,
+  decodeText,
+  type HtmlEvents,
+  isHtml,
+  scanHtml,
+} from './html.js';
 import { httpUrl } from './http-url.js';
+import { cleanLines } from './normalize.js';
+import { TooLargeError } from './too-large-error.js';
 
 /**
  * Show notes as Markdown; an empty string when they hold nothing visible.
@@ -19,12 +27,13 @@ import { httpUrl } from './http-url.js';
  *
  * Time and memory are linear in `html`: the writer appends to a list and never
  * rescans it.
+ * @throws {TooLargeError} When they come to more than {@link MAX_NOTES_CHARS}.
  */
 export function notesToMarkdown(html: string): string {
-  const source = html.replace(/\r\n?|[\u{85}\u{2028}\u{2029}]/gu, '\n');
+  const source = cleanLines(html);
   const writer = new MarkdownWriter(!BREAKING_TAG.test(source));
   if (isHtml(source)) scanHtml(source, writer);
-  else writer.text(decodeHTMLStrict(source));
+  else writer.text(decodeText(source));
   return writer.finish();
 }
 
@@ -78,6 +87,9 @@ interface Link {
  */
 const MAX_CONTAINERS = 6;
 
+/** Of Markdown, or of text between two tags. The list of pieces takes many times the memory of its text. */
+const MAX_NOTES_CHARS = 1_000_000;
+
 /** Whitespace HTML collapses, and the no-break space notes use as padding. */
 const COLLAPSIBLE = /[ \t\n\f\u{A0}]+/gu;
 const BLANK_LINE = /\n[ \t\f\u{A0}]*\n[ \t\n\f\u{A0}]*/u;
@@ -89,6 +101,8 @@ const BLANK_LINE = /\n[ \t\f\u{A0}]*\n[ \t\n\f\u{A0}]*/u;
  */
 class MarkdownWriter implements HtmlEvents {
   readonly #out: string[] = [];
+  /** The length of all of it. */
+  #outChars = 0;
   readonly #containers: Container[] = [];
   /** Lists and quotes opened past {@link MAX_CONTAINERS}. */
   #flattened = 0;
@@ -123,12 +137,14 @@ class MarkdownWriter implements HtmlEvents {
   text(text: string): void {
     if (this.#fenced !== undefined) {
       this.#fenced += text;
+      checkLength(this.#fenced.length);
       return;
     }
     const isCode = this.#codeDepth > 0;
     if (isCode !== this.#runIsCode) this.#flush();
     this.#runIsCode = isCode;
     this.#run += text;
+    checkLength(this.#run.length);
   }
 
   open(name: string, attributes: ReadonlyMap<string, string>): void {
@@ -430,7 +446,7 @@ class MarkdownWriter implements HtmlEvents {
     if (link?.at === undefined) return;
     this.#closeStyles(link.base, ']');
     if (link.label === link.url) {
-      this.#out.length = link.at;
+      for (const piece of this.#out.splice(link.at)) this.#outChars -= piece.length;
       this.#write(autolink(link.url), '>');
     } else {
       this.#write(`](${destination(link.url)})`, ')');
@@ -513,8 +529,14 @@ class MarkdownWriter implements HtmlEvents {
   }
 
   #write(markdown: string, last: string): void {
-    this.#out.push(markdown);
+    this.#append(markdown);
     this.#last = last;
+  }
+
+  #append(markdown: string): void {
+    this.#out.push(markdown);
+    this.#outChars += markdown.length;
+    checkLength(this.#outChars);
   }
 
   /** Escapes the last character written, which ends the last piece. */
@@ -581,13 +603,13 @@ class MarkdownWriter implements HtmlEvents {
   #startLine(): void {
     this.#leaveStrayList();
     if (this.#out.length > 0) {
-      if (this.#break === 2) this.#out.push(this.#blankLine());
-      else this.#out.push(this.#owesMarker() ? '\n' : '  \n');
+      if (this.#break === 2) this.#append(this.#blankLine());
+      else this.#append(this.#owesMarker() ? '\n' : '  \n');
     }
     this.#break = 0;
     this.#write(this.#linePrefix(), '');
     if (this.#heading > 0) {
-      this.#out.push(`${'#'.repeat(this.#heading)} `);
+      this.#append(`${'#'.repeat(this.#heading)} `);
       this.#headingBegun = true;
     }
   }
@@ -607,6 +629,10 @@ class MarkdownWriter implements HtmlEvents {
     }
     return closable ? closing.length : 0;
   }
+}
+
+function checkLength(chars: number): void {
+  if (chars > MAX_NOTES_CHARS) throw new TooLargeError();
 }
 
 /**

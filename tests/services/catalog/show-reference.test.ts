@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { parseShowReference, type ShowReference } from '@/services/catalog/show-reference.js';
+import { expectLinearCost } from '../../helpers/growth.js';
 
 type Cases = [input: string, reference: ShowReference][];
 
@@ -153,5 +154,17 @@ describe('any other text', () => {
     '__proto__',
   ])('%j is no reference', (input) => {
     expect(parseShowReference(input)).toEqual({ kind: 'unrecognized' });
+  });
+
+  it('with a host of over 1,000 characters is no reference', () => {
+    const host = `${'a.'.repeat(600)}example.com`;
+    expect(parseShowReference(`https://${host}/feed.xml`)).toEqual({ kind: 'unrecognized' });
+    expect(parseShowReference(`${host}/feed.xml`)).toEqual({ kind: 'unrecognized' });
+  });
+
+  it('costs in proportion to its length', () => {
+    const marks = (size: number) => 'a\u0301\u0323'.repeat(size);
+    expectLinearCost((size) => `http://${marks(size)}`, parseShowReference, 100);
+    expectLinearCost((size) => `a.${marks(size)}/feed`, parseShowReference, 100);
   });
 });

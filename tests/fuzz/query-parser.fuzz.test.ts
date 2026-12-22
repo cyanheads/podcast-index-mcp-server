@@ -9,11 +9,12 @@ import fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { foldKey, foldText } from '@/services/text/normalize.js';
 import {
-  findTerm,
+  firstTerm,
   matchesText,
   type ParsedQuery,
   parseQuery,
 } from '@/services/text/query-parser.js';
+import { offsetsOf } from '../helpers/offsets.js';
 import { openSearchIndex } from '../helpers/search-index.js';
 
 const seed = 20_261_222;
@@ -117,7 +118,7 @@ describe('random queries', () => {
         const whole = foldText(written);
         for (const term of [...terms.groups.flat(), ...terms.excluded]) {
           expect(foldKey(term)).toBe(term);
-          expect(findTerm(whole, term), `${term} in ${written}`).toBeDefined();
+          expect(firstTerm(whole, [term]), `${term} in ${written}`).toBeDefined();
         }
       }),
       { numRuns: 500, seed },
@@ -131,11 +132,12 @@ describe('random texts', () => {
       fc.property(textOf(word), (original) => {
         const folded = foldText(original);
         const tokens = folded.text.split(' ').filter(Boolean);
-        expect(folded.offsets).toHaveLength(tokens.length);
+        const offsets = offsetsOf(folded);
+        expect(offsets).toHaveLength(tokens.length);
         for (const [i, token] of tokens.entries()) {
           // A ligature or a composed sequence can hold several tokens' worth of one character.
-          const from = folded.offsets[i] ?? Number.NaN;
-          const next = folded.offsets.find((offset) => offset > from) ?? original.length;
+          const from = offsets[i] ?? Number.NaN;
+          const next = offsets.find((offset) => offset > from) ?? original.length;
           expect(foldKey(original.slice(from, next)).split(' ')).toContain(token);
         }
       }),
@@ -161,8 +163,18 @@ describe('random texts', () => {
         const folded = foldText(original);
         const words = folded.text.split(' ').filter(Boolean);
         expect(index.tokensOf(original)).toEqual(words);
-        expect(folded.offsets).toHaveLength(words.length);
-        expect(folded.offsets).toEqual(folded.offsets.toSorted((a, b) => a - b));
+        const offsets = offsetsOf(folded);
+        expect(offsets).toHaveLength(words.length);
+        expect(offsets).toEqual(offsets.toSorted((a, b) => a - b));
+        // The same characters in a text long enough to be cut before it is searched.
+        const long = Array.from({ length: 12 }, () => original).join(' 東 ');
+        const each = original.length + 3;
+        expect(offsetsOf(foldText(long))).toEqual(
+          Array.from({ length: 12 }, (_, i) => [
+            ...offsets.map((offset) => offset + i * each),
+            ...(i < 11 ? [original.length + 1 + i * each] : []),
+          ]).flat(),
+        );
       }),
       { numRuns: 700, seed },
     );

@@ -129,6 +129,8 @@ const NAME_PARTICLES: ReadonlySet<string> = new Set(
   ),
 );
 const MAX_NAME_WORDS = 6;
+/** Replies repeat a name for each passage. The longest of 23,000 real ones has 41. */
+export const MAX_NAME_CHARS = 1_000;
 
 /** The end of a sentence that more words follow. */
 const SENTENCE_BREAK = /[.?!…]["'”’)\]]* |[。？！]/;
@@ -153,6 +155,7 @@ const isInBrackets = (text: string) =>
  * heading, which show notes read aloud repeat (`The Divine Council Perspective: ...`).
  */
 function kindOf(label: string): LabelKind | undefined {
+  if (label.length > MAX_NAME_CHARS) return;
   if (UNNAMED_SPEAKER.test(label)) return 'unnamed';
   if (SHOW_PART.test(label)) return 'part';
   // `and now (Ada: yes) we go`: a word thrown in, and no turn.

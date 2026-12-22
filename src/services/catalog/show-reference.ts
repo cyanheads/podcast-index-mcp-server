@@ -5,6 +5,7 @@
  * @module services/catalog/show-reference
  */
 
+import { parseUrl } from '@/services/text/http-url.js';
 import { UUID } from './schema.js';
 
 /**
@@ -52,7 +53,7 @@ function isBareLink(text: string): boolean {
 }
 
 function linkReference(text: string): ShowReference {
-  const link = URL.parse(SCHEME.test(text) ? text : `https://${text}`);
+  const link = parseUrl(SCHEME.test(text) ? text : `https://${text}`);
   if (!link?.hostname) return { kind: 'unrecognized' };
   const host = link.hostname.toLowerCase().replace(/^www\./, '');
   if (host === 'podcasts.apple.com' || host === 'itunes.apple.com') {

@@ -5,10 +5,11 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { FeedList, FeedRow } from '@/services/feeds/feed-episodes.js';
+import { type FeedList, type FeedRow, listEpisodes } from '@/services/feeds/feed-episodes.js';
 import { FeedIndex } from '@/services/feeds/feed-index.js';
 import { parseQuery } from '@/services/text/query-parser.js';
-import { rss } from '../../helpers/feeds.js';
+import { feedOf, rss } from '../../helpers/feeds.js';
+import { expectLinearCost } from '../../helpers/growth.js';
 
 const FEED = { kind: 'feed', url: 'https://feeds.example.com/hive-hour.xml' } as const;
 
@@ -50,6 +51,35 @@ describe('an excerpt', () => {
     );
   });
 
+  it.each([
+    'https://example.com/a>b',
+    'https://example.com/a>)b',
+    'https://example.com/a<b',
+    'https://example.com/a](<b',
+    String.raw`https://example.com/a\b`,
+    String.raw`https://example.com/a\>)b`,
+    String.raw`https://example.com/a\\`,
+    'https://example.com/?a=1&amp;amp;b=2',
+    'https://example.com/a (b) [c]',
+  ])('leaves out the whole of %s', (url) => {
+    const html = `Read <a href="${url}">the guide</a> about <img src="${url}" alt="A hive"> bees.`;
+    expect(excerptOf(html)).toBe('Read [the guide] about ![A hive] bees.');
+  });
+
+  it('leaves out an address that takes nearly all the room notes have', () => {
+    const address = `(&lt;${'\\'.repeat(990_000)}&gt;)`;
+    expect(excerptOf(`<pre>[the guide]${address} about bees</pre>`)).toBe(
+      '``` [the guide] about bees ```',
+    );
+  });
+
+  it('keeps the whole address the match is in, however it is written', () => {
+    const html = `<a href="https://example.com/a>)b<honeycomb\\c">Buy</a> or ${LINK}.`;
+    expect(excerptOf(html, 'honeycomb')).toBe(
+      String.raw`[Buy](<https://example.com/a\>)b\<honeycomb\\c>) or [the guide].`,
+    );
+  });
+
   it('keeps an address that is written out as text', () => {
     expect(excerptOf('Write to https://example.com/guide for more.')).toContain(
       'https://example.com/guide',
@@ -81,6 +111,30 @@ describe('an excerpt', () => {
     const { excerpt, matchedIn } = rowOf(`<title>Magnetic</title>${notes}`, 'magnetic');
     expect(excerpt).toMatch(/^\[the guide\] (?:word )+word…$/);
     expect(matchedIn).toEqual(['title']);
+  });
+
+  /** Preformatted text reaches the excerpt as the publisher wrote it. */
+  it.each([
+    ['address openings', (size: number) => '](<'.repeat(size)],
+    ['address openings with text after them', (size: number) => '](<bees '.repeat(size)],
+    [
+      'openings before one long address',
+      (size: number) => `${'](<'.repeat(size)}${'x'.repeat(size)}`,
+    ],
+    ['one address without an end', (size: number) => `](<${'bees '.repeat(size)}`],
+    ['backslashes in an address', (size: number) => `](<${'\\'.repeat(size)}`],
+    ['escapes in an address', (size: number) => `](<${'\\<\\>'.repeat(size)}`],
+    ['addresses that end without a bracket', (size: number) => '](<bees>'.repeat(size)],
+    ['whole addresses', (size: number) => '](<bees>)'.repeat(size)],
+  ])('costs in proportion to %s', (_what, textOf) => {
+    const feedWith = (repeats: number) => {
+      const html = `<pre>${textOf(repeats).replaceAll('<', '&lt;')}</pre>`;
+      return feedOf(
+        rss(`<item><guid>a</guid><description><![CDATA[${html}]]></description></item>`),
+      );
+    };
+    const everything = { count: 1, order: 'newest', skip: 0 } as const;
+    expectLinearCost(feedWith, (feed) => listEpisodes(feed, everything, () => {}), 100);
   });
 });
 

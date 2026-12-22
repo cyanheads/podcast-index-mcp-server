@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createFetchMock } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -29,6 +29,7 @@ import {
 } from '@/services/catalog/build/download.js';
 import { createPublicFetch, USER_AGENT } from '@/services/public-fetch.js';
 import { type ArchiveAnswer, CATALOG_ORIGIN, CatalogHost } from '../../../helpers/catalog-host.js';
+import { mcpRejectionOf } from '../../../helpers/failures.js';
 import { skipRetryWaits } from '../../../helpers/retry-waits.js';
 import { temporaryDirectory } from '../../../helpers/temporary-directory.js';
 
@@ -76,15 +77,6 @@ function leavePartial(bytes: Uint8Array, state?: string): void {
   if (state !== undefined) writeFileSync(join(buildDir, 'archive.json'), state);
 }
 
-async function failureOf(promise: Promise<unknown>): Promise<McpError> {
-  const error = await promise.then(
-    () => undefined,
-    (reason: unknown) => reason,
-  );
-  if (error instanceof McpError) return error;
-  throw new Error('Expected an McpError.', { cause: error });
-}
-
 describe('inspectArchive', () => {
   it('asks for the headers alone, as this application, and reads the UTC date', async () => {
     await expect(inspectArchive(context)).resolves.toEqual(REMOTE);
@@ -124,11 +116,13 @@ describe('inspectArchive', () => {
   it('gives up after five attempts, and at once when the file is not there', async () => {
     skipRetryWaits();
     host.headFailures.push(503, 503, 503, 503, 503);
-    expect((await failureOf(inspectArchive(context))).message).toMatch(/failed after 5 attempts/);
+    expect((await mcpRejectionOf(inspectArchive(context))).message).toMatch(
+      /failed after 5 attempts/,
+    );
     expect(host.requests).toHaveLength(5);
 
     host.headFailures.push(404);
-    expect((await failureOf(inspectArchive(context))).code).toBe(JsonRpcErrorCode.NotFound);
+    expect((await mcpRejectionOf(inspectArchive(context))).code).toBe(JsonRpcErrorCode.NotFound);
     expect(host.requests).toHaveLength(6);
   });
 
@@ -140,7 +134,7 @@ describe('inspectArchive', () => {
     skipRetryWaits();
     host.upload = { archive: ARCHIVE, ...headers };
     host.headSize = size;
-    const error = await failureOf(inspectArchive(context));
+    const error = await mcpRejectionOf(inspectArchive(context));
     expect(error.data?.reason).toBe('source_headers_missing');
   });
 });
@@ -256,7 +250,7 @@ describe('downloadArchive', () => {
   it('gives up after five attempts and keeps what arrived for the next run', async () => {
     skipRetryWaits();
     host.answers.push(...Array<ArchiveAnswer>(5).fill('cut'));
-    expect((await failureOf(download())).message).toMatch(/failed after 5 attempts/);
+    expect((await mcpRejectionOf(download())).message).toMatch(/failed after 5 attempts/);
     // Each attempt brought half of what was missing.
     expect(host.downloads).toEqual([
       'all',
@@ -281,7 +275,7 @@ describe('downloadArchive', () => {
 
     rmSync(archivePath());
     host.answers.push(403, 'whole');
-    expect((await failureOf(download())).code).toBe(JsonRpcErrorCode.Forbidden);
+    expect((await mcpRejectionOf(download())).code).toBe(JsonRpcErrorCode.Forbidden);
     expect(host.downloads).toHaveLength(3);
   });
 
@@ -295,7 +289,7 @@ describe('downloadArchive', () => {
           headers: { 'content-length': '1000', etag: '"v1"', 'last-modified': LAST_MODIFIED },
         }),
     });
-    const error = await failureOf(download());
+    const error = await mcpRejectionOf(download());
     expect(error.data?.reason).toBe('source_size_mismatch');
     expect(error.message).toMatch(/^The archive download ended at 2000000 of 1000 bytes\./);
     expect(readdirSync(buildDir)).toEqual([]);
@@ -377,7 +371,7 @@ describe('downloadArchive', () => {
       while ((await Promise.race([outcome, settle().then(() => 'pending')])) === 'pending') {
         await vi.advanceTimersByTimeAsync(60_000);
       }
-      const error = await failureOf(promise);
+      const error = await mcpRejectionOf(promise);
       expect(error.data?.reason).toBe('source_stalled');
       expect(error.message).toMatch(/^The catalog host sent nothing for 60 seconds\./);
       expect(http.calls).toHaveLength(5);
@@ -437,20 +431,10 @@ describe('downloadDailyFile', () => {
   it('gives up when it is cut short five times', async () => {
     skipRetryWaits();
     host.files.set(PATH, () => new Response('[1,', { headers: { 'content-length': '5' } }));
-    const error = await failureOf(download());
+    const error = await mcpRejectionOf(download());
     expect(error.data?.reason).toBe('source_size_mismatch');
     expect(error.message).toMatch(/^recommendations\.json ended at 3 of 5 bytes\./);
     expect(host.requests).toHaveLength(5);
-  });
-
-  it('does not compare a compressed length with the plain file', async () => {
-    host.files.set(
-      PATH,
-      () =>
-        new Response('[1,2]', { headers: { 'content-encoding': 'gzip', 'content-length': '3' } }),
-    );
-    await download();
-    expect(host.requests).toHaveLength(1);
   });
 
   it('accepts a file whose length the host does not state', async () => {
