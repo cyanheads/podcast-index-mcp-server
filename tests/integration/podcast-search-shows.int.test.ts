@@ -1,0 +1,487 @@
+/**
+ * @fileoverview `podcast_search_shows` through its real handler and the catalog's worker threads:
+ * what both surfaces say, how a zero is explained, how pages follow each other, and every failure
+ * it declares. What a query matches is in `catalog-queries.test.ts`.
+ * @module tests/integration/podcast-search-shows.int.test
+ */
+
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { podcastSearchShows } from '@/mcp-server/tools/definitions/podcast-search-shows.tool.js';
+import { CatalogModel, NEW_YEAR } from '../helpers/catalog-model.js';
+import { readSearch } from '../helpers/catalog-text.js';
+import { callTool, serveCatalog } from '../helpers/catalog-tools.js';
+import { catalogWorkers } from '../helpers/catalog-workers.js';
+import { fakeDeadlines } from '../helpers/deadlines.js';
+import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
+import { numbersIn } from '../helpers/output-schemas.js';
+import {
+  OWNER_DOMAIN_MARK,
+  OWNER_MARK,
+  SHOWS,
+  SOURCE_SHOWS,
+  sourceShow,
+} from '../helpers/source-catalog.js';
+import { temporaryDirectory } from '../helpers/temporary-directory.js';
+import {
+  blocksOf,
+  failTool,
+  reasonsOf,
+  runTool,
+  serveDirectory,
+  serveTogether,
+} from '../helpers/tool-calls.js';
+
+vi.mock('node:worker_threads', async (original) =>
+  (await import('../helpers/catalog-workers.js')).withCatalogWorkers(await original()),
+);
+
+const shows = [...HOSTILE_SHOWS, ...SOURCE_SHOWS];
+const model = new CatalogModel({ shows });
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+  catalogWorkers.reset();
+});
+
+type Input = Parameters<typeof runTool<typeof podcastSearchShows>>[1];
+const search = (input: Input) => runTool(podcastSearchShows, input);
+const idsOf = (found: { feed_id: number }[]) => found.map((show) => show.feed_id);
+
+it('finds a description written in HTML by its words, and not by its tags', async () => {
+  const description = '<p style="color:red">Honey <strong>bees</strong></p>';
+  await serveCatalog({ shows: [SHOWS.hiveHour, sourceShow({ id: 7_001, description })] });
+
+  for (const query of ['honey', 'bees', '"honey bees"']) {
+    const { blocks, structured } = await callTool(podcastSearchShows, { query });
+    expect(structured, query).toMatchObject({
+      total: 1,
+      shows: [{ feed_id: 7_001, description: 'Honey **bees**' }],
+    });
+    expect(blocks).toContainEqual({ kind: 'code', language: 'text', text: 'Honey **bees**' });
+  }
+  for (const query of ['style', 'strong', 'red', 'color', 'p']) {
+    const { structured } = await callTool(podcastSearchShows, { query });
+    expect(structured, query).toMatchObject({ total: 0, shows: [] });
+  }
+});
+
+it('takes a language by its name or by either code, for shows that give it in any of them', async () => {
+  await serveCatalog({
+    shows: [
+      SHOWS.languageWord,
+      SHOWS.latin,
+      sourceShow({ id: 1, language: 'eng' }),
+      sourceShow({ id: 2, language: 'en' }),
+    ],
+  });
+  for (const language of ['en', 'English', 'ENGLISH', 'eng']) {
+    const { structured } = await callTool(podcastSearchShows, { languages: [language] });
+    const found = structured.shows.map((show) => [show.feed_id, show.language]);
+    expect(found.toSorted(), language).toEqual([
+      [1, 'en'],
+      [2, 'en'],
+      [390, 'en'],
+    ]);
+  }
+});
+
+describe('a date the source does not give', () => {
+  it('leaves added out, and says so', async () => {
+    const undated = {
+      'no value': SHOWS.missing,
+      'an empty string': SHOWS.textNumbers,
+      'a zero': sourceShow({ id: 1, createdOn: 0 }),
+      'a moment within a day of the epoch': sourceShow({ id: 2, createdOn: 86_400 }),
+      milliseconds: sourceShow({ id: 3, createdOn: NEW_YEAR * 1_000 }),
+      'a number no calendar holds': SHOWS.hugeNumbers,
+    };
+    await serveCatalog({ shows: [...Object.values(undated), SHOWS.hiveHour] });
+    const result = await search({});
+    const { structured } = result;
+    expect(structured.total).toBe(7);
+    // 2,000 days before 2026-01-01, and 201 seconds.
+    expect(structured.shows[0]).toMatchObject({ feed_id: 201, added: '2020-07-11' });
+
+    const lines = blocksOf(result).flatMap((b) => (b.kind === 'paragraph' ? b.lines : []));
+    const addedOf = (id: number) =>
+      lines
+        .find(({ text }) => text.startsWith(`Feed ID ${id} |`))
+        ?.text.split(' | ')
+        .at(-1);
+    expect(addedOf(201)).toBe('Added 2020-07-11');
+    for (const [name, { id }] of Object.entries(undated)) {
+      const show = structured.shows.find((one) => one.feed_id === id);
+      expect(show, name).toBeDefined();
+      expect(show, name).not.toHaveProperty('added');
+      expect(addedOf(id), name).toBe('Added not given');
+    }
+  });
+
+  it('is no six-digit year when an episode is dated in milliseconds', async () => {
+    const milliseconds = NEW_YEAR * 1_000;
+    await serveCatalog({
+      shows: [
+        sourceShow({ id: 1, newestItemPubdate: milliseconds, oldestItemPubdate: milliseconds }),
+      ],
+    });
+    const { structured, text } = await search({});
+    expect(structured.shows).toHaveLength(1);
+    expect(structured.shows[0]).not.toHaveProperty('newest_episode');
+    expect(structured.shows[0]).not.toHaveProperty('oldest_episode');
+    expect(text).toContain('newest not given, oldest not given');
+  });
+});
+
+it('without a catalog, says how to build one', async () => {
+  serveDirectory(temporaryDirectory());
+  const { code, data } = await failTool(podcastSearchShows, { query: 'hive' });
+  expect(code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+  expect(data.reason).toBe('catalog_not_ready');
+  expect(data).not.toHaveProperty('retryable');
+  expect(data.recovery.hint).toMatch(/\bmirror init\b.*podcast_list_reference\b.*\bcoverage\b/);
+});
+
+it('publishes whole numbers as plain integers, without the range of a double', () => {
+  expect(numbersIn(podcastSearchShows.output)).toEqual({
+    'no_match.without_filter.matches': { type: 'integer' },
+    'no_match.words.matches': { type: 'integer' },
+    'shows.apple_id': { type: 'integer' },
+    'shows.copy_of.confidence': { type: 'number' },
+    'shows.copy_of.feed_id': { type: 'integer' },
+    'shows.episode_count': { type: 'integer' },
+    'shows.feed_id': { type: 'integer' },
+    'shows.popularity': { type: 'integer' },
+    'shows.recommended_by': { type: 'integer' },
+    next_offset: { type: 'integer' },
+    total: { type: 'integer' },
+  });
+});
+
+describe('over the made-up shows', () => {
+  serveTogether({ shows });
+
+  describe('both surfaces', () => {
+    it('carry every field of every show, whatever a publisher wrote in it', async () => {
+      const result = await search({ limit: 750 });
+      const { structured } = result;
+      expect(structured.total).toBe(207);
+      expect(structured.shows).toHaveLength(207);
+      expect(readSearch(blocksOf(result))).toEqual(structured);
+
+      const optional = ['title', 'author', 'description', 'website', 'image_url', 'podcast_guid'];
+      optional.push('apple_id', 'apple_url', 'language', 'newest_episode', 'oldest_episode');
+      for (const field of [...optional, 'added', 'copy_of']) {
+        const having = structured.shows.filter((show) => field in show).length;
+        expect(having, field).toBeGreaterThan(0);
+        expect(having, field).toBeLessThan(207);
+      }
+    });
+
+    it('carry hostile text as it was published', async () => {
+      const { structured } = await search({ limit: 750 });
+      for (const { id, ...source } of HOSTILE_SHOWS) {
+        const show = structured.shows.find((one) => one.feed_id === id);
+        expect(show, source.title ?? '').toMatchObject({
+          title: source.title,
+          author: source.itunesAuthor,
+          website: source.link,
+          feed_url: source.url,
+          image_url: source.imageUrl,
+          podcast_guid: source.podcastGuid,
+        });
+      }
+      expect(structured.shows.find((show) => show.feed_id === 7_004)?.description).toBe(
+        '``````text\ninside\n``````\n`````````',
+      );
+    });
+
+    it('carry the next offset, a zero with its counts, and a notice', async () => {
+      for (const input of [
+        { limit: 2, offset: 3 },
+        { query: 'hive nosuchword -"meadow studio"', categories: ['arts'], search_in: 'title' },
+        { categories: ['Food'], languages: ['hi'] },
+        { query: 'hive OR', offset: 5_000 },
+      ] as const) {
+        const result = await search({ ...input } as Input);
+        expect(readSearch(blocksOf(result)), JSON.stringify(input)).toEqual(result.structured);
+      }
+    });
+  });
+
+  describe('a search that finds nothing', () => {
+    const zero = async (input: Input) => {
+      const { structured } = await search(input);
+      expect(structured).toMatchObject({ shows: [], total: 0, snapshot_date: '2026-12-19' });
+      expect(structured).not.toHaveProperty('next_offset');
+      return { ...structured, notice: structured.notice ?? '' };
+    };
+
+    it('names the wider search_in when that finds the most', async () => {
+      const { no_match, notice } = await zero({ query: 'beekeeping', search_in: 'title' });
+      expect(no_match).toEqual({
+        words: [{ word: 'beekeeping', matches: 0 }],
+        without_filter: [{ filter: 'search_in', matches: 1 }],
+      });
+      expect(notice).toMatch(/\btitle alone\b.*\b1 show matches\b.*search_in "all"/);
+    });
+
+    it('names the word that no show has', async () => {
+      const { no_match, notice } = await zero({ query: 'hive nosuchword' });
+      expect(no_match?.words).toEqual([
+        { word: 'hive', matches: expect.any(Number) },
+        { word: 'nosuchword', matches: 0 },
+      ]);
+      expect(notice).toMatch(
+        /none has "nosuchword" in its title, author or description\b.*without it/,
+      );
+      expect(notice).not.toContain('"hive"');
+    });
+
+    it('names several such words, and the one field that was searched', async () => {
+      const { notice } = await zero({ query: 'nosuchword "none such"', search_in: 'author' });
+      expect(notice).toMatch(/none has "nosuchword" and "none such" in its author\b.*without them/);
+    });
+
+    it('does not blame a word whose alternative is there', async () => {
+      const { notice } = await zero({ query: 'hive OR nosuchword thirdword' });
+      expect(notice).toContain('"thirdword"');
+      expect(notice).not.toContain('"nosuchword"');
+    });
+
+    it('names the filter whose removal brings back the most', async () => {
+      const { no_match, notice } = await zero({
+        query: 'beekeeping',
+        languages: ['fr'],
+        categories: ['Technology'],
+      });
+      // The one such show is in English, and filed under Science and Nature.
+      expect(no_match?.without_filter.map(({ matches }) => matches)).toEqual([0, 0]);
+      expect(notice).toMatch(/leaving out any one filter finds none/);
+
+      // Shows 393 and 394 have a studio, and are filed under Food.
+      const some = await zero({ query: 'studio -meadow', categories: ['food'], languages: ['hi'] });
+      expect(some.no_match?.without_filter).toEqual([
+        { filter: '-meadow', matches: 0 },
+        { filter: 'categories', matches: 0 },
+        { filter: 'languages', matches: 2 },
+      ]);
+      expect(some.notice).toMatch(/\b2 shows match without languages\b/);
+
+      // A word that was excluded counts as a filter.
+      const excluded = await zero({ query: 'beekeeping -interviews' });
+      expect(excluded.notice).toMatch(/\b1 show matches without -interviews\b/);
+
+      // One show in Hindi, and far more about food.
+      const food = model.search({ keeps: ({ show }) => show.categories.includes('Food') }).length;
+      expect(food).toBeGreaterThan(5);
+      const more = await zero({ categories: ['food'], languages: ['hi'] });
+      expect(more.no_match).toEqual({
+        words: [],
+        without_filter: [
+          { filter: 'categories', matches: 1 },
+          { filter: 'languages', matches: food },
+        ],
+      });
+      expect(more.notice).toMatch(new RegExp(`\\b${food} shows match without languages\\b`));
+    });
+
+    it('says when every word is there, but in no one show', async () => {
+      const { no_match, notice } = await zero({ query: 'beekeeping clover' });
+      expect(no_match?.words.every(({ matches }) => matches > 0)).toBe(true);
+      expect(notice).toMatch(/no show has all of them\b.*fewer words\b.*\bOR\b/);
+    });
+
+    it('still advises when the counts would have taken too long', async () => {
+      vi.useFakeTimers({ now: 0, toFake: ['Date'] });
+      const { no_match, notice } = await zero({ query: 'hive nosuchword', languages: ['hi'] });
+      expect(no_match).toBeUndefined();
+      expect(notice).toMatch(/^No show matches\. .*word or a filter/);
+    });
+  });
+
+  describe('a page', () => {
+    it('leads to the next until every show came once, in order', async () => {
+      const expected = model.search({ sort: 'newest_episode' });
+      const found: number[] = [];
+      let offset: number | undefined = 0;
+      let pages = 0;
+      while (offset !== undefined) {
+        const { structured }: Awaited<ReturnType<typeof search>> = await search({
+          sort: 'newest_episode',
+          limit: 60,
+          offset,
+        });
+        expect(structured.total).toBe(207);
+        expect(structured.notice).toBeUndefined();
+        found.push(...idsOf(structured.shows));
+        offset = structured.next_offset;
+        if (offset !== undefined) expect(offset).toBe(found.length);
+        pages++;
+      }
+      expect(pages).toBe(4);
+      expect(found).toEqual(expected);
+    });
+
+    it('that ends with the last show has no next one', async () => {
+      const { structured } = await search({ limit: 7, offset: 200 });
+      expect(structured.shows).toHaveLength(7);
+      expect(structured).not.toHaveProperty('next_offset');
+      expect((await search({ limit: 6, offset: 200 })).structured.next_offset).toBe(206);
+    });
+
+    it.each([
+      [207, 25, 200],
+      [5_000, 100, 200],
+      [207, 207, 0],
+      [300, 69, 138],
+    ])(
+      'from offset %i, past the end, names the last of pages of %i',
+      async (offset, limit, last) => {
+        const { structured } = await search({ limit, offset });
+        expect(structured).toMatchObject({ shows: [], total: 207 });
+        expect(structured).not.toHaveProperty('next_offset');
+        expect(structured).not.toHaveProperty('no_match');
+        expect(structured.notice).toMatch(
+          new RegExp(
+            `Offset ${offset} is past\\b.*\\b207 matching shows\\b.*\\boffset ${last}\\.$`,
+          ),
+        );
+      },
+    );
+  });
+
+  describe('an input', () => {
+    it('left blank counts as left out', async () => {
+      const { structured } = await search({
+        query: ' \t ',
+        categories: ['', ' '],
+        exclude_categories: [],
+        languages: ['  '],
+        published_since: '',
+        added_since: ' ',
+        limit: 750,
+      });
+      expect(structured.total).toBe(207);
+      expect(structured).not.toHaveProperty('notice');
+      expect(idsOf(structured.shows)).toEqual(model.search({}));
+    });
+
+    it('beside blank ones still counts', async () => {
+      const { structured } = await search({ categories: ['', 'Nature'], languages: [''] });
+      expect(idsOf(structured.shows).toSorted((a, b) => a - b)).toEqual([201, 393]);
+    });
+
+    it('that is a date takes a day, a month or a year as its first moment', async () => {
+      for (const [published_since, start] of [
+        ['2026', NEW_YEAR],
+        ['2026-02', NEW_YEAR + 31 * 86_400],
+        [' 2026-01-09 ', NEW_YEAR + 8 * 86_400],
+      ] as const) {
+        const { structured } = await search({ published_since, limit: 750 });
+        const expected = model.search({ keeps: ({ newest }) => newest >= start });
+        expect(expected.length).toBeGreaterThan(5);
+        expect(idsOf(structured.shows), published_since).toEqual(expected);
+      }
+      // Feeds were listed 2,000 days before 2026 and their ID in seconds: 401 at 00:06:41.
+      const since = await search({ added_since: '2020-07-11T00:06:41Z', limit: 750 });
+      expect(idsOf(since.structured.shows)).toEqual(
+        model.search({ keeps: ({ added }) => added >= NEW_YEAR - 2_000 * 86_400 + 401 }),
+      );
+    });
+
+    it('that is a query read other than as written is explained', async () => {
+      for (const [query, says] of [
+        ['hive OR', /\bOR\b.*ignored/],
+        ['hive AND hour', /\bAND\b.*space/],
+        ['"hive hour', /unclosed quote/i],
+      ] as const) {
+        const { structured } = await search({ query });
+        expect(structured.total, query).toBeGreaterThan(0);
+        expect(structured.notice, query).toMatch(says);
+      }
+      expect((await search({ query: '"hive hour"' })).structured).not.toHaveProperty('notice');
+    });
+  });
+
+  describe('a failure', () => {
+    const fail = (input: Input) => failTool(podcastSearchShows, input);
+
+    it('has one of the reasons tested here', () => {
+      expect(reasonsOf(podcastSearchShows)).toEqual([
+        'catalog_not_ready',
+        'invalid_date',
+        'invalid_query',
+        'search_timed_out',
+        'unknown_filter_value',
+      ]);
+    });
+
+    it('after ten seconds is worth another try', async () => {
+      const deadlines = fakeDeadlines();
+      catalogWorkers.hold('request');
+      const failing = fail({ query: 'hive' });
+      await catalogWorkers.held();
+      expect(deadlines.map(({ ms }) => ms)).toEqual([10_000]);
+      deadlines[0]?.pass();
+      const { code, data } = await failing;
+      expect(code).toBe(JsonRpcErrorCode.Timeout);
+      expect(data).toMatchObject({ reason: 'search_timed_out', retryable: true });
+      expect(data.recovery.hint).toMatch(/again\b.*less common words\b.*smaller offset/);
+    });
+
+    it.each([
+      ['no letter or digit', '... "!"', /no letter or digit/],
+      ['33 terms', Array.from({ length: 33 }, (_, i) => `w${i}`).join(' '), /\b33\b.*\b32\b/],
+      ['1,001 characters', 'x'.repeat(1_001), /\b1,001\b.*\b1,000\b/],
+    ])('for a query with %s says what is wrong with it', async (_name, query, says) => {
+      const { code, data, message } = await fail({ query });
+      expect(code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(data.reason).toBe('invalid_query');
+      expect(data).not.toHaveProperty('retryable');
+      expect(message).toMatch(says);
+      expect(data.recovery.hint).toMatch(/\b32\b.*\bOR\b.*-word/);
+    });
+
+    it.each([
+      ['published_since', '2026-02-30'],
+      ['published_since', 'last *week*'],
+      ['added_since', '01/02/2026'],
+      ['added_since', '2026-13'],
+    ] as const)('for %s "%s" names the input and the value', async (field, value) => {
+      const { code, data, message } = await fail({ [field]: value });
+      expect(code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(data).toMatchObject({ reason: 'invalid_date', field, value });
+      expect(data).not.toHaveProperty('retryable');
+      expect(message).toContain(field);
+      expect(message).toContain(`"${value}"`);
+      expect(data.recovery.hint).toMatch(/YYYY-MM-DD, YYYY-MM or YYYY/);
+    });
+
+    it.each([
+      ['categories', 'Beekeeping'],
+      ['exclude_categories', 'Nature & Hives'],
+      ['languages', 'tlh'],
+    ] as const)('for %s "%s" says where the values are', async (field, value) => {
+      const { code, data, message } = await fail({ [field]: [value] });
+      expect(code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(data).toMatchObject({ reason: 'unknown_filter_value', field, value });
+      expect(data).not.toHaveProperty('retryable');
+      expect(message).toContain(field);
+      expect(message).toContain(`"${value}"`);
+      expect(data.recovery.hint).toContain('podcast_list_reference');
+    });
+  });
+
+  it('tells nobody who owns a feed, in a result, a failure or the log', async () => {
+    const results = [
+      await search({ limit: 750 }),
+      await search({ query: 'hive nosuchword', categories: ['arts'] }),
+      await failTool(podcastSearchShows, { languages: ['tlh'] }),
+    ];
+    expect(results[0]?.logged.length).toBeGreaterThan(0);
+    const said = JSON.stringify(results);
+    expect(said).not.toContain(OWNER_MARK);
+    expect(said).not.toContain(OWNER_DOMAIN_MARK);
+  });
+});

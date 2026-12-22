@@ -1,0 +1,387 @@
+/**
+ * @fileoverview Tool that finds where something was said in chosen episodes, from the
+ * transcripts their publishers provide.
+ * @module mcp-server/tools/definitions/podcast-search-transcripts
+ */
+
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import type { TranscriptSearch } from '@/services/feeds/feed-operations.js';
+import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
+import { parseQuery } from '@/services/text/query-parser.js';
+import {
+  type AnsweredEpisode,
+  answerEpisodes,
+  episodesSchema,
+  readEpisodeInputs,
+} from '../episode-input.js';
+import {
+  episodeMissGuidance,
+  failedFormatsSection,
+  listSection,
+  noFeedRead,
+  noTranscriptGuidance,
+  passageBlock,
+  passageSchema,
+  staleNotice,
+  toTranscript,
+  transcriptSchema,
+  transcriptSourceLine,
+  unreadTranscriptAdvice,
+} from '../episode-output.js';
+import { limitSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
+import {
+  code,
+  deferredLine,
+  deferredNotice,
+  deferredSchema,
+  joinNotices,
+  nameText,
+  noticeSchema,
+  noticeTrailer,
+  plural,
+} from '../show-output.js';
+
+const NAME = 'podcast_search_transcripts';
+const MAX_EPISODES = 25;
+const MAX_MATCHES = 40;
+
+const resultSchema = z
+  .object({
+    episode: z.string().describe('The {feed_id}/{guid} reference.'),
+    title: z.string().optional().describe('Episode title, as published.'),
+    show_title: z.string().optional().describe('Show title, from the feed, else from the catalog.'),
+    status: z
+      .enum([
+        'searched',
+        'no_transcript',
+        'unavailable',
+        'not_listed',
+        'not_in_catalog',
+        'feed_unavailable',
+        'invalid_reference',
+      ])
+      .describe(
+        'Only searched means the words were looked for. no_transcript: the feed links none, or none in language. unavailable: it links some, but no file could be read. not_listed: the feed was read and does not have the episode. not_in_catalog: no show has that feed ID. feed_unavailable: the feed could not be read. invalid_reference: not of the form {feed_id}/{guid}.',
+      ),
+    ...transcriptSchema.shape,
+    available_languages: z
+      .array(z.string())
+      .optional()
+      .describe('With no_transcript, the languages it does have transcripts in.'),
+    total_matches: wholeNumberSchema()
+      .optional()
+      .describe('Passages that match, returned or not. Present when searched.'),
+    matches: z
+      .array(
+        passageSchema
+          .extend({
+            start_s: z
+              .number()
+              .optional()
+              .describe(
+                'When the first matched word is said, in seconds: the start of its cue. Cite this one.',
+              ),
+            passage: wholeNumberSchema().describe(
+              'Index of the passage, usable as offset in podcast_get_transcript.',
+            ),
+          })
+          .describe('One matching passage.'),
+      )
+      .describe('The first matching passages, in the order they are spoken.'),
+    no_match: z
+      .array(
+        z
+          .object({
+            word: z.string().describe('A word or phrase of the query.'),
+            passages: wholeNumberSchema().describe('Passages that hold it on its own.'),
+          })
+          .describe('One term.'),
+      )
+      .optional()
+      .describe('When searched without a match: where each word of the query stands alone.'),
+    guidance: z.string().optional().describe('When not searched: why, and what to try instead.'),
+  })
+  .describe('What one reference names.');
+type Result = z.infer<typeof resultSchema>;
+
+function toResult(entry: AnsweredEpisode<TranscriptSearch>, language: string | undefined): Result {
+  const { episode } = entry;
+  if (!('answer' in entry)) {
+    return { episode, status: entry.miss, matches: [], guidance: entry.guidance };
+  }
+  const { answer, feed } = entry;
+  if (answer.status === 'not_listed' || answer.status === 'feed_unavailable') {
+    return {
+      episode,
+      ...(feed.title !== undefined && { show_title: feed.title }),
+      status: answer.status,
+      matches: [],
+      guidance: episodeMissGuidance(feed.feedId, answer),
+    };
+  }
+  const heading = {
+    episode,
+    ...(answer.title !== undefined && { title: answer.title }),
+    ...(answer.showTitle !== undefined && { show_title: answer.showTitle }),
+    status: answer.status,
+  };
+  switch (answer.status) {
+    case 'no_transcript':
+      return {
+        ...heading,
+        ...(answer.availableLanguages.length > 0 && {
+          available_languages: answer.availableLanguages,
+        }),
+        matches: [],
+        guidance: noTranscriptGuidance(answer.availableLanguages, language),
+      };
+    case 'unavailable':
+      return {
+        ...heading,
+        ...toTranscript(answer.failed),
+        matches: [],
+        guidance: `The feed links a transcript, but no file of it could be read, so nothing was searched. ${unreadTranscriptAdvice(answer.failed).hint}`,
+      };
+    case 'searched':
+      return {
+        ...heading,
+        ...toTranscript(answer.failed, answer.source),
+        total_matches: answer.totalMatches,
+        matches: answer.matches.map(({ endS, passage, speaker, startS, text }) => ({
+          ...(startS !== undefined && { start_s: startS }),
+          ...(endS !== undefined && { end_s: endS }),
+          ...(speaker !== undefined && { speaker }),
+          text,
+          passage,
+        })),
+        ...(answer.noMatch && { no_match: answer.noMatch }),
+      };
+  }
+}
+
+const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(', ');
+
+/**
+ * Why passages were searched and none matched: which words are there at all, and the search
+ * to make next. A bare zero would read as "it was never said".
+ */
+function zeroNotice(results: readonly Result[], hasExclusion: boolean): string | undefined {
+  const searched = results.filter(({ status }) => status === 'searched');
+  const empty = searched.filter(({ total_matches: total }) => total === 0);
+  if (empty.length === 0) return;
+  const passagesOf = new Map<string, number>();
+  for (const { passages, word } of empty.flatMap(({ no_match: noMatch }) => noMatch ?? [])) {
+    passagesOf.set(word, (passagesOf.get(word) ?? 0) + passages);
+  }
+  const words = [...passagesOf].map(([word, passages]) => ({ passages, word }));
+  const absent = words.filter(({ passages }) => passages === 0).map(({ word }) => word);
+  const present = words
+    .filter(({ passages }) => passages > 0)
+    .toSorted((a, b) => a.passages - b.passages);
+  const [rarest] = present;
+  const where =
+    searched.length === 1
+      ? 'No passage of the transcript'
+      : `In ${empty.length} of the ${searched.length} transcripts searched, no passage`;
+  return [
+    `${where} matches the whole query. That does not mean it was never said.`,
+    ...(present.length > 0
+      ? [
+          `Alone, ${present.map(({ passages, word }) => `"${word}" is in ${plural(passages, 'passage')}`).join(' and ')}.`,
+        ]
+      : []),
+    ...(absent.length > 0
+      ? [
+          `${quoted(absent)} ${absent.length === 1 ? 'is' : 'are'} in none: transcripts misspell names, so try another spelling or a word said near it.`,
+        ]
+      : []),
+    ...(rarest && words.length > 1 ? [`Search again for "${rarest.word}" alone.`] : []),
+    ...(hasExclusion ? ['Passages with an excluded word were left out: try without them.'] : []),
+  ].join(' ');
+}
+
+export const podcastSearchTranscripts = tool(NAME, {
+  title: 'Search Podcast Transcripts',
+  description:
+    'Find where something was said in up to 25 episodes that publish a transcript. Takes episode values from podcast_list_episodes, whose has_transcript filter lists the episodes that can be searched. Returns the first matching passages (up to a minute each), with speaker label, time and the transcript’s URL to cite. Zero matches means no single passage holds all the words, not that they were never said; no_match counts each alone. no_transcript and unavailable mean nothing was searched. To read on around a match, call podcast_get_transcript with its start_s as from_s.',
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+
+  input: z.object({
+    episodes: episodesSchema('The first 25 are searched; the rest come back in deferred.'),
+    query: z
+      .string()
+      .describe(
+        'Words that must all be said within one passage, ignoring case and accents, so one to three distinctive words find the most. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: varroa OR "mite treatment".',
+      ),
+    language: z
+      .string()
+      .optional()
+      .describe(
+        'Search only transcripts in this language, as a code: "en" matches every region, "en-US" only itself. Omit to take the best file there is.',
+      ),
+    matches_per_episode: limitSchema({
+      default: 5,
+      cap: MAX_MATCHES,
+      noun: 'Matching passages returned per episode',
+      note: 'total_matches counts them all.',
+    }),
+  }),
+
+  output: z.object({
+    results: z.array(resultSchema).describe('One entry per distinct reference, in input order.'),
+    deferred: deferredSchema('episodes'),
+  }),
+
+  enrichment: { notice: noticeSchema },
+  enrichmentTrailer: { notice: noticeTrailer },
+
+  errors: [
+    {
+      reason: 'catalog_not_ready',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'No complete catalog store exists yet.',
+      recovery:
+        'Build the catalog on the machine that runs this server with "npx -y @cyanheads/podcast-index-mcp-server mirror init", setting the same PODCAST_INDEX_DATA_DIR if the server has one, or for a container with "docker exec <container> bun dist/index.js mirror init". It downloads 1.9 GB and needs 13 GB of free disk. Then call this tool again; podcast_list_reference with topic coverage shows whether a build is running.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'search_timed_out',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'The catalog did not answer within 10 seconds.',
+      recovery: 'The catalog is busy. Call the tool again in a few seconds.',
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The query has no searchable character, over 32 terms, or over 1,000 characters.',
+      recovery:
+        'Send up to 32 plain words or "quoted phrases", with OR between alternatives and -word to exclude.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_episode_reference',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'No entry in episodes has the form {feed_id}/{guid}.',
+      recovery: 'Copy the episode value from a podcast_list_episodes row.',
+    },
+    {
+      reason: 'feed_unavailable',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'The feed of every episode asked for could not be read.',
+      recovery:
+        'Call the tool again in a minute, unless the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
+      retryable: true,
+    },
+  ],
+
+  async handler(input, ctx) {
+    const { taken, deferred, hasReference } = readEpisodeInputs(input.episodes, MAX_EPISODES);
+    if (!hasReference) {
+      throw ctx.fail(
+        'invalid_episode_reference',
+        'None of the entries in episodes has the form {feed_id}/{guid}.',
+      );
+    }
+    const query = parseQuery(input.query);
+    const language = input.language?.trim() || undefined;
+    const { applied: matchesPerEpisode, notice: limitNotice } = resolveLimit(ctx, {
+      tool: NAME,
+      field: 'matches_per_episode',
+      requested: input.matches_per_episode,
+      cap: MAX_MATCHES,
+      next: 'total_matches counts them all.',
+    });
+    const signal = withCallDeadline(ctx.signal);
+    const entries = await answerEpisodes(taken, signal, (episodes) =>
+      getFeedService().searchTranscripts(
+        { episodes, query, matchesPerEpisode, ...(language !== undefined && { language }) },
+        { context: ctx, signal },
+      ),
+    );
+    const answered = entries.filter((entry) => 'answer' in entry);
+    const unread = answered.flatMap(({ answer, feed }) =>
+      answer.status === 'feed_unavailable' ? [{ feedId: feed.feedId, status: answer.reason }] : [],
+    );
+    if (unread.length === entries.length) {
+      throw ctx.fail('feed_unavailable', ...noFeedRead(unread));
+    }
+
+    const results = entries.map((entry) => toResult(entry, language));
+    const searched = results.filter(({ status }) => status === 'searched').length;
+    const unsearched = results.length - searched;
+    /** Where to read on in each transcript with more matches than were returned. */
+    const more = answered.flatMap(({ answer, episode }) =>
+      answer.status === 'searched' && answer.nextPassage !== undefined
+        ? [`${episode} from offset ${answer.nextPassage}`]
+        : [],
+    );
+    ctx.log.info('Searched podcast transcripts', {
+      requested: taken.length,
+      searched,
+      unread: unread.length,
+      matches: results.reduce((sum, { total_matches: total = 0 }) => sum + total, 0),
+    });
+
+    const notice = joinNotices([
+      ...query.rereadings,
+      limitNotice,
+      unsearched > 0
+        ? `${searched === 0 ? 'Nothing was searched, so this says nothing about what was said' : `${unsearched} of ${plural(results.length, 'episode')} ${unsearched === 1 ? 'was' : 'were'} not searched`}: see guidance on ${unsearched === 1 ? 'that result' : 'those results'}.`
+        : undefined,
+      zeroNotice(results, query.excluded.length > 0),
+      more.length > 0
+        ? `There are more matches than were returned. ${matchesPerEpisode < MAX_MATCHES ? 'Raise matches_per_episode, or read' : 'Read'} on with podcast_get_transcript: ${more.join('; ')}.`
+        : undefined,
+      staleNotice(
+        answered.flatMap(({ answer, feed }) =>
+          answer.status === 'feed_unavailable' || answer.status === 'not_listed'
+            ? []
+            : [{ feedId: feed.feedId, ...answer.feed }],
+        ),
+      ),
+      deferredNotice(deferred, 'episodes', `${MAX_EPISODES} references were searched`),
+    ]);
+    if (notice) ctx.enrich.notice(notice);
+    return { results, deferred };
+  },
+
+  format: ({ results, deferred }) => {
+    const sections = [
+      `**${plural(results.length, 'episode')}**`,
+      ...results.flatMap((result) => [
+        [
+          `## ${nameText(result.title)}`,
+          `Episode ${code(result.episode)} | Show: ${nameText(result.show_title)} | Status: ${result.status}${result.total_matches === undefined ? '' : ` | ${plural(result.total_matches, 'matching passage')}`}`,
+          ...transcriptSourceLine(result),
+          ...(result.available_languages
+            ? [
+                `Available languages: ${escapeMarkdownInline(result.available_languages.join(', '))}`,
+              ]
+            : []),
+          ...(result.guidance === undefined ? [] : [escapeMarkdownInline(result.guidance)]),
+        ].join('\n'),
+        ...result.matches.map(({ passage, ...match }) =>
+          passageBlock({ ...match, index: passage }),
+        ),
+        ...(result.no_match
+          ? [
+              listSection(
+                'Passages that hold each word on its own',
+                result.no_match.map(
+                  ({ passages, word }) =>
+                    `${escapeMarkdownInline(word)}: ${passages.toLocaleString('en-US')}`,
+                ),
+              ),
+            ]
+          : []),
+        ...failedFormatsSection(result),
+      ]),
+      deferredLine(deferred),
+    ];
+    return [{ type: 'text', text: sections.join('\n\n') }];
+  },
+});

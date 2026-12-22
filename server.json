@@ -21,6 +21,25 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "PODCAST_INDEX_DATA_DIR",
+          "description": "Directory for the podcast catalog and its builds; a build needs 13 GB free, and a refresh takes 18 GB in total beside the catalog in use. Leave blank for the per-user default that podcast-index-mcp-server mirror init fills.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "PODCAST_INDEX_REFRESH_CRON",
+          "description": "Cron schedule for rebuilding the catalog in a child process, e.g. 0 6 * * 0; builds it at once when there is none. Each new snapshot is a 1.9 GB download. Leave blank to build only by command.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "PODCAST_INDEX_CLAMP_LIMITS",
+          "description": "Whether a limit above a tool's cap is lowered to the cap with a notice (true) or rejected as invalid (false). Leave blank for true.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {
@@ -74,6 +93,25 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "PODCAST_INDEX_DATA_DIR",
+          "description": "Directory for the podcast catalog and its builds; a build needs 13 GB free, and a refresh takes 18 GB in total beside the catalog in use. Leave blank for the per-user default that podcast-index-mcp-server mirror init fills.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "PODCAST_INDEX_REFRESH_CRON",
+          "description": "Cron schedule for rebuilding the catalog in a child process, e.g. 0 6 * * 0; builds it at once when there is none. Each new snapshot is a 1.9 GB download. Leave blank to build only by command.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "PODCAST_INDEX_CLAMP_LIMITS",
+          "description": "Whether a limit above a tool's cap is lowered to the cap with a notice (true) or rejected as invalid (false). Leave blank for true.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {

@@ -1,0 +1,394 @@
+/**
+ * @fileoverview What the tools that read publishers' feeds share: the output schemas for an
+ * episode, its credits and its transcript passages, their Markdown twins, and the wording for
+ * a feed, episode or transcript that could not be read.
+ * @module mcp-server/tools/episode-output
+ */
+
+import { z } from '@cyanheads/mcp-ts-core';
+import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import type {
+  EpisodeMiss,
+  EpisodeSummary,
+  FailedTranscript,
+  FeedCopy,
+  FeedFailure,
+  TranscriptSource,
+} from '@/services/feeds/feed-operations.js';
+import {
+  EPISODE_TYPES,
+  type FeedFailureReason,
+  TRANSCRIPT_FAILURE_REASONS,
+  TRANSCRIPT_FORMATS,
+} from '@/services/feeds/types.js';
+import { wholeNumberSchema } from './limits.js';
+import { block, code, nameText, plural } from './show-output.js';
+
+// Times
+
+/** A moment as ISO 8601 UTC, to the second. */
+export function isoTime(ms: number): string {
+  return new Date(ms).toISOString().replace(/\.\d+Z$/, 'Z');
+}
+
+/** The UTC day of a moment. */
+export function isoDay(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** A position in audio, or a length of it: `0:12:30 (750 s)`. */
+export function timeText(seconds: number): string {
+  const whole = Math.floor(seconds);
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const clock = `${Math.floor(whole / 3600)}:${pad(Math.floor(whole / 60) % 60)}:${pad(whole % 60)}`;
+  return `${clock} (${seconds} s)`;
+}
+
+export const yesNo = (value: boolean | undefined) =>
+  value === undefined ? 'Not given' : value ? 'yes' : 'no';
+
+/** A link under a label the server writes, or that the feed gives none. */
+export function linkText(label: string, url: string | undefined): string {
+  return url === undefined ? `${label}: Not given` : markdownLink(label, url);
+}
+
+// Episodes
+
+/** What a list row and a whole episode have in common. */
+export const episodeSchema = z
+  .object({
+    episode: z
+      .string()
+      .describe(
+        '{feed_id}/{guid}. Pass it unchanged to podcast_search_transcripts, podcast_get_transcript or podcast_get_episodes.',
+      ),
+    feed_id: wholeNumberSchema().describe('Podcast Index feed ID of its show.'),
+    show_title: z.string().optional().describe('Show title, from the feed, else from the catalog.'),
+    title: z.string().optional().describe('Episode title, as published.'),
+    published: z.string().optional().describe('Publication time, ISO 8601 UTC.'),
+    duration_s: z.number().optional().describe('Length in seconds, as the feed declares it.'),
+    season: z.number().optional().describe('Season number.'),
+    number: z.number().optional().describe('Episode number.'),
+    type: z
+      .enum(EPISODE_TYPES)
+      .optional()
+      .describe('Absent when the feed does not declare it, which means a full episode.'),
+    explicit: z.boolean().optional().describe('Absent when the feed does not declare it.'),
+    transcript_formats: z
+      .array(z.string())
+      .describe(
+        'Media types of the transcripts the feed links, "not declared" for a link without one; the files are not opened. Empty: no transcript.',
+      ),
+    transcript_languages: z
+      .array(z.string())
+      .describe(
+        'Languages declared for those transcripts. Often empty, since few feeds declare any.',
+      ),
+    has_chapters: z
+      .boolean()
+      .describe('Whether podcast_get_episodes can return chapters for it with include_chapters.'),
+    page_url: z.string().optional().describe('The episode’s web page, to cite.'),
+  })
+  .describe('One episode.');
+export type EpisodeRow = z.infer<typeof episodeSchema>;
+
+export function toEpisodeRow(episode: EpisodeSummary): EpisodeRow {
+  const { durationS, explicit, feedId, number, pageUrl, publishedMs, season, showTitle } = episode;
+  return {
+    episode: `${feedId}/${episode.id}`,
+    feed_id: feedId,
+    ...(showTitle !== undefined && { show_title: showTitle }),
+    ...(episode.title !== undefined && { title: episode.title }),
+    ...(publishedMs !== undefined && { published: isoTime(publishedMs) }),
+    ...(durationS !== undefined && { duration_s: durationS }),
+    ...(season !== undefined && { season }),
+    ...(number !== undefined && { number }),
+    ...(episode.type !== undefined && { type: episode.type }),
+    ...(explicit !== undefined && { explicit }),
+    transcript_formats: episode.transcriptTypes,
+    transcript_languages: episode.transcriptLanguages,
+    has_chapters: episode.hasChapters,
+    ...(pageUrl !== undefined && { page_url: pageUrl }),
+  };
+}
+
+function transcriptsText(formats: readonly string[], languages: readonly string[]): string {
+  if (formats.length === 0) return 'none';
+  const spoken = languages.length > 0 ? languages.join(', ') : 'language not given';
+  return escapeMarkdownInline(`${formats.join(', ')} (${spoken})`);
+}
+
+/** An episode's common fields as the lines of one paragraph, below a heading with its title. */
+export function episodeLines(
+  row: {
+    [Field in keyof EpisodeRow]?: EpisodeRow[Field] | undefined;
+  },
+): string[] {
+  const { duration_s: durationS, feed_id: feedId } = row;
+  return [
+    [
+      ...(row.episode === undefined ? [] : [`Episode ${code(row.episode)}`]),
+      `Show: ${nameText(row.show_title)}${feedId === undefined ? '' : ` (feed ${code(feedId)})`}`,
+    ].join(' | '),
+    [
+      `Published: ${row.published ?? 'Not given'}`,
+      `Duration: ${durationS === undefined ? 'Not given' : timeText(durationS)}`,
+      `Season: ${row.season ?? 'Not given'}`,
+      `Number: ${row.number ?? 'Not given'}`,
+      `Type: ${row.type ?? 'Not given'}`,
+      `Explicit: ${yesNo(row.explicit)}`,
+    ].join(' | '),
+    [
+      `Transcripts: ${transcriptsText(row.transcript_formats ?? [], row.transcript_languages ?? [])}`,
+      `Chapters: ${yesNo(row.has_chapters)}`,
+      linkText('Episode page', row.page_url),
+    ].join(' | '),
+  ];
+}
+
+// Credits, places and terms, of a show or of an episode
+
+export const peopleSchema = z.array(
+  z
+    .object({
+      name: z.string().describe('Name, as published.'),
+      role: z
+        .string()
+        .optional()
+        .describe(
+          'Role in lowercase, such as "guest". Absent when not declared, which means host.',
+        ),
+      link: z.string().optional().describe('A page about the person.'),
+    })
+    .describe('One person.'),
+);
+
+export const locationSchema = z.object({
+  name: z.string().optional().describe('Place name, as published.'),
+  geo: z.string().optional().describe('Coordinates as a geo: URI.'),
+  osm: z.string().optional().describe('OpenStreetMap object, such as R113314.'),
+});
+
+export const licenseSchema = z.object({
+  text: z.string().optional().describe('License identifier or name, as published.'),
+  url: z.string().optional().describe('The license’s page.'),
+});
+
+/** A heading, then one list item per row, or `none`. */
+export function listSection(heading: string, items: readonly string[]): string {
+  return items.length > 0
+    ? [`${heading}:`, ...items.map((item) => `- ${item}`)].join('\n')
+    : `${heading}: none`;
+}
+
+export function personText({ link, name, role }: z.infer<typeof peopleSchema>[number]): string {
+  return [
+    escapeMarkdownInline(name),
+    ...(role === undefined ? [] : [`role: ${escapeMarkdownInline(role)}`]),
+    ...(link === undefined ? [] : [markdownLink('Link', link)]),
+  ].join(' | ');
+}
+
+/** Both on one line, each with every part the feed gives. */
+export function placeAndTermsLine(
+  location: z.infer<typeof locationSchema> | undefined,
+  license: z.infer<typeof licenseSchema> | undefined,
+): string {
+  const place = location && [
+    ...(location.name === undefined ? [] : [escapeMarkdownInline(location.name)]),
+    ...(location.geo === undefined ? [] : [`geo ${code(location.geo)}`]),
+    ...(location.osm === undefined ? [] : [`OpenStreetMap ${code(location.osm)}`]),
+  ];
+  const terms = license && [
+    ...(license.text === undefined ? [] : [escapeMarkdownInline(license.text)]),
+    ...(license.url === undefined ? [] : [markdownLink('License', license.url)]),
+  ];
+  return `Location: ${place?.join(', ') ?? 'Not given'} | License: ${terms?.join(', ') ?? 'Not given'}`;
+}
+
+// Feeds that could not be read, or not just now
+
+const FEED_PROBLEMS: Readonly<Record<FeedFailureReason, string>> = {
+  unreachable: 'its host did not answer, or answered with an error',
+  timed_out: 'there was no time left to read it',
+  too_large: 'it is larger than this server reads, which is 50 MB or 50,000 episodes',
+  truncated: 'the document broke off before its end',
+  not_a_feed: 'its address returns something other than a podcast feed',
+};
+
+/** What each status of a feed says, for the schemas that carry one. */
+export const FEED_STATUS_TEXT =
+  'ok: read within the last 15 minutes. stale: an older copy, from read_at. unreachable, timed_out, too_large (over 50 MB or 50,000 episodes), truncated, not_a_feed: not read.';
+
+/** A feed there is no copy of. */
+export type UnreadFeed = FeedFailure & { feedId: number };
+
+/** Whether there was a copy of a feed to answer from. */
+export function wasRead<Report extends FeedCopy | FeedFailure>(
+  report: Report,
+): report is Extract<Report, FeedCopy> {
+  return report.status === 'ok' || report.status === 'stale';
+}
+
+/** Each feed once, with what went wrong. */
+export function unreadFeedsText(feeds: readonly UnreadFeed[]): string {
+  return [...new Map(feeds.map(({ feedId, status }) => [feedId, status]))]
+    .map(([feedId, status]) => `feed ${feedId} (${FEED_PROBLEMS[status]})`)
+    .join(', ');
+}
+
+/** Whether calling again would end the same way. */
+const isLasting = ({ status }: UnreadFeed) => status === 'too_large' || status === 'not_a_feed';
+
+const OTHER_FEED = 'podcast_get_related_shows may list another feed of the same show.';
+
+/** What to do about feeds that could not be read: some may answer later, others will not. */
+export function unreadFeedsAdvice(feeds: readonly UnreadFeed[]): string {
+  if (feeds.every(isLasting)) return `Calling again will not change that. ${OTHER_FEED}`;
+  return feeds.some(isLasting)
+    ? `Call again in a minute for the rest, not for a feed that is too large or is none. ${OTHER_FEED}`
+    : `Call again in a minute. If it repeats, ${OTHER_FEED}`;
+}
+
+/** The message and data of a `feed_unavailable` error, for a call none of whose feeds was read. */
+export function noFeedRead(
+  feeds: readonly UnreadFeed[],
+): [message: string, data: { recovery: { hint: string }; retryable: boolean }] {
+  return [
+    `No feed could be read: ${unreadFeedsText(feeds)}.`,
+    { recovery: { hint: unreadFeedsAdvice(feeds) }, retryable: !feeds.every(isLasting) },
+  ];
+}
+
+/** Says which answers rest on an older copy, or nothing when every feed was read just now. */
+export function staleNotice(
+  copies: readonly (FeedCopy & { feedId: number })[],
+): string | undefined {
+  const stale = new Map(
+    copies
+      .filter(({ status }) => status === 'stale')
+      .map(({ feedId, readAtMs }) => [feedId, readAtMs]),
+  );
+  if (stale.size === 0) return;
+  const listed = [...stale].map(([feedId, readAtMs]) => `feed ${feedId} at ${isoTime(readAtMs)}`);
+  return `${stale.size === 1 ? 'One feed' : `${stale.size} feeds`} could not be read just now, so an earlier copy was used, and anything published since is missing. Last read: ${listed.join(', ')}.`;
+}
+
+/** What to tell a caller whose episode was looked for in its feed and not returned. */
+export function episodeMissGuidance(feedId: number, miss: EpisodeMiss): string {
+  if (miss.status === 'feed_unavailable') {
+    const feeds = [{ feedId, status: miss.reason }];
+    return `The show’s feed could not be read, which says nothing about the episode: ${unreadFeedsText(feeds)}. ${unreadFeedsAdvice(feeds)}`;
+  }
+  const { episodesInFeed, feed, oldestMs } = miss;
+  const copy = feed.status === 'stale' ? ` in the copy read at ${isoTime(feed.readAtMs)}` : '';
+  const oldest = oldestMs === undefined ? '' : `, the oldest from ${isoDay(oldestMs)}`;
+  return `Feed ${feedId} does not list this episode${copy}. It holds ${plural(episodesInFeed, 'episode')}${oldest}; publishers drop old episodes and sometimes change their GUIDs. Call podcast_list_episodes with shows ["${feedId}"] for the episodes it lists now.`;
+}
+
+// Transcripts
+
+/** The file an answer came from, and those tried before it. */
+export const transcriptSchema = z.object({
+  format: z.enum(TRANSCRIPT_FORMATS).optional().describe('What the file read turned out to be.'),
+  language: z.string().optional().describe('The file’s declared language, else the show’s.'),
+  source_url: z.string().optional().describe('The transcript file read, to cite.'),
+  failed_formats: z
+    .array(
+      z
+        .object({
+          url: z.string().describe('The file.'),
+          type: z.string().optional().describe('Its declared media type.'),
+          reason: z
+            .enum(TRANSCRIPT_FAILURE_REASONS)
+            .describe(
+              'empty: it holds no text. unreadable: it is not a transcript. unreachable: no answer, or an HTTP error. timed_out: no time was left. too_large: over 10 MB.',
+            ),
+        })
+        .describe('One file.'),
+    )
+    .optional()
+    .describe(
+      'Declared transcript files that could not be read, of the five at most that are tried. Absent when none failed.',
+    ),
+});
+type Transcript = z.infer<typeof transcriptSchema>;
+
+export function toTranscript(
+  failed: readonly FailedTranscript[],
+  source?: TranscriptSource,
+): Transcript {
+  return {
+    ...(source && {
+      format: source.format,
+      ...(source.language !== undefined && { language: source.language }),
+      source_url: source.url,
+    }),
+    ...(failed.length > 0 && { failed_formats: [...failed] }),
+  };
+}
+
+/** The file read, on one line. Nothing when none was. */
+export function transcriptSourceLine({ format, language, source_url: url }: Transcript): string[] {
+  return url === undefined
+    ? []
+    : [`${markdownLink('Transcript', url)} | Format: ${format} | Language: ${nameText(language)}`];
+}
+
+export function failedFormatsSection({ failed_formats: failed }: Transcript): string[] {
+  return failed === undefined
+    ? []
+    : [
+        listSection(
+          'Transcript files that could not be read',
+          failed.map(({ reason, type, url }) =>
+            [markdownLink('File', url), `Type: ${nameText(type)}`, `Reason: ${reason}`].join(' | '),
+          ),
+        ),
+      ];
+}
+
+/** What to do about an episode none of whose transcript files could be read. */
+export function unreadTranscriptAdvice(failed: readonly FailedTranscript[]): {
+  hint: string;
+  retryable: boolean;
+} {
+  const retryable = failed.some(({ reason }) => reason === 'unreachable' || reason === 'timed_out');
+  const notes =
+    'all podcast_get_episodes with include_chapters true for the show notes and chapters.';
+  return { hint: retryable ? `Call again in a minute, or c${notes}` : `C${notes}`, retryable };
+}
+
+/** What to tell a caller when there is no transcript to open. */
+export function noTranscriptGuidance(
+  availableLanguages: readonly string[],
+  language: string | undefined,
+): string {
+  return language !== undefined && availableLanguages.length > 0
+    ? `No transcript of this episode is in "${language}". It has: ${availableLanguages.join(', ')}. Call again with one of those as language, or without language.`
+    : 'The feed links no transcript for this episode, so what was said in it cannot be searched or read here. podcast_get_episodes returns its show notes, and its chapters with include_chapters.';
+}
+
+/** Who speaks, when, and where it stands in the transcript. */
+export const passageSchema = z
+  .object({
+    start_s: z.number().optional().describe('Start, in seconds from the beginning.'),
+    end_s: z.number().optional().describe('End of the passage, in seconds.'),
+    speaker: z
+      .string()
+      .optional()
+      .describe('The publisher’s label, often a number rather than a name.'),
+    text: z.string().describe('The whole passage, as transcribed.'),
+  })
+  .describe('One passage.');
+
+/** A passage under its speaker, its times and its index. */
+export function passageBlock(passage: z.infer<typeof passageSchema> & { index: number }): string {
+  const { end_s: endS, index, speaker, start_s: startS, text } = passage;
+  const start = startS === undefined ? 'start not given' : timeText(startS);
+  const end = endS === undefined ? 'end not given' : timeText(endS);
+  return [
+    `${speaker === undefined ? 'Speaker not given' : `**${escapeMarkdownInline(speaker)}**`} · ${startS === undefined && endS === undefined ? 'no times' : `${start} to ${end}`} · passage ${index}`,
+    block(text),
+  ].join('\n');
+}

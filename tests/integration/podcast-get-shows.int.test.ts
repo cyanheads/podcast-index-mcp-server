@@ -1,0 +1,248 @@
+/**
+ * @fileoverview `podcast_get_shows` through its real handler and the catalog's worker threads, as
+ * it answers from the catalog alone: every way to name a show, the ways to miss one, feeds that
+ * share an identifier, and every failure it declares. `feed_details` is tested with the feeds.
+ * @module tests/integration/podcast-get-shows.int.test
+ */
+
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { podcastGetShows } from '@/mcp-server/tools/definitions/podcast-get-shows.tool.js';
+import { CatalogModel } from '../helpers/catalog-model.js';
+import { readLookups } from '../helpers/catalog-text.js';
+import { catalogWorkers } from '../helpers/catalog-workers.js';
+import { fakeDeadlines } from '../helpers/deadlines.js';
+import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
+import { numbersIn } from '../helpers/output-schemas.js';
+import { OWNER_DOMAIN_MARK, OWNER_MARK, SOURCE_SHOWS } from '../helpers/source-catalog.js';
+import { temporaryDirectory } from '../helpers/temporary-directory.js';
+import {
+  blocksOf,
+  failTool,
+  reasonsOf,
+  runTool,
+  serveDirectory,
+  serveTogether,
+} from '../helpers/tool-calls.js';
+
+vi.mock('node:worker_threads', async (original) =>
+  (await import('../helpers/catalog-workers.js')).withCatalogWorkers(await original()),
+);
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  catalogWorkers.reset();
+});
+
+const getShows = (shows: string[]) => runTool(podcastGetShows, { shows });
+const model = new CatalogModel({ shows: SOURCE_SHOWS });
+
+it('without a catalog, says how to build one', async () => {
+  serveDirectory(temporaryDirectory());
+  const { code, data } = await failTool(podcastGetShows, { shows: ['201'] });
+  expect(code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+  expect(data.reason).toBe('catalog_not_ready');
+  expect(data).not.toHaveProperty('retryable');
+  expect(data.recovery.hint).toMatch(/\bmirror init\b.*podcast_list_reference\b.*\bcoverage\b/);
+});
+
+it('publishes whole numbers as plain integers, without the range of a double', () => {
+  expect(numbersIn(podcastGetShows.output)).toEqual({
+    'results.feed.episodes_in_feed': { type: 'integer' },
+    'results.other_match_count': { type: 'integer' },
+    'results.other_matches.feed_id': { type: 'integer' },
+    'results.show.apple_id': { type: 'integer' },
+    'results.show.copy_of.confidence': { type: 'number' },
+    'results.show.copy_of.feed_id': { type: 'integer' },
+    'results.show.episode_count': { type: 'integer' },
+    'results.show.feed_id': { type: 'integer' },
+    'results.show.popularity': { type: 'integer' },
+    'results.show.recommended_by': { type: 'integer' },
+    feed_details_deferred: { type: 'integer' },
+  });
+});
+
+describe('over the made-up shows', () => {
+  serveTogether({ shows: [...HOSTILE_SHOWS, ...SOURCE_SHOWS] });
+
+  // Feed 201, Hive Hour: Apple ID 1500000201, and a GUID that ends in 201 as hexadecimal.
+  it.each([
+    ['201', 'feed_id'],
+    ['https://podcastindex.org/podcast/201', 'feed_id'],
+    ['1500000201', 'apple_id'],
+    ['id1500000201', 'apple_id'],
+    ['https://podcasts.apple.com/us/podcast/hive-hour/id1500000201?i=1000', 'apple_id'],
+    ['https://itunes.apple.com/podcast?id=1500000201', 'apple_id'],
+    ['0f1e2d3c-4b5a-5978-8695-0000000000c9', 'podcast_guid'],
+    ['0F1E2D3C4B5A597886950000000000C9', 'podcast_guid'],
+    ['urn:uuid:0f1e2d3c-4b5a-5978-8695-0000000000c9', 'podcast_guid'],
+    ['https://feeds.example.com/201/feed.xml', 'feed_url'],
+    ['http://FEEDS.example.com/201/feed.xml/#top', 'feed_url'],
+    ['feeds.example.com/201/feed.xml', 'feed_url'],
+  ])('finds a show by %s', async (input, matchedBy) => {
+    const { structured } = await getShows([input]);
+    expect(structured).toEqual({
+      deferred: [],
+      results: [{ input, found: true, matched_by: matchedBy, show: model.row(201).show }],
+      snapshot_date: '2026-12-19',
+    });
+    expect(structured.results[0]?.show?.title).toBe('Hive Hour');
+  });
+
+  it('answers a miss of each kind with what was looked up, and where to look instead', async () => {
+    const misses: [input: string, says: RegExp][] = [
+      ['8999999', /feed ID 8999999\b/],
+      ['1999999999', /Apple Podcasts ID 1999999999\b/],
+      ['https://podcasts.apple.com/podcast/id1888888888', /Apple Podcasts ID 1888888888\b/],
+      [
+        'URN:UUID:11111111222233334444555555555ABC',
+        /podcast GUID 11111111-2222-3333-4444-555555555abc\b/,
+      ],
+      ['https://feeds.example.com/none.xml', /\bfeed URL\b/],
+      ['https://open.spotify.com/show/4rOoJ6Egrf8K2IrywzwOMk', /not a feed URL\b.*\bSpotify\b/],
+      ['spotify:show:4rOoJ6Egrf8K2IrywzwOMk', /\bSpotify\b.*nothing was looked up/],
+      ['https://www.youtube.com/@hivehour', /not a feed URL\b.*\bYouTube\b/],
+      ['https://music.amazon.com/podcasts/1', /not a feed URL\b.*\bAmazon Music\b/],
+      ['Hive `Hour` | <b>', /not a feed ID, podcast GUID, feed URL\b.*nothing was looked up/],
+    ];
+    const result = await getShows([...misses.map(([input]) => input), '201']);
+    const { results, notice } = result.structured;
+    for (const [index, [input, says]] of misses.entries()) {
+      expect(results[index]).toEqual({ input, found: false, guidance: expect.any(String) });
+      const guidance = results[index]?.guidance;
+      expect(guidance, input).toMatch(says);
+      expect(guidance, input).toMatch(/\bsnapshot of 2026-12-19\b.*\bpodcast_search_shows\b/);
+    }
+    expect(results[10]).toMatchObject({ found: true, show: { feed_id: 201 } });
+    expect(notice).toMatch(/^10 of 11 references matched no show\b.*\bguidance\b/);
+    expect(readLookups(blocksOf(result))).toEqual(result.structured);
+  });
+
+  it('gives the best-ranked of the feeds under one identifier, and lists the others', async () => {
+    const result = await getShows(['id1600000301', 'feeds.example.com/shared/feed.xml']);
+    const [apple, url] = result.structured.results;
+    expect(apple).toEqual({
+      input: 'id1600000301',
+      found: true,
+      matched_by: 'apple_id',
+      show: model.row(301).show,
+      other_match_count: 2,
+      other_matches: [
+        { feed_id: 302, title: 'Show 302', author: 'Studio 302', newest_episode: '2026-01-01' },
+        { feed_id: 303, title: 'Show 303', author: 'Studio 303', newest_episode: '2026-01-01' },
+      ],
+    });
+    expect(url).toMatchObject({ show: { feed_id: 332 }, other_match_count: 1 });
+    expect(url?.other_matches).toMatchObject([{ feed_id: 331 }]);
+    expect(readLookups(blocksOf(result))).toEqual(result.structured);
+  });
+
+  it('counts all the feeds under one GUID, and lists 25', async () => {
+    const result = await getShows(['0f1e2d3c-4b5a-5978-8695-00000000feed']);
+    const [found] = result.structured.results;
+    expect(found?.other_match_count).toBe(29);
+    expect(found?.other_matches).toHaveLength(25);
+    expect(new Set(found?.other_matches?.map((other) => other.feed_id)).size).toBe(25);
+    expect(readLookups(blocksOf(result))).toEqual(result.structured);
+  });
+
+  it('answers each reference to one show, and the same reference once', async () => {
+    const { structured } = await getShows(['201', ' 201 ', 'id1500000201', '', '201', '512']);
+    expect(structured.results.map(({ input, show }) => [input, show?.feed_id])).toEqual([
+      ['201', 201],
+      ['id1500000201', 201],
+      ['512', 512],
+    ]);
+    expect(structured).not.toHaveProperty('notice');
+    expect(structured.results[2]?.show?.copy_of).toEqual({
+      feed_id: 511,
+      title: 'Mirror Hive',
+      confidence: 0.98,
+    });
+  });
+
+  it('looks up 100, and gives the rest back to be sent next', async () => {
+    const ids = SOURCE_SHOWS.map(({ id }) => id);
+    const found: unknown[] = [];
+    let shows = [...ids.map(String), 'Hive `Hour`', '8999999', '``|'];
+    for (const [handled, left] of [
+      [100, 103],
+      [100, 3],
+      [3, 0],
+    ] as const) {
+      const result = await getShows(shows);
+      const { deferred, notice = '', results } = result.structured;
+      expect(results).toHaveLength(handled);
+      expect(deferred).toEqual(shows.slice(100));
+      expect(deferred).toHaveLength(left);
+      if (left > 0)
+        expect(notice).toMatch(new RegExp(`\\bfirst 100\\b.*\\b${left} in deferred\\b`));
+      else expect(notice).not.toContain('deferred');
+      expect(readLookups(blocksOf(result))).toEqual(result.structured);
+      found.push(...results.flatMap(({ show }) => (show ? [show] : [])));
+      shows = deferred;
+    }
+    expect(found).toEqual(ids.map((id) => model.row(id).show));
+  });
+
+  it('carries hostile text on both surfaces as it was published', async () => {
+    const result = await getShows(HOSTILE_SHOWS.map(({ id }) => String(id)));
+    expect(readLookups(blocksOf(result))).toEqual(result.structured);
+    expect(result.structured.results.map(({ show }) => [show?.title, show?.author])).toEqual(
+      HOSTILE_SHOWS.map(({ itunesAuthor, title }) => [title, itunesAuthor]),
+    );
+  });
+
+  describe('a failure', () => {
+    it('has one of the reasons tested here', () => {
+      expect(reasonsOf(podcastGetShows)).toEqual([
+        'catalog_not_ready',
+        'invalid_show_reference',
+        'search_timed_out',
+      ]);
+    });
+
+    it.each([
+      ['words only', ['Hive Hour', 'spotify:show:1', '```']],
+      ['blanks only', ['', ' \t ']],
+    ])('for %s says what a reference looks like', async (_name, shows) => {
+      const { code, data } = await failTool(podcastGetShows, { shows });
+      expect(code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(data.reason).toBe('invalid_show_reference');
+      expect(data).not.toHaveProperty('retryable');
+      expect(data.recovery.hint).toMatch(/\bfeed ID, podcast GUID\b.*\bpodcast_search_shows\b/);
+    });
+
+    it('is none when only an entry past the hundredth is a reference', async () => {
+      const words = Array.from({ length: 100 }, (_, i) => `word ${i}`);
+      const { structured } = await getShows([...words, '201']);
+      expect(structured.results.every(({ found }) => !found)).toBe(true);
+      expect(structured.deferred).toEqual(['201']);
+    });
+
+    it('after ten seconds is worth another try', async () => {
+      const deadlines = fakeDeadlines();
+      catalogWorkers.hold('request');
+      const failing = failTool(podcastGetShows, { shows: ['201'] });
+      await catalogWorkers.held();
+      deadlines.find(({ ms }) => ms === 10_000)?.pass();
+      const { code, data } = await failing;
+      expect(code).toBe(JsonRpcErrorCode.Timeout);
+      expect(data).toMatchObject({ reason: 'search_timed_out', retryable: true });
+      expect(data.recovery.hint).toMatch(/\bbusy\b.*\bagain\b/);
+    });
+  });
+
+  it('tells nobody who owns a feed, in a result, a failure or the log', async () => {
+    const results = [
+      await getShows(SOURCE_SHOWS.slice(0, 100).map(({ id }) => String(id))),
+      await getShows(SOURCE_SHOWS.slice(100).map(({ id }) => String(id))),
+      await getShows(['id1600000301', '0f1e2d3c-4b5a-5978-8695-00000000feed', '8999999']),
+      await failTool(podcastGetShows, { shows: ['Hive Hour'] }),
+    ];
+    expect(results[0]?.logged.length).toBeGreaterThan(0);
+    const said = JSON.stringify(results);
+    expect(said).not.toContain(OWNER_MARK);
+    expect(said).not.toContain(OWNER_DOMAIN_MARK);
+  });
+});

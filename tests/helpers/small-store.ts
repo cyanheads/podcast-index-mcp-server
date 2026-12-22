@@ -1,0 +1,94 @@
+/**
+ * @fileoverview A live catalog of the made-up shows, written by the build's own code: the same
+ * tables, indexes and `current.json` a server finds after `mirror init`.
+ * @module tests/helpers/small-store
+ */
+
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import {
+  finishStore,
+  loadStore,
+  readLookalikes,
+  readRecommendations,
+} from '@/services/catalog/build/load.js';
+import { publishStore } from '@/services/catalog/build/publish.js';
+import type { ReadyStore } from '@/services/catalog/store-files.js';
+import {
+  lookalikesCsv,
+  recommendationsJson,
+  SOURCE_SHOWS,
+  type SourceLookalike,
+  type SourceRecommendation,
+  type SourceShow,
+  writeSourceDatabase,
+} from './source-catalog.js';
+
+export interface SmallStoreOptions {
+  builtAt?: Date;
+  /** Rows of the lookalike file. */
+  lookalikes?: readonly SourceLookalike[];
+  recommendations?: readonly SourceRecommendation[];
+  shows?: readonly SourceShow[];
+  /** `YYYY-MM-DD`. */
+  snapshotDate?: string;
+}
+
+/** The snapshot a store has unless a test asks for another. */
+export const SNAPSHOT_DATE = '2026-12-19';
+
+/**
+ * Loads and finishes a store at `storePath`, which nothing points at yet. The source files are
+ * written beside it and removed.
+ */
+export async function buildStore(
+  storePath: string,
+  {
+    lookalikes,
+    recommendations,
+    shows = SOURCE_SHOWS,
+    snapshotDate = SNAPSHOT_DATE,
+  }: Omit<SmallStoreOptions, 'builtAt'> = {},
+): Promise<{ lines: string[]; shows: number; sourceRows: number }> {
+  const sourceDir = `${storePath}.source`;
+  mkdirSync(sourceDir, { recursive: true });
+  try {
+    const lines: string[] = [];
+    const report = (line: string) => {
+      lines.push(line);
+    };
+    const sourcePath = join(sourceDir, 'source.db');
+    writeSourceDatabase(sourcePath, shows);
+    const recommendationsPath = join(sourceDir, 'recommendations.json');
+    writeFileSync(recommendationsPath, recommendationsJson(recommendations));
+    const lookalikesPath = join(sourceDir, 'lookalikes.csv');
+    writeFileSync(lookalikesPath, lookalikesCsv(lookalikes));
+    const loaded = loadStore({
+      lookalikes: await readLookalikes(lookalikesPath, report),
+      recommendations: await readRecommendations(recommendationsPath),
+      report,
+      snapshotDate,
+      sourcePath,
+      storePath,
+    });
+    finishStore(storePath, report);
+    return { lines, ...loaded };
+  } finally {
+    rmSync(sourceDir, { force: true, recursive: true });
+  }
+}
+
+/** Builds a store and makes it the live one of a data directory, replacing any before it. */
+export async function installStore(
+  dataDir: string,
+  { builtAt = new Date('2026-12-20T06:00:00.000Z'), ...options }: SmallStoreOptions = {},
+): Promise<ReadyStore> {
+  const storePath = join(dataDir, 'small-store.sqlite');
+  const { shows } = await buildStore(storePath, options);
+  const pointer = publishStore(dataDir, storePath, {
+    builtAt,
+    shows,
+    snapshotDate: options.snapshotDate ?? SNAPSHOT_DATE,
+  });
+  return { path: join(dataDir, pointer.file), pointer };
+}

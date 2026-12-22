@@ -1,0 +1,171 @@
+/**
+ * @fileoverview Random queries and texts: a query is parsed or rejected as `invalid_query`,
+ * and SQLite and the in-memory matcher give one answer.
+ * @module tests/fuzz/query-parser.fuzz.test
+ */
+
+import { McpError } from '@cyanheads/mcp-ts-core/errors';
+import fc from 'fast-check';
+import { afterAll, describe, expect, it } from 'vitest';
+import { foldKey, foldText } from '@/services/text/normalize.js';
+import {
+  findTerm,
+  matchesText,
+  type ParsedQuery,
+  parseQuery,
+} from '@/services/text/query-parser.js';
+import { openSearchIndex } from '../helpers/search-index.js';
+
+const seed = 20_261_222;
+
+/** The parsed query, or `undefined` when it is rejected the documented way. */
+function parsed(query: string): ParsedQuery | undefined {
+  try {
+    return parseQuery(query);
+  } catch (error) {
+    expect(error).toBeInstanceOf(McpError);
+    expect((error as McpError).data?.reason).toBe('invalid_query');
+    return;
+  }
+}
+
+/** Few letters per script, so that random queries often hit random texts. */
+const word = fc.oneof(
+  ...[
+    [...'aáàbcçnñoöAÉ', 'e\u0301', 'ﬁ', '1'],
+    [...'कखगमराल', 'की', 'कि', 'कु', 'क्ष'],
+    [...'абвгийё', 'Й'],
+    [...'αβγσςώωΣ'],
+    [...'محدبق', 'مُ', 'حَ', 'دّ', 'مـ'],
+    [...'กขคงแาิ', 'กำ'],
+    [...'東京日本ラジオー', 'ガ'],
+    [...'한국어', 'a'],
+    ['ﾎﾞ', 'ﾊﾟ', 'ｰ', 'ｲ', 'b'],
+    ['🎙', '❤️', '🥕', '5️⃣', 'b', 'o'],
+    ['™', '\u00ad', '\u2060', '\u200b', '\u200f', 'b', 'o'],
+    ['می', '\u200c', 'ـ', 'شود'],
+    ['у́', 'о', 'н̶', 'и', 'й', 'n̶'],
+  ].map((letters) => fc.string({ unit: fc.constantFrom(...letters), minLength: 1, maxLength: 3 })),
+);
+const textOf = (words: fc.Arbitrary<string>) =>
+  fc
+    .array(fc.tuple(words, fc.constantFrom(' ', ' ', '-', ', ', '\n', '’')), { maxLength: 12 })
+    .map((parts) => parts.flat().join(''));
+const queryOf = (words: fc.Arbitrary<string>) =>
+  fc
+    .array(
+      fc.oneof(
+        { weight: 6, arbitrary: words },
+        { weight: 2, arbitrary: fc.tuple(words, words).map((pair) => `"${pair.join(' ')}"`) },
+        { weight: 2, arbitrary: words.map((one) => `-${one}`) },
+        { weight: 3, arbitrary: fc.constant('OR') },
+        { weight: 1, arbitrary: fc.constantFrom('AND', 'NEAR', '"', '-', '*', 'a:b', '^', '(') },
+      ),
+      { minLength: 1, maxLength: 5 },
+    )
+    .map((pieces) => pieces.join(' '));
+/** A query and a two-field text that draw on the same few words. */
+const search = fc.array(word, { maxLength: 6, minLength: 3 }).chain((pool) => {
+  const words = fc.constantFrom(...pool);
+  return fc.tuple(queryOf(words), textOf(words), textOf(words));
+});
+
+describe('random queries', () => {
+  const index = openSearchIndex();
+  afterAll(() => index.close());
+
+  it('match the same texts in SQLite and in memory', () => {
+    let hits = 0;
+    let misses = 0;
+    fc.assert(
+      fc.property(search, ([written, title, notes]) => {
+        const terms = parsed(written);
+        if (!terms) return;
+        const inMemory = matchesText(terms, [foldText(title), foldText(notes)]);
+        expect(index.matches(terms, [title, notes])).toBe(inMemory);
+        if (inMemory) hits++;
+        else misses++;
+      }),
+      { numRuns: 1_000, seed },
+    );
+    // Agreement would mean little if nearly every query had the same answer.
+    expect(Math.min(hits, misses)).toBeGreaterThan(100);
+  });
+
+  it('never reach SQLite as syntax, whatever characters they hold', () => {
+    const anything = fc.oneof(
+      fc.string({ unit: 'binary', maxLength: 40 }),
+      fc.string({
+        unit: fc.constantFrom(...'ab"\'()*:^+-{},. \0\n', ' OR ', ' AND ', 'NOT', 'NEAR('),
+        maxLength: 30,
+      }),
+    );
+    fc.assert(
+      fc.property(anything, anything, (written, title) => {
+        const terms = parsed(written);
+        if (terms) expect(() => index.matches(terms, [title, ''])).not.toThrow();
+      }),
+      { numRuns: 1_000, seed },
+    );
+  });
+
+  it('hold only terms that are folded already, and none the caller did not write', () => {
+    fc.assert(
+      fc.property(queryOf(word), (written) => {
+        const terms = parsed(written);
+        if (!terms) return;
+        const whole = foldText(written);
+        for (const term of [...terms.groups.flat(), ...terms.excluded]) {
+          expect(foldKey(term)).toBe(term);
+          expect(findTerm(whole, term), `${term} in ${written}`).toBeDefined();
+        }
+      }),
+      { numRuns: 500, seed },
+    );
+  });
+});
+
+describe('random texts', () => {
+  it('have an offset for every token, at which that token begins', () => {
+    fc.assert(
+      fc.property(textOf(word), (original) => {
+        const folded = foldText(original);
+        const tokens = folded.text.split(' ').filter(Boolean);
+        expect(folded.offsets).toHaveLength(tokens.length);
+        for (const [i, token] of tokens.entries()) {
+          // A ligature or a composed sequence can hold several tokens' worth of one character.
+          const from = folded.offsets[i] ?? Number.NaN;
+          const next = folded.offsets.find((offset) => offset > from) ?? original.length;
+          expect(foldKey(original.slice(from, next)).split(' ')).toContain(token);
+        }
+      }),
+      { numRuns: 700, seed },
+    );
+  });
+
+  it('hold the words SQLite finds in them, each with one offset, in any Unicode at all', () => {
+    const index = openSearchIndex();
+    // Characters that vanish, join, compose or separate, among the ones they act on.
+    const tricky = fc.constantFrom(
+      ...[...'aé5 -™℠ﬁ½🎙🥕❤йиήςकガ東한ـ', '\ufe0f', '\u20e3', '\u200b', '\u200c', '\u200d'],
+      ...['\u200f', '\u00ad', '\u2060', '\ufeff', '\u0301', '\u0336', 'مُ', 'שָׁ', 'กำ'],
+      ...['ﾎﾞ', 'ｰ', '\u1112\u1161\u11ab', '\0', '\ud83d'],
+    );
+    const anything = fc.oneof(
+      fc.string({ maxLength: 20, unit: 'binary' }),
+      fc.string({ maxLength: 20, unit: 'grapheme' }),
+      fc.string({ maxLength: 12, unit: tricky }),
+    );
+    fc.assert(
+      fc.property(anything, (original) => {
+        const folded = foldText(original);
+        const words = folded.text.split(' ').filter(Boolean);
+        expect(index.tokensOf(original)).toEqual(words);
+        expect(folded.offsets).toHaveLength(words.length);
+        expect(folded.offsets).toEqual(folded.offsets.toSorted((a, b) => a - b));
+      }),
+      { numRuns: 700, seed },
+    );
+    index.close();
+  });
+});

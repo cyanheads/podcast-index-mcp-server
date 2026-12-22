@@ -1,0 +1,655 @@
+/**
+ * @fileoverview `podcast_search_transcripts` through its real handler, over a small catalog, the
+ * catalog's and the feeds' worker threads, and a fake network.
+ * @module tests/integration/podcast-search-transcripts.int.test
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { podcastGetTranscript } from '@/mcp-server/tools/definitions/podcast-get-transcript.tool.js';
+import { podcastSearchTranscripts } from '@/mcp-server/tools/definitions/podcast-search-transcripts.tool.js';
+import { rss } from '../helpers/feeds.js';
+import {
+  ask,
+  askInVain,
+  HOSTILE,
+  INVALID_PARAMS,
+  integersOf,
+  item,
+  outlastCall,
+  outlastCatalog,
+  outlastRequest,
+  plainIntegers,
+  SERVICE_UNAVAILABLE,
+  serveNoCatalog,
+  serveShows,
+  shareCatalog,
+  TIMEOUT,
+  TOO_LARGE,
+  transcriptLink,
+  VALIDATION_ERROR,
+  vtt,
+} from '../helpers/live-tools.js';
+import { NO_CONNECTION, type Reply } from '../helpers/publisher-host.js';
+import { listUnder, notShown, sections, textOf } from '../helpers/shown.js';
+
+vi.mock('node:worker_threads', async (original) =>
+  (await import('../helpers/feed-workers.js')).withCatalogAndFeedWorkers(await original()),
+);
+
+shareCatalog();
+
+afterEach(() => vi.unstubAllEnvs());
+
+const FILE = 'https://t.example/one.vtt';
+/** An episode with one transcript, at {@link FILE}. */
+const withFile = item('g1', { rest: transcriptLink(FILE, 'text/vtt'), title: 'Smoke and honey' });
+const feed = rss(`<title>Hive Hour</title>${withFile}`);
+/** A type that is tried first, and would run as Markdown. */
+const DEAD_TYPE = 'text/vtt; note=a | *b* <i>c</i>';
+/** This many passages that all hold the word. */
+const passagesOf = (word: string, count: number) =>
+  vtt(...Array.from({ length: count }, (_, i) => [`V${i % 2}`, `${word} number ${i}`] as const));
+
+describe('a call that fails', () => {
+  it('declares no reason but those below', () => {
+    const reasons = podcastSearchTranscripts.errors?.map(({ reason }) => reason);
+    expect(reasons?.toSorted()).toEqual([
+      'catalog_not_ready',
+      'feed_unavailable',
+      'invalid_episode_reference',
+      'invalid_query',
+      'search_timed_out',
+    ]);
+  });
+
+  const input = { episodes: ['7001/g1'], query: 'bees' };
+
+  it('has no catalog to look the shows up in', async () => {
+    await serveNoCatalog();
+    const failure = await askInVain(podcastSearchTranscripts, input);
+    expect(failure).toMatchObject({ code: SERVICE_UNAVAILABLE, reason: 'catalog_not_ready' });
+    expect(failure.hint).toContain('mirror init');
+    expect(failure.retryable).toBeUndefined();
+  });
+
+  it('waits for the catalog longer than ten seconds', async () => {
+    const served = serveShows({ 7001: feed });
+    const failure = await outlastCatalog(served, () => askInVain(podcastSearchTranscripts, input));
+    expect(failure).toMatchObject({ code: TIMEOUT, reason: 'search_timed_out', retryable: true });
+    expect(failure.hint).toMatch(/again in a few seconds/);
+  });
+
+  it('names no episode in the form of a list row', async () => {
+    const { host } = serveShows({ 7001: feed });
+    for (const episodes of [['g1'], ['7001', 'show/g1', ' ']]) {
+      const failure = await askInVain(podcastSearchTranscripts, { episodes, query: 'bees' });
+      expect(failure).toMatchObject({
+        code: VALIDATION_ERROR,
+        reason: 'invalid_episode_reference',
+      });
+      expect(failure.hint).toContain('podcast_list_episodes');
+      expect(failure.retryable).toBeUndefined();
+    }
+    expect(host.count).toBe(0);
+  });
+
+  it.each([
+    ['nothing', ''],
+    ['no letter or digit', '"!" -?'],
+    ['33 terms', Array.from({ length: 33 }, (_, i) => `word${i}`).join(' ')],
+    ['1,001 characters', 'a'.repeat(1_001)],
+  ])('has a query of %s', async (_name, query) => {
+    const { host } = serveShows({ 7001: feed });
+    const failure = await askInVain(podcastSearchTranscripts, { ...input, query });
+    expect(failure).toMatchObject({ code: VALIDATION_ERROR, reason: 'invalid_query' });
+    expect(failure.hint).toMatch(/32 plain words/);
+    expect(failure.retryable).toBeUndefined();
+    expect(host.count).toBe(0);
+  });
+
+  it.each<[string, Reply[], boolean]>([
+    ['is too large', [TOO_LARGE], false],
+    ['are too large and no feed', [TOO_LARGE, '<html></html>'], false],
+    ['does not answer', [NO_CONNECTION], true],
+    ['is cut off', [feed.slice(0, 400)], true],
+    ['is no feed, and another answers with an error', ['<html></html>', { status: 500 }], true],
+  ])('has only feeds of which one %s', async (_name, replies, retryable) => {
+    const ids = replies.map((_, index) => 7_001 + index);
+    serveShows(Object.fromEntries(replies.map((reply, index) => [7_001 + index, reply])));
+    const episodes = ids.map((id) => `${id}/g1`);
+    const failure = await askInVain(podcastSearchTranscripts, { episodes, query: 'bees' });
+    expect(failure).toMatchObject({
+      code: SERVICE_UNAVAILABLE,
+      reason: 'feed_unavailable',
+      retryable,
+    });
+    for (const id of ids) expect(failure.message).toContain(`feed ${id} (`);
+    expect(failure.hint).toContain('podcast_get_related_shows');
+    expect(/\bcall (the tool )?again\b/i.test(failure.hint ?? '')).toBe(retryable);
+  });
+});
+
+describe('an episode that was not searched', () => {
+  const link = (name: string, type = 'text/vtt', language?: string) =>
+    transcriptLink(`https://t.example/${name}`, type, language);
+
+  it('says why, and no zero is reported for it', async () => {
+    const { host } = serveShows({
+      7001: rss(
+        [
+          '<title>Hive Hour</title><language>en</language>',
+          item('searched', { rest: link('searched', 'text/vtt', 'en'), title: 'Searched' }),
+          item('silent', { title: 'Silent' }),
+          item('german', {
+            rest: link('de', 'text/vtt', 'de') + link('ch', 'text/vtt', 'de-CH'),
+            title: 'Auf Deutsch',
+          }),
+          item('dead', { rest: link('dead', 'text/vtt', 'en'), title: 'Dead link' }),
+        ].join(''),
+      ),
+      7002: { status: 503 },
+    });
+    host.serve('https://t.example/searched', vtt(['Mara', 'The bees are back']));
+    host.serve('https://t.example/dead', { status: 404 });
+    const episodes = [
+      '7001/searched',
+      '7001/silent',
+      '7001/german',
+      '7001/dead',
+      '7001/gone',
+      '7999/x',
+      '7002/x',
+      'not one',
+    ];
+    const { blocks, notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes,
+      language: 'en',
+      query: 'bees',
+    });
+    const { results } = structured;
+    expect(results.map(({ episode, status }) => [episode, status])).toEqual([
+      ['7001/searched', 'searched'],
+      ['7001/silent', 'no_transcript'],
+      ['7001/german', 'no_transcript'],
+      ['7001/dead', 'unavailable'],
+      ['7001/gone', 'not_listed'],
+      ['7999/x', 'not_in_catalog'],
+      ['7002/x', 'feed_unavailable'],
+      ['not one', 'invalid_reference'],
+    ]);
+    expect(results[0]).toMatchObject({ language: 'en', total_matches: 1 });
+    expect(results[0]).not.toHaveProperty('guidance');
+    for (const result of results.slice(1)) {
+      expect(result.matches).toEqual([]);
+      expect(result).not.toHaveProperty('total_matches');
+      expect(result).not.toHaveProperty('no_match');
+    }
+    const guidance = results.map((result) => result.guidance ?? '');
+    expect(guidance[1]).toMatch(/links no transcript.*podcast_get_episodes.*include_chapters/);
+    expect(results[1]).not.toHaveProperty('available_languages');
+    expect(guidance[2]).toMatch(/is in "en".*de, de-ch.*as language, or without language/);
+    expect(results[2]?.available_languages).toEqual(['de', 'de-ch']);
+    expect(guidance[3]).toMatch(/nothing was searched/);
+    expect(guidance[4]).toContain('podcast_list_episodes with shows ["7001"]');
+    expect(guidance[5]).toMatch(/feed ID 7999 .*podcast_search_shows/);
+    expect(guidance[6]).toMatch(/says nothing about the episode.*feed 7002 \(/);
+    expect(guidance[7]).toMatch(/\{feed_id\}\/\{guid\}/);
+    // The show is known from the feed, else from the catalog, else not at all.
+    expect(results.map((result) => result.show_title)).toEqual([
+      ...Array(4).fill('Hive Hour'),
+      'Show 7001',
+      undefined,
+      'Show 7002',
+      undefined,
+    ]);
+    expect(notice).toMatch(/^7 of 8 episodes were not searched: see guidance on those results\.$/);
+
+    const shown = sections(blocks, 2);
+    expect(shown).toHaveLength(8);
+    for (const [index, result] of results.entries()) {
+      const section = shown[index] ?? [];
+      expect(notShown(result, section, ['matches.text'])).toEqual([]);
+      const isCounted = textOf(section).includes('matching passage');
+      expect(isCounted).toBe(result.status === 'searched');
+    }
+  });
+
+  it('alone says nothing about what was said', async () => {
+    serveShows({ 7001: rss(item('silent')) });
+    const { notice } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/silent'],
+      query: 'bees',
+    });
+    expect(notice).toMatch(/^Nothing was searched, so this says nothing about what was said: /);
+    expect(notice).not.toMatch(/No passage|whole query/);
+  });
+
+  it.each<[string, Reply[], string[], boolean]>([
+    ['hold no text', ['WEBVTT\n\n'], ['empty'], false],
+    ['are no transcript', ['<html><body><p>Sign in</p></body></html>'], ['unreadable'], false],
+    ['are too large', [TOO_LARGE], ['too_large'], false],
+    [
+      'fail in all three ways',
+      ['WEBVTT\n\n', '%PDF-1.7', TOO_LARGE],
+      ['empty', 'unreadable', 'too_large'],
+      false,
+    ],
+    ['do not answer', [NO_CONNECTION], ['unreachable'], true],
+    ['are gone, or hold no text', ['WEBVTT\n\n', { status: 404 }], ['empty', 'unreachable'], true],
+  ])('because its files %s, says whether to call again', async (_n, replies, reasons, again) => {
+    const urls = replies.map((_, index) => `https://t.example/${index}.vtt`);
+    const { host } = serveShows({
+      7001: rss(item('g1', { rest: urls.map((url) => transcriptLink(url, 'text/vtt')).join('') })),
+    });
+    for (const [index, reply] of replies.entries()) host.serve(urls[index] as string, reply);
+    const { blocks, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'bees',
+    });
+    const [result] = structured.results;
+    expect(result?.status).toBe('unavailable');
+    expect(result?.failed_formats).toEqual(
+      reasons.map((reason, index) => ({ reason, type: 'text/vtt', url: urls[index] })),
+    );
+    expect(result).not.toHaveProperty('source_url');
+    expect(result?.guidance).toMatch(/podcast_get_episodes with include_chapters true/);
+    expect(/\bcall again\b/i.test(result?.guidance ?? '')).toBe(again);
+    expect(notShown(result ?? {}, blocks)).toEqual([]);
+  });
+
+  it.each([
+    ['the file', outlastRequest],
+    ['the whole call', outlastCall],
+  ])('because time ran out for %s, says to call again', async (_name, outlast) => {
+    const served = serveShows({ 7001: feed });
+    served.host.serve(FILE, vtt(['Mara', 'bees']));
+    const { structured } = await outlast(served, FILE, () =>
+      ask(podcastSearchTranscripts, { episodes: ['7001/g1'], query: 'bees' }),
+    );
+    expect(structured.results).toMatchObject([
+      { failed_formats: [{ reason: 'timed_out', url: FILE }], status: 'unavailable' },
+    ]);
+    expect(structured.results[0]?.guidance).toMatch(/\bcall again in a minute\b/i);
+  });
+});
+
+describe('a transcript that was searched', () => {
+  it('gives each matching passage whole, with the moment the word is said', async () => {
+    const { host } = serveShows({ 7001: feed });
+    host.serve(
+      FILE,
+      vtt(
+        ['Mara', 'Good evening.'],
+        ['Mara', 'We open the hive with smoke.'],
+        ['Ilse', 'And no honey?'],
+        ['Mara', 'Smoke first, honey later.'],
+      ),
+    );
+    const { blocks, notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'smoke',
+    });
+    expect(structured).toEqual({
+      deferred: [],
+      results: [
+        {
+          episode: '7001/g1',
+          format: 'vtt',
+          language: 'en',
+          matches: [
+            {
+              end_s: 20,
+              passage: 0,
+              speaker: 'Mara',
+              start_s: 10,
+              text: 'Good evening. We open the hive with smoke.',
+            },
+            {
+              end_s: 40,
+              passage: 2,
+              speaker: 'Mara',
+              start_s: 30,
+              text: 'Smoke first, honey later.',
+            },
+          ],
+          show_title: 'Hive Hour',
+          source_url: FILE,
+          status: 'searched',
+          title: 'Smoke and honey',
+          total_matches: 2,
+        },
+      ],
+    });
+    expect(notice).toBeUndefined();
+    const [section = []] = sections(blocks, 2);
+    expect(notShown(structured.results[0] ?? {}, section, ['matches.text'])).toEqual([]);
+    expect(textOf(section)).toContain('0:00:10 (10 s) to 0:00:20 (20 s) · passage 0');
+    expect(textOf(section)).toContain('2 matching passages');
+  });
+
+  it('is the file that can be read, after those that cannot', async () => {
+    const rest = `${transcriptLink('https://t.example/empty.vtt', 'text/vtt')}${transcriptLink('https://t.example/good.srt', 'application/srt')}`;
+    const { host } = serveShows({ 7001: rss(item('g1', { rest })) });
+    host.serve('https://t.example/empty.vtt', 'WEBVTT\n\n');
+    host.serve('https://t.example/good.srt', '1\n00:00:01,000 --> 00:00:02,500\nBees at last\n');
+    const { blocks, notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'bees',
+    });
+    expect(structured.results).toMatchObject([
+      {
+        failed_formats: [{ reason: 'empty', type: 'text/vtt', url: 'https://t.example/empty.vtt' }],
+        format: 'srt',
+        matches: [{ end_s: 2.5, start_s: 1, text: 'Bees at last' }],
+        source_url: 'https://t.example/good.srt',
+        status: 'searched',
+      },
+    ]);
+    expect(notice).toBeUndefined();
+    expect(notShown(structured.results[0] ?? {}, blocks, ['matches.text'])).toEqual([]);
+    expect(textOf(blocks)).toContain('Speaker not given');
+  });
+
+  it('is in the language asked for, blank meaning any', async () => {
+    const rest = `${transcriptLink('https://t.example/en.vtt', 'text/vtt', 'en-GB')}${transcriptLink('https://t.example/de.vtt', 'text/vtt', 'de')}`;
+    const { host } = serveShows({ 7001: rss(item('g1', { rest })) });
+    host.serve('https://t.example/en.vtt', vtt(['A', 'bees']));
+    host.serve('https://t.example/de.vtt', vtt(['A', 'bees auf Deutsch']));
+    for (const [language, source] of [
+      ['de', 'de'],
+      ['en', 'en'],
+      ['EN-gb', 'en'],
+      [' ', 'en'],
+    ] as const) {
+      const { structured } = await ask(podcastSearchTranscripts, {
+        episodes: ['7001/g1'],
+        language,
+        query: 'bees',
+      });
+      expect(structured.results[0]?.source_url, language).toBe(`https://t.example/${source}.vtt`);
+    }
+  });
+
+  it('is searched once for an episode named twice', async () => {
+    const { host } = serveShows({ 7001: feed });
+    host.serve(FILE, vtt(['A', 'bees']));
+    const { notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1', ' 7001/g1', '7001/g1'],
+      query: 'bees',
+    });
+    expect(structured.results).toHaveLength(1);
+    expect(notice).toBeUndefined();
+    expect(host.count).toBe(2);
+  });
+
+  it('comes from an older copy of the feed when that fails', async () => {
+    const { clock, host } = serveShows({ 7001: [feed, { status: 503 }] });
+    host.serve(FILE, vtt(['A', 'bees']));
+    const input = { episodes: ['7001/g1'], query: 'bees' };
+    expect((await ask(podcastSearchTranscripts, input)).notice).toBeUndefined();
+    clock.nowMs += 16 * 60_000;
+    const { notice, structured } = await ask(podcastSearchTranscripts, input);
+    expect(structured.results[0]?.total_matches).toBe(1);
+    expect(notice).toMatch(
+      /^One feed could not be read just now.*feed 7001 at 2024-03-05T12:00:00Z/,
+    );
+  });
+
+  it('past the 25th episode waits for a call that sends the rest', async () => {
+    const guids = Array.from({ length: 27 }, (_, index) => `e/${index}`);
+    const { host } = serveShows({
+      7001: rss(guids.map((guid) => item(guid, { rest: transcriptLink(FILE) })).join('')),
+    });
+    host.serve(FILE, vtt(['A', 'bees']));
+    const episodes = guids.map((guid) => `7001/${guid}`);
+    const first = await ask(podcastSearchTranscripts, { episodes, query: 'bees' });
+    expect(first.structured.results.map(({ episode }) => episode)).toEqual(episodes.slice(0, 25));
+    expect(first.structured.deferred).toEqual(['7001/e/25', '7001/e/26']);
+    expect(first.notice).toMatch(/^Only the first 25 references .*\bepisodes\b.*\b2 in deferred/);
+    expect(first.blocks.at(-1)).toMatchObject({ lines: [{ codes: ['7001/e/25', '7001/e/26'] }] });
+    const rest = await ask(podcastSearchTranscripts, {
+      episodes: first.structured.deferred,
+      query: 'bees',
+    });
+    expect(rest.structured.results.map(({ status }) => status)).toEqual(['searched', 'searched']);
+    expect(rest.structured.deferred).toEqual([]);
+  });
+});
+
+describe('a search without a match', () => {
+  const cues = vtt(
+    ['A', 'smoke'],
+    ['B', 'smoke and smoke'],
+    ['A', 'honey'],
+    ['B', 'more smoke'],
+    ['A', 'wax'],
+  );
+
+  it('says where each word stands alone, and which to search for next', async () => {
+    const { host } = serveShows({ 7001: feed });
+    host.serve(FILE, cues);
+    const { blocks, notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'smoke honey drone -wax',
+    });
+    const [result] = structured.results;
+    expect(result).toMatchObject({ matches: [], status: 'searched', total_matches: 0 });
+    expect(result).not.toHaveProperty('guidance');
+    expect(result?.no_match).toEqual([
+      { passages: 3, word: 'smoke' },
+      { passages: 1, word: 'honey' },
+      { passages: 0, word: 'drone' },
+    ]);
+    expect(notice).toMatch(
+      /^No passage of the transcript matches.*does not mean it was never said/,
+    );
+    expect(notice).toMatch(/"honey" is in 1 passage and "smoke" is in 3 passages/);
+    expect(notice).toMatch(/"drone" is in none/);
+    expect(notice).toMatch(/Search again for "honey" alone/);
+    expect(notice).toMatch(/excluded word were left out/);
+    const words = listUnder(blocks, 'Passages that hold each word on its own');
+    expect(words.map(({ text }) => text)).toEqual(['smoke: 3', 'honey: 1', 'drone: 0']);
+  });
+
+  it('for one word has nothing left to suggest but another spelling', async () => {
+    const { host } = serveShows({ 7001: feed });
+    host.serve(FILE, cues);
+    const { notice } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'drone',
+    });
+    expect(notice).toMatch(/"drone" is in none.*another spelling/);
+    expect(notice).not.toMatch(/Search again|excluded|Alone,/);
+  });
+
+  it('in one of two transcripts says so, and speaks of that one alone', async () => {
+    const other = 'https://t.example/two.vtt';
+    const { host } = serveShows({
+      7001: rss(withFile + item('g2', { rest: transcriptLink(other, 'text/vtt') })),
+    });
+    host.serve(FILE, cues);
+    host.serve(other, vtt(['A', 'smoke with honey']));
+    const { notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1', '7001/g2'],
+      query: 'smoke honey',
+    });
+    expect(structured.results.map((result) => result.total_matches)).toEqual([0, 1]);
+    expect(structured.results[1]).not.toHaveProperty('no_match');
+    expect(notice).toMatch(/^In 1 of the 2 transcripts searched, no passage/);
+    expect(notice).toMatch(/"honey" is in 1 passage and "smoke" is in 3 passages/);
+  });
+
+  it('says how the query was read, when not as written', async () => {
+    const { host } = serveShows({ 7001: feed });
+    host.serve(FILE, cues);
+    const { notice } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'smoke OR',
+    });
+    expect(notice).toMatch(/\bOR\b/);
+    expect(notice).not.toMatch(/No passage/);
+  });
+});
+
+describe('the number of matches per episode', () => {
+  /** The tool and the services under it as a server with this variable has them. */
+  async function load(clamp: string, passages: number) {
+    vi.stubEnv('PODCAST_INDEX_CLAMP_LIMITS', clamp);
+    vi.resetModules();
+    const [{ podcastSearchTranscripts: tool }, helpers] = await Promise.all([
+      import('@/mcp-server/tools/definitions/podcast-search-transcripts.tool.js'),
+      import('../helpers/live-tools.js'),
+    ]);
+    const { host } = await helpers.serveOwnShows({ 7001: feed });
+    host.serve(FILE, passagesOf('bees', passages));
+    const input = (matches?: number) => ({
+      episodes: ['7001/g1'],
+      query: 'bees',
+      ...(matches !== undefined && { matches_per_episode: matches }),
+    });
+    return {
+      count: async (matches?: number) => {
+        const { notice, structured } = await helpers.ask(tool, input(matches));
+        const [result] = structured.results;
+        return { given: result?.matches.length, notice, total: result?.total_matches };
+      },
+      refused: (matches: number) => helpers.askInVain(tool, input(matches)),
+    };
+  }
+
+  it.each(['true', 'false'])('is 5, and 40 at most, with the switch %s', async (clamp) => {
+    const { count, refused } = await load(clamp, 43);
+    const five = await count();
+    expect(five).toMatchObject({ given: 5, total: 43 });
+    expect(five.notice).toMatch(
+      /Raise matches_per_episode.*podcast_get_transcript: 7001\/g1 from offset 5\./,
+    );
+    const all = await count(40);
+    expect(all).toMatchObject({ given: 40, total: 43 });
+    // It is at its maximum: raising it is no way on.
+    expect(all.notice).toMatch(/podcast_get_transcript: 7001\/g1 from offset 40\./);
+    expect(all.notice).not.toMatch(/matches_per_episode/);
+    expect(await refused(0)).toMatchObject({ code: INVALID_PARAMS });
+  });
+
+  it('is reduced to the maximum, and total_matches still counts them all', async () => {
+    const { count } = await load('true', 43);
+    const { given, notice, total } = await count(41);
+    expect([given, total]).toEqual([40, 43]);
+    expect(notice).toMatch(
+      /^matches_per_episode 41 is above .* 40 was applied\. total_matches counts/,
+    );
+    expect(notice).toContain('7001/g1 from offset 40');
+    expect(notice).not.toMatch(/raise|next_offset/i);
+  });
+
+  it('that was reduced without leaving a match out sends nobody on', async () => {
+    const { count } = await load('true', 3);
+    const { given, notice } = await count(999);
+    expect(given).toBe(3);
+    expect(notice).toMatch(/^matches_per_episode 999 is above/);
+    expect(notice).not.toMatch(/more matches|podcast_get_transcript/);
+  });
+
+  it('is refused above the maximum when the switch is off', async () => {
+    const { refused } = await load('false', 3);
+    const failure = await refused(41);
+    expect(failure.code).toBe(INVALID_PARAMS);
+    expect(failure.message).toMatch(/matches_per_episode/);
+    expect(failure.message).toMatch(/40/);
+  });
+
+  it('leads to the first match left out', async () => {
+    const { host } = serveShows({ 7001: feed });
+    const cues = Array.from({ length: 30 }, (_, i) => (i % 4 === 3 ? 'bees' : 'nothing'));
+    host.serve(FILE, vtt(...cues.map((text, i) => [`V${i % 2}`, `${text} ${i}`] as const)));
+    const { notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      matches_per_episode: 2,
+      query: 'bees',
+    });
+    expect(structured.results[0]?.matches.map(({ passage }) => passage)).toEqual([3, 7]);
+    const offset = Number(/7001\/g1 from offset (\d+)/.exec(notice ?? '')?.[1]);
+    const next = await ask(podcastGetTranscript, { episode: '7001/g1', limit: 1, offset });
+    expect(next.structured.passages).toMatchObject([{ index: 11, text: 'bees 11' }]);
+  });
+});
+
+it('carries the same passages on both surfaces, whatever was said', async () => {
+  const segments = HOSTILE.map((text, index) => ({
+    body: `bees ${text}`,
+    endTime: index * 10 + 9.5,
+    speaker: text.slice(0, 40).trim(),
+    startTime: index * 10,
+  }));
+  const url = 'https://t.example/a|b\\c.json?x=<1>&y=(2)';
+  const rest = `${transcriptLink('https://t.example/no|ne', DEAD_TYPE)}${transcriptLink(url, 'application/json')}`;
+  const { host } = serveShows({
+    7001: rss(
+      `<title>Hive | *Hour*</title>${item(`${HOSTILE[0]}/1`, { rest, title: 'A `title` | <b>' })}`,
+    ),
+  });
+  host.serve(url, JSON.stringify({ segments, version: '1.0.0' }));
+  host.serve('https://t.example/no|ne', { status: 404 });
+  const { blocks, structured } = await ask(podcastSearchTranscripts, {
+    episodes: [`7001/${HOSTILE[0]}/1`],
+    matches_per_episode: 40,
+    query: 'bees',
+  });
+  const [result] = structured.results;
+  expect(result).toMatchObject({
+    episode: `7001/${HOSTILE[0]}/1`,
+    failed_formats: [{ reason: 'unreachable', type: DEAD_TYPE, url: 'https://t.example/no|ne' }],
+    show_title: 'Hive | *Hour*',
+    source_url: url,
+    title: 'A `title` | <b>',
+    total_matches: HOSTILE.length,
+  });
+  expect(result?.matches.map(({ speaker, text }) => [speaker, text])).toEqual(
+    segments.map(({ body, speaker }) => [speaker, body]),
+  );
+  const [section = []] = sections(blocks, 2);
+  expect(notShown(result ?? {}, section, ['matches.text'])).toEqual([]);
+  expect(section[1]).toMatchObject({ lines: [{ codes: [result?.episode] }, {}] });
+  const speakers = section.flatMap((block) =>
+    block.kind === 'paragraph' ? block.lines.flatMap((line) => line.bold) : [],
+  );
+  expect(speakers).toEqual(segments.map(({ speaker }) => speaker));
+});
+
+it('takes no contact of an owner or author from a feed', async () => {
+  const contact =
+    '<itunes:owner><itunes:name>zqname</itunes:name><itunes:email>zqa@mail.example</itunes:email></itunes:owner><managingEditor>zqc@mail.example (zqname)</managingEditor>';
+  const rest = `<author>zqe@mail.example (zqname)</author>${transcriptLink(FILE, 'text/vtt')}`;
+  const { host } = serveShows({
+    7001: rss(contact + item('g', { rest })),
+    7002: rss(contact + item('g', { rest })).slice(0, -20),
+  });
+  host.serve(FILE, vtt(['A', 'bees']));
+  const { blocks, logged, notice, structured } = await ask(podcastSearchTranscripts, {
+    episodes: ['7001/g', '7001/gone', '7002/g'],
+    query: 'bees',
+  });
+  expect(structured.results.map(({ status }) => status)).toEqual([
+    'searched',
+    'not_listed',
+    'feed_unavailable',
+  ]);
+  expect(JSON.stringify([structured, blocks, notice, logged])).not.toMatch(/zq/);
+  const failure = await askInVain(podcastSearchTranscripts, {
+    episodes: ['7002/g'],
+    query: 'bees',
+  });
+  expect(JSON.stringify(failure)).not.toMatch(/zq/);
+  expect(failure.message).toContain('feed 7002 (');
+});
+
+it('publishes whole numbers as plain integers', () => {
+  expect(integersOf(podcastSearchTranscripts)).toEqual(
+    plainIntegers(
+      'results[].total_matches',
+      'results[].matches[].passage',
+      'results[].no_match[].passages',
+    ),
+  );
+});

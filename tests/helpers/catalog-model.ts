@@ -1,0 +1,339 @@
+/**
+ * @fileoverview What a catalog built from given source rows has to answer, worked out in plain
+ * JavaScript from the rules in `docs/design.md`. It shares no code with the server, not even
+ * the folding of text, so an error there cannot hide here. Its folding covers Latin text only.
+ * @module tests/helpers/catalog-model
+ */
+
+import type { RelatedShow, Show } from '@/mcp-server/tools/show-output.js';
+import type {
+  AlsoRecommendedShow,
+  OtherFeed,
+  SearchField,
+  SearchSort,
+  ShowList,
+} from '@/services/catalog/catalog-queries.js';
+import type { LookalikeLabel } from '@/services/catalog/schema.js';
+import {
+  LOOKALIKES,
+  RECOMMENDATIONS,
+  type SourceLookalike,
+  type SourceRecommendation,
+  type SourceShow,
+} from './source-catalog.js';
+
+/** The terms of a query, written the way they are compared: lower case, no accents, single spaces. */
+export interface ModelTerms {
+  /** Every group has to match, by any of its terms. */
+  all?: readonly (readonly string[])[];
+  none?: readonly string[];
+  /** The whole query, when it is plain words or one phrase. */
+  title?: string;
+}
+
+export interface ModelSearch {
+  /** What the filters of the search let through. */
+  keeps?: (row: ModelRow) => boolean;
+  searchIn?: SearchField;
+  sort?: SearchSort;
+  terms?: ModelTerms;
+}
+
+/** One show: the source row, the record the catalog has to return, and what the orders compare. */
+export interface ModelRow {
+  added: number;
+  /** Who recommends counts by author, and by feed where the author is blank. */
+  authorIdentity: string;
+  /** Unix seconds, or 0 without a usable date. */
+  newest: number;
+  show: Show;
+  source: SourceShow;
+}
+
+const DAY = 86_400;
+const SHARED_TITLE_LIMIT = 25;
+
+export const dayOf = (seconds: number) => new Date(seconds * 1_000).toISOString().slice(0, 10);
+
+/** Text as ` word word `, so that a term is a substring. */
+export function wordsOf(text: string | null): string {
+  const plain = (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  return ` ${(plain.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).join(' ')} `;
+}
+
+const oneLine = (text: string | null) => (text ?? '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
+const address = (text: string | null) => (text ?? '').replace(/\p{Cc}+/gu, '').trim();
+
+/** A number column's value when it is a whole number a double holds, else 0. Digits become a number on storing. */
+function wholeNumber(value: SourceShow['episodeCount']): number {
+  const number = typeof value === 'string' && /^\d+$/.test(value) ? Number(value) : value;
+  if (typeof number === 'bigint') return number <= Number.MAX_SAFE_INTEGER ? Number(number) : 0;
+  return Number.isSafeInteger(number) && (number as number) > 0 ? (number as number) : 0;
+}
+
+/** Seconds that fall on a day after the first of 1970 and before the year 10000, else 0. */
+const dateOf = (value: SourceShow['episodeCount']) => {
+  const seconds = wholeNumber(value);
+  return seconds > DAY && seconds < Date.UTC(10_000, 0) / 1_000 ? seconds : 0;
+};
+
+function guidOf(value: string | null): string {
+  const text = (value ?? '').trim();
+  const digits = text.toLowerCase().replace(/^urn:uuid:/, '');
+  const hex = digits.replaceAll('-', '');
+  return /^[\da-f]{32}$/.test(hex)
+    ? hex.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5')
+    : text;
+}
+
+/** The withdrawn codes and the one language name that the made-up shows use. */
+const LANGUAGE_CODES: Record<string, string> = { english: 'en', in: 'id', iw: 'he', ji: 'yi' };
+const languageOf = (value: string | null) =>
+  (value ?? '')
+    .trim()
+    .toLowerCase()
+    .replaceAll('_', '-')
+    .replace(/^(?:in|iw|ji)(?![a-z])|^english$/, (code) => LANGUAGE_CODES[code] ?? code);
+
+/** Leaves out what a publisher left blank. */
+const given = <T extends object>(values: T) =>
+  Object.fromEntries(Object.entries(values).filter(([, value]) => value)) as Partial<T>;
+
+/** Popularity as the orders see it: 0 to 9, whatever the source holds. */
+const tierOf = ({ show }: ModelRow) => Math.min(show.popularity, 9);
+
+const byConfidence = (a: { confidence: number }, b: { confidence: number }) =>
+  b.confidence - a.confidence;
+
+export interface ModelSources {
+  lookalikes?: readonly SourceLookalike[];
+  recommendations?: readonly SourceRecommendation[];
+  shows: readonly SourceShow[];
+}
+
+export class CatalogModel {
+  /** Every show in the default order. */
+  readonly rows: readonly ModelRow[];
+  readonly #lookalikes: { a: number; b: number; confidence: number; label: LookalikeLabel }[];
+  /** Position in the default order, by feed ID. */
+  readonly #rank: ReadonlyMap<number, number>;
+  readonly #recommendations: { source: ModelRow; target: ModelRow }[];
+  readonly #rowOf: ReadonlyMap<number, ModelRow>;
+
+  constructor({ lookalikes = LOOKALIKES, recommendations = RECOMMENDATIONS, shows }: ModelSources) {
+    const rows = new Map(shows.map((source) => [source.id, toRow(source)]));
+    this.#rowOf = rows;
+    this.#recommendations = recommendations.flatMap(({ feedId, sources }) => {
+      const target = rows.get(feedId);
+      return [...new Set(sources.map((source) => source.feedId))].flatMap((id) => {
+        const source = rows.get(id);
+        const counts = source && target && source.authorIdentity !== target.authorIdentity;
+        return counts ? [{ source, target }] : [];
+      });
+    });
+    for (const row of rows.values()) {
+      const recommenders = this.#recommendations.filter(({ target }) => target === row);
+      row.show.recommended_by = new Set(recommenders.map((r) => r.source.authorIdentity)).size;
+    }
+    this.rows = [...rows.values()].sort(
+      (a, b) =>
+        tierOf(b) - tierOf(a) ||
+        b.show.recommended_by - a.show.recommended_by ||
+        b.newest - a.newest ||
+        a.source.id - b.source.id,
+    );
+    this.#rank = new Map(this.rows.map(({ source }, index) => [source.id, index]));
+    this.#lookalikes = lookalikes
+      .filter(({ a, b }) => rows.has(a as number) && rows.has(b as number))
+      .map((pair) => pair as { a: number; b: number; confidence: number; label: LookalikeLabel })
+      .toSorted(byConfidence);
+    for (const { source, show } of rows.values()) {
+      const [pair] = this.#byRank(
+        this.#lookalikes.filter(({ b, label }) => b === source.id && label === 'copy'),
+        ({ a }) => a,
+      ).toSorted(byConfidence);
+      if (!pair) continue;
+      const { title } = this.row(pair.a).show;
+      show.copy_of = {
+        feed_id: pair.a,
+        ...given({ title }),
+        confidence: pair.confidence,
+      };
+    }
+  }
+
+  row(feedId: number): ModelRow {
+    const row = this.#rowOf.get(feedId);
+    if (!row) throw new Error(`The source has no show ${feedId}.`);
+    return row;
+  }
+
+  /** The feed IDs of every match, in order. */
+  search({ keeps = () => true, searchIn = 'all', sort = 'best', terms = {} }: ModelSearch) {
+    const { all = [], none = [], title } = terms;
+    const fieldsOf = ({ source }: ModelRow, among: SearchField | 'names') => {
+      const { description, itunesAuthor, title: name } = source;
+      const fields = {
+        all: [name, itunesAuthor, description],
+        author: [itunesAuthor],
+        names: [name, itunesAuthor],
+        title: [name],
+      }[among];
+      return fields.map(wordsOf);
+    };
+    const has = (fields: readonly string[], term: string) =>
+      fields.some((field) => field.includes(` ${term} `));
+    const hasAll = (fields: readonly string[]) =>
+      all.every((group) => group.some((term) => has(fields, term)));
+
+    const matches = this.rows.filter((row) => {
+      const fields = fieldsOf(row, searchIn);
+      return hasAll(fields) && !none.some((term) => has(fields, term)) && keeps(row);
+    });
+    const isTitled = ({ source }: ModelRow) =>
+      title !== undefined && wordsOf(source.title) === ` ${title} `;
+    const pins = searchIn !== 'author' && this.rows.filter(isTitled).length <= SHARED_TITLE_LIMIT;
+    const isDescribedOnly = (row: ModelRow) =>
+      searchIn === 'all' && !hasAll(fieldsOf(row, 'names'));
+    /** Smaller comes first, number by number. Ties stay in the default order. */
+    const place = (row: ModelRow): number[] => {
+      const { recommended_by: recommended } = row.show;
+      if (sort === 'newest_episode') return [-row.newest];
+      if (sort === 'recently_added') return [-row.added];
+      if (sort === 'most_recommended') return [-recommended];
+      if (pins && isTitled(row)) return [0];
+      return [1, -tierOf(row), -recommended, isDescribedOnly(row) ? 1 : 0];
+    };
+    return matches
+      .map((row) => ({ id: row.source.id, place: place(row) }))
+      .sort((a, b) => {
+        const differs = a.place.findIndex((value, i) => value !== (b.place[i] ?? 0));
+        return differs === -1 ? 0 : (a.place[differs] ?? 0) - (b.place[differs] ?? 0);
+      })
+      .map(({ id }) => id);
+  }
+
+  related(feedId: number): RelatedShow {
+    const { show } = this.row(feedId);
+    const { author, language, newest_episode, title } = show;
+    return {
+      ...given({ author, language, newest_episode, title }),
+      feed_id: feedId,
+      categories: show.categories,
+      episode_count: show.episode_count,
+      popularity: show.popularity,
+      recommended_by: show.recommended_by,
+    };
+  }
+
+  recommendedBy(feedId: number): RelatedShow[] {
+    const pairs = this.#recommendations.filter(({ target }) => target.source.id === feedId);
+    return this.#byRank(pairs, ({ source }) => source.source.id).map(({ source }) =>
+      this.related(source.source.id),
+    );
+  }
+
+  recommends(feedId: number): RelatedShow[] {
+    const pairs = this.#recommendations.filter(({ source }) => source.source.id === feedId);
+    return this.#byRank(pairs, ({ target }) => target.source.id).map(({ target }) =>
+      this.related(target.source.id),
+    );
+  }
+
+  otherFeeds(feedId: number): OtherFeed[] {
+    const pairs = this.#lookalikes.flatMap(({ a, b, confidence, label }) => {
+      if (a !== feedId && b !== feedId) return [];
+      const other = a === feedId ? b : a;
+      const likely_original = a === feedId ? ('this_show' as const) : ('other_feed' as const);
+      return [{ ...this.related(other), label, confidence, likely_original }];
+    });
+    return this.#byRank(pairs, (pair) => pair.feed_id).toSorted(byConfidence);
+  }
+
+  /** What the podcasters who recommend any of these also recommend. */
+  alsoRecommended(feedIds: readonly number[]): ShowList<AlsoRecommendedShow> {
+    const inputs = new Set(feedIds);
+    const toInputs = this.#recommendations.filter(({ target }) => inputs.has(target.source.id));
+    const shows = this.rows.flatMap((row): AlsoRecommendedShow[] => {
+      if (inputs.has(row.source.id)) return [];
+      const shared = toInputs.filter((link) =>
+        this.#recommendations.some(
+          ({ source, target }) => target === row && source === link.source,
+        ),
+      );
+      if (shared.length === 0) return [];
+      const recommenders = this.rows.filter((one) => shared.some(({ source }) => source === one));
+      return [
+        {
+          ...this.related(row.source.id),
+          shared_recommenders: new Set(recommenders.map((one) => one.authorIdentity)).size,
+          shared_with: [...inputs].filter((id) => shared.some((s) => s.target.source.id === id)),
+          recommenders: recommenders.map(({ show }) => ({
+            feed_id: show.feed_id,
+            ...given({ title: show.title }),
+          })),
+        },
+      ];
+    });
+    shows.sort((a, b) => b.shared_recommenders - a.shared_recommenders);
+    return { total: shows.length, shows };
+  }
+
+  /** Every value of a filter with its number of shows, those with the most first. */
+  facets(kind: 'category' | 'language'): { shows: number; value: string }[] {
+    const counts = new Map<string, number>();
+    for (const { show } of this.rows) {
+      const values = kind === 'category' ? show.categories : show.language ? [show.language] : [];
+      for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
+    }
+    return [...counts]
+      .map(([value, shows]) => ({ shows, value }))
+      .sort((a, b) => b.shows - a.shows || (a.value < b.value ? -1 : 1));
+  }
+
+  #byRank<Item>(items: readonly Item[], idOf: (item: Item) => number): Item[] {
+    const rank = (item: Item) => this.#rank.get(idOf(item)) ?? 0;
+    return items.toSorted((a, b) => rank(a) - rank(b));
+  }
+}
+
+function toRow(source: SourceShow): ModelRow {
+  const newest = dateOf(source.newestItemPubdate);
+  const oldest = dateOf(source.oldestItemPubdate);
+  const added = dateOf(source.createdOn);
+  const appleId = wholeNumber(source.itunesId);
+  const author = wordsOf(source.itunesAuthor).trim();
+  return {
+    added,
+    authorIdentity: author || `feed ${source.id}`,
+    newest,
+    source,
+    show: {
+      ...given({
+        title: oneLine(source.title),
+        author: oneLine(source.itunesAuthor),
+        description: (source.description ?? '').trim(),
+        website: address(source.link),
+        image_url: address(source.imageUrl),
+        podcast_guid: guidOf(source.podcastGuid),
+        apple_id: appleId,
+        apple_url: appleId && `https://podcasts.apple.com/podcast/id${appleId}`,
+        language: languageOf(source.language),
+        newest_episode: newest && dayOf(newest),
+        oldest_episode: oldest && dayOf(oldest),
+        added: added && dayOf(added),
+      }),
+      feed_id: source.id,
+      feed_url: source.url,
+      podcast_index_url: `https://podcastindex.org/podcast/${source.id}`,
+      categories: [...new Set(source.categories.filter(Boolean))],
+      explicit: wholeNumber(source.explicit) > 0,
+      episode_count: wholeNumber(source.episodeCount),
+      popularity: wholeNumber(source.popularityScore),
+      recommended_by: 0,
+    } as Show,
+  };
+}
+
+/** 2026-01-01T00:00:00Z. */
+export const NEW_YEAR = 1_767_225_600;

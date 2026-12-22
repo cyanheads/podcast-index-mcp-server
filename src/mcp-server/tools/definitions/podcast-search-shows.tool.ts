@@ -1,0 +1,324 @@
+/**
+ * @fileoverview Tool that searches the podcast catalog by words, filters, or both.
+ * @module mcp-server/tools/definitions/podcast-search-shows
+ */
+
+import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
+import type { NoMatch } from '@/services/catalog/catalog-queries.js';
+import { getCatalogService } from '@/services/catalog/catalog-service.js';
+import { displayTerm } from '@/services/text/normalize.js';
+import { type ParsedQuery, parseQuery } from '@/services/text/query-parser.js';
+import { parseDateInput } from '../date-input.js';
+import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
+import {
+  joinNotices,
+  nameText,
+  noticeSchema,
+  noticeTrailer,
+  pastEndNotice,
+  plural,
+  showLines,
+  showSchema,
+} from '../show-output.js';
+
+const NAME = 'podcast_search_shows';
+const MAX_LIMIT = 750;
+
+const FIELD_NAMES = {
+  all: 'title, author or description',
+  title: 'title',
+  author: 'author',
+} as const;
+
+const present = (values: readonly string[] | undefined) =>
+  (values ?? []).filter((value) => value.trim());
+
+const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(' and ');
+
+/** Why nothing matched, and the one change that would find the most. */
+function zeroNotice(
+  query: ParsedQuery | undefined,
+  searchIn: keyof typeof FIELD_NAMES,
+  noMatch: NoMatch | undefined,
+): string {
+  if (!noMatch) return 'No show matches. Leave out a word or a filter and search again.';
+  const best = noMatch.without_filter.toSorted((a, b) => b.matches - a.matches)[0];
+  const found =
+    best && best.matches > 0
+      ? `${plural(best.matches, 'show')} ${best.matches === 1 ? 'matches' : 'match'}`
+      : undefined;
+  if (found && best?.filter === 'search_in') {
+    return `No show matches in its ${FIELD_NAMES[searchIn]} alone. ${found} in any field: search again with search_in "all".`;
+  }
+  const unmatched = new Set(
+    noMatch.words.filter(({ matches }) => matches === 0).map(({ word }) => word),
+  );
+  const missing = (query?.groups ?? [])
+    .map((group) => group.map(displayTerm))
+    .filter((group) => group.every((word) => unmatched.has(word)))
+    .flat();
+  if (missing.length > 0) {
+    return `No show matches: none has ${quoted(missing)} in its ${FIELD_NAMES[searchIn]}. Search again without ${missing.length === 1 ? 'it' : 'them'}, or with another spelling.`;
+  }
+  if (found && best) {
+    return `No show matches. ${found} without ${best.filter}: search again without it.`;
+  }
+  return noMatch.words.length > 1
+    ? 'No show matches: each word is in the catalog, but no show has all of them. Search again with fewer words, or with OR between alternatives.'
+    : 'No show matches, and leaving out any one filter finds none either. Search again with fewer filters.';
+}
+
+export const podcastSearchShows = tool(NAME, {
+  title: 'Search Podcasts',
+  description:
+    'Find podcasts by words in their title, author and description, by filters, or both. With no query it browses, so categories plus published_since lists active shows in a category. Default order puts an exact title first, then ranks by popularity tier and how many podcasters recommend the show. A person’s name finds shows hosted by or about them; for guest appearances, or a show’s episodes about a subject, send their feed_id values as shows to podcast_list_episodes.',
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
+
+  input: z.object({
+    query: z
+      .string()
+      .optional()
+      .describe(
+        'Words that must all match, ignoring case and accents. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: beekeeping OR "urban farming" -politics. Omit to browse.',
+      ),
+    search_in: z
+      .enum(['all', 'title', 'author'])
+      .default('all')
+      .describe('Fields the query searches. "all" is title, author and description.'),
+    categories: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Shows in any of these. Podcast Index files shows under single topics such as "history"; a paired Apple name such as "Society & Culture" needs both words. podcast_list_reference with topic categories lists them.',
+      ),
+    exclude_categories: z
+      .array(z.string())
+      .optional()
+      .describe('Leave out shows in any of these. Same values as categories.'),
+    languages: z
+      .array(z.string())
+      .optional()
+      .describe(
+        'Shows in any of these language codes: "en" matches every region, "en-US" only itself. podcast_list_reference with topic languages lists them.',
+      ),
+    published_since: z
+      .string()
+      .optional()
+      .describe(
+        'Newest episode on or after this date: YYYY-MM-DD, YYYY-MM or YYYY. Use it for shows that still publish.',
+      ),
+    added_since: z
+      .string()
+      .optional()
+      .describe('Listed by Podcast Index on or after this date: YYYY-MM-DD, YYYY-MM or YYYY.'),
+    min_episodes: wholeNumberSchema(1)
+      .optional()
+      .describe(
+        'At least this many episodes at the snapshot. Counts stop at 1,000 for most shows.',
+      ),
+    exclude_explicit: z
+      .boolean()
+      .default(false)
+      .describe('Leave out shows the catalog marks explicit.'),
+    sort: z
+      .enum(['best', 'newest_episode', 'recently_added', 'most_recommended'])
+      .default('best')
+      .describe(
+        'Order. "best" is the default order described above. For the others, ties go to the more popular show.',
+      ),
+    limit: limitSchema({ default: 25, cap: MAX_LIMIT, noun: 'Shows per page' }),
+    offset: offsetSchema('Shows to skip. Pass next_offset with the same query, filters and sort.'),
+  }),
+
+  output: z.object({
+    shows: z.array(showSchema).describe('Matching shows, in order.'),
+    total: wholeNumberSchema().describe('Exact number of matching shows across all pages.'),
+    next_offset: wholeNumberSchema()
+      .optional()
+      .describe('Offset of the next page. Absent on the last one.'),
+    snapshot_date: z.string().describe('Date of the catalog snapshot searched, YYYY-MM-DD.'),
+    no_match: z
+      .object({
+        words: z
+          .array(
+            z
+              .object({
+                word: z.string().describe('A word or phrase of the query.'),
+                matches: wholeNumberSchema().describe(
+                  'Shows it matches on its own, without filters.',
+                ),
+              })
+              .describe('One term.'),
+          )
+          .describe('Each term of the query on its own.'),
+        without_filter: z
+          .array(
+            z
+              .object({
+                filter: z
+                  .string()
+                  .describe('An input that narrowed the search, or an excluded word as -word.'),
+                matches: wholeNumberSchema().describe(
+                  'Shows that match with only this one left out.',
+                ),
+              })
+              .describe('One filter.'),
+          )
+          .describe('The search repeated with each filter left out in turn.'),
+      })
+      .optional()
+      .describe(
+        'When nothing matched: what each word and filter contributed. Absent if the counts took too long.',
+      ),
+  }),
+
+  enrichment: { notice: noticeSchema },
+  enrichmentTrailer: { notice: noticeTrailer },
+
+  errors: [
+    {
+      reason: 'catalog_not_ready',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      when: 'No complete catalog store exists yet.',
+      recovery:
+        'Build the catalog on the machine that runs this server with "npx -y @cyanheads/podcast-index-mcp-server mirror init", setting the same PODCAST_INDEX_DATA_DIR if the server has one, or for a container with "docker exec <container> bun dist/index.js mirror init". It downloads 1.9 GB and needs 13 GB of free disk. Then call this tool again; podcast_list_reference with topic coverage shows whether a build is running.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'search_timed_out',
+      code: JsonRpcErrorCode.Timeout,
+      when: 'The catalog did not answer within 10 seconds.',
+      recovery:
+        'Call the tool again. If it repeats, use less common words, add a category or language, or use a smaller offset.',
+      retryable: true,
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_query',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The query has no searchable character, over 32 terms, or over 1,000 characters.',
+      recovery:
+        'Send up to 32 plain words or "quoted phrases", with OR between alternatives and -word to exclude.',
+      thrownBy: 'service',
+    },
+    {
+      reason: 'invalid_date',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A date is not one this tool can read.',
+      recovery: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY.',
+    },
+    {
+      reason: 'unknown_filter_value',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A category or language is one the catalog does not use.',
+      recovery:
+        'Call podcast_list_reference with topic categories or languages for the accepted values.',
+      thrownBy: 'service',
+    },
+  ],
+
+  async handler(input, ctx) {
+    const query = input.query?.trim() ? parseQuery(input.query) : undefined;
+    const readDate = (field: 'added_since' | 'published_since') => {
+      const value = input[field]?.trim();
+      if (!value) return;
+      const seconds = parseDateInput(value, 'start');
+      if (seconds === undefined) {
+        throw ctx.fail('invalid_date', `${field} is not a date this tool can read: "${value}".`, {
+          field,
+          value,
+        });
+      }
+      return seconds;
+    };
+    const publishedSince = readDate('published_since');
+    const addedSince = readDate('added_since');
+    const { offset, sort, search_in: searchIn } = input;
+    const { applied: limit, notice: limitNotice } = resolveLimit(ctx, {
+      tool: NAME,
+      field: 'limit',
+      requested: input.limit,
+      cap: MAX_LIMIT,
+    });
+
+    const { result, snapshotDate } = await getCatalogService().search(
+      {
+        ...(query && { query }),
+        searchIn,
+        categories: present(input.categories),
+        excludeCategories: present(input.exclude_categories),
+        languages: present(input.languages),
+        ...(publishedSince !== undefined && { publishedSince }),
+        ...(addedSince !== undefined && { addedSince }),
+        ...(input.min_episodes !== undefined && { minEpisodes: input.min_episodes }),
+        excludeExplicit: input.exclude_explicit,
+        sort,
+        limit,
+        offset,
+      },
+      ctx.signal,
+    );
+    const { shows, total, no_match: noMatch } = result;
+    ctx.log.info('Searched the podcast catalog', { total, returned: shows.length, sort, offset });
+
+    const next = offset + shows.length;
+    const notice = joinNotices([
+      ...(query?.rereadings ?? []),
+      limitNotice,
+      total === 0 ? zeroNotice(query, searchIn, noMatch) : undefined,
+      total > 0 && shows.length === 0
+        ? pastEndNotice(offset, total, limit, 'matching show')
+        : undefined,
+    ]);
+    if (notice) ctx.enrich.notice(notice);
+    return {
+      shows,
+      total,
+      ...(shows.length > 0 && next < total && { next_offset: next }),
+      snapshot_date: snapshotDate,
+      ...(noMatch && { no_match: noMatch }),
+    };
+  },
+
+  format: ({
+    shows,
+    total,
+    next_offset: nextOffset,
+    snapshot_date: snapshotDate,
+    no_match: noMatch,
+  }) => {
+    const matches = (rows: readonly { matches: number; name: string }[]) =>
+      rows.length > 0
+        ? rows
+            .map(
+              ({ name, matches: n }) =>
+                `- ${escapeMarkdownInline(name)}: ${n.toLocaleString('en-US')}`,
+            )
+            .join('\n')
+        : 'None';
+    const sections = [
+      [
+        `**${plural(total, 'show')}**`,
+        `catalog snapshot ${snapshotDate}`,
+        ...(nextOffset === undefined ? [] : [`next offset ${nextOffset}`]),
+      ].join(' · '),
+      ...shows.map((show) => [`### ${nameText(show.title)}`, ...showLines(show)].join('\n')),
+      ...(noMatch
+        ? [
+            'Matches for each word on its own:',
+            matches(noMatch.words.map(({ word, matches: n }) => ({ name: word, matches: n }))),
+            'Matches without each filter:',
+            matches(
+              noMatch.without_filter.map(({ filter, matches: n }) => ({
+                name: filter,
+                matches: n,
+              })),
+            ),
+          ]
+        : []),
+    ];
+    return [{ type: 'text', text: sections.join('\n\n') }];
+  },
+});

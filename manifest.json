@@ -16,7 +16,10 @@
       "env": {
         "MCP_TRANSPORT_TYPE": "stdio",
         "MCP_AUTH_MODE": "none",
-        "NODE_ENV": "production"
+        "NODE_ENV": "production",
+        "PODCAST_INDEX_DATA_DIR": "${user_config.PODCAST_INDEX_DATA_DIR}",
+        "PODCAST_INDEX_REFRESH_CRON": "${user_config.PODCAST_INDEX_REFRESH_CRON}",
+        "PODCAST_INDEX_CLAMP_LIMITS": "${user_config.PODCAST_INDEX_CLAMP_LIMITS}"
       }
     }
   },
@@ -27,5 +30,27 @@
   },
   "tools_generated": true,
   "prompts_generated": true,
-  "user_config": {}
+  "user_config": {
+    "PODCAST_INDEX_DATA_DIR": {
+      "type": "string",
+      "title": "Catalog directory",
+      "description": "Directory for the podcast catalog and its builds; a build needs 13 GB free, and a refresh takes 18 GB in total beside the catalog in use. Leave blank for the per-user default that podcast-index-mcp-server mirror init fills.",
+      "required": false,
+      "default": ""
+    },
+    "PODCAST_INDEX_REFRESH_CRON": {
+      "type": "string",
+      "title": "Catalog refresh schedule",
+      "description": "Cron schedule for rebuilding the catalog in a child process, e.g. 0 6 * * 0; builds it at once when there is none. Each new snapshot is a 1.9 GB download. Leave blank to build only by command.",
+      "required": false,
+      "default": ""
+    },
+    "PODCAST_INDEX_CLAMP_LIMITS": {
+      "type": "string",
+      "title": "Clamp page sizes",
+      "description": "Whether a limit above a tool's cap is lowered to the cap with a notice (true) or rejected as invalid (false). Leave blank for true.",
+      "required": false,
+      "default": ""
+    }
+  }
 }

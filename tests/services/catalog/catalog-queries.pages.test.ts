@@ -1,0 +1,217 @@
+/**
+ * @fileoverview Every page of a search against the same slice of the whole order, which the
+ * model works out in plain JavaScript: each sort, field and filter, alone and combined, and
+ * offsets before, inside and after the pinned titles.
+ * @module tests/services/catalog/catalog-queries.pages.test
+ */
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { SearchField, SearchSort } from '@/services/catalog/catalog-queries.js';
+import { type ModelSearch, NEW_YEAR } from '../../helpers/catalog-model.js';
+import { type OpenCatalog, openCatalog, type SearchOptions } from '../../helpers/open-catalog.js';
+import {
+  combine,
+  FILTERS,
+  type FilterCase,
+  type FilterName,
+  QUERIES,
+} from '../../helpers/search-cases.js';
+import { SOURCE_SHOWS, sourceShow } from '../../helpers/source-catalog.js';
+
+const DAY = 86_400;
+const SORTS: readonly SearchSort[] = [
+  'best',
+  'newest_episode',
+  'recently_added',
+  'most_recommended',
+];
+const FIELDS: readonly SearchField[] = ['all', 'title', 'author'];
+
+/** Each filter alone, and sets that still leave shows of the plain search. */
+const FILTER_CASES: readonly FilterCase[] = [
+  combine([]),
+  ...(Object.keys(FILTERS) as FilterName[]).map((name) => combine([name])),
+  combine(['excludedCategories', 'language']),
+  combine(['publishedSince', 'excludeExplicit', 'minEpisodes']),
+  combine(['categories', 'language', 'publishedSince', 'addedSince', 'excludeExplicit']),
+  combine([
+    'categories',
+    'excludedCategories',
+    'language',
+    'publishedSince',
+    'addedSince',
+    'minEpisodes',
+    'excludeExplicit',
+  ]),
+];
+
+/** Compares one page with the model's slice, and the total with the length of the whole. */
+function expectPage(
+  catalog: OpenCatalog,
+  options: SearchOptions & { limit: number; offset: number },
+  expected: readonly number[],
+  name = '',
+): void {
+  const { limit, offset } = options;
+  const { shows, total } = catalog.search(options);
+  const where = `${name}, limit ${limit}, offset ${offset}`;
+  expect(total, `total: ${where}`).toBe(expected.length);
+  expect(
+    shows.map((show) => show.feed_id),
+    where,
+  ).toEqual(expected.slice(offset, offset + limit));
+}
+
+describe('the made-up catalog', () => {
+  let catalog: OpenCatalog;
+  beforeAll(async () => {
+    catalog = await openCatalog(afterAll);
+  });
+
+  it('has shows on both sides of every filter and query, or a comparison would mean little', () => {
+    const sizes = [
+      ...FILTER_CASES.slice(1).map(({ keeps }) => ({ keeps })),
+      ...QUERIES.slice(1).map(({ terms }) => ({ terms })),
+    ].map((search) => catalog.model.search(search).length);
+    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(3);
+    expect(Math.max(...sizes)).toBeLessThan(SOURCE_SHOWS.length);
+  });
+
+  describe.each(SORTS)('sorted by %s', (sort) => {
+    describe.each(FIELDS)('searching %s', (searchIn) => {
+      it.each(QUERIES.map((query) => ({ name: query.query ?? 'nothing', ...query })))(
+        'pages through $name with every filter',
+        ({ query, terms }) => {
+          for (const { keeps, name, options } of FILTER_CASES) {
+            const search: ModelSearch = { keeps, searchIn, sort, terms };
+            const expected = catalog.model.search(search);
+            const asked = { ...options, query, searchIn, sort };
+            expectPage(catalog, { ...asked, limit: 750, offset: 0 }, expected, name);
+            // Every page, the first one past the end, and one further out.
+            for (let offset = 0; offset < expected.length + 14; offset += 7) {
+              expectPage(catalog, { ...asked, limit: 7, offset }, expected, name);
+            }
+            expectPage(catalog, { ...asked, limit: 1, offset: expected.length }, expected, name);
+          }
+        },
+      );
+    });
+  });
+
+  it('returns each show as the source has it', () => {
+    const { shows } = catalog.search();
+    expect(shows).toHaveLength(SOURCE_SHOWS.length);
+    expect(shows).toEqual(catalog.model.rows.map(({ show }) => show));
+  });
+});
+
+/**
+ * Three shows titled `Hive` in the middle of a catalog where every rank group mixes shows that
+ * match by title, by author, by description and not at all.
+ */
+describe('pinned titles', () => {
+  const shows = [
+    ...Array.from({ length: 45 }, (_, i) =>
+      sourceShow({
+        id: 1_001 + i,
+        title: i % 3 === 0 ? `Hive ${i}` : `Meadow ${i}`,
+        itunesAuthor: i % 5 === 0 ? `Hive Studio ${i}` : `Studio ${i}`,
+        description: i % 7 === 6 ? 'About nothing.' : 'About one hive.',
+        explicit: i % 4 === 0 ? 1 : 0,
+        newestItemPubdate: NEW_YEAR + (i % 6) * DAY,
+        popularityScore: i % 2,
+      }),
+    ),
+    // Its author matches too, so a search of authors would show whether titles are pinned there.
+    sourceShow({ id: 1_101, title: 'Hive', itunesAuthor: 'Hive Works' }),
+    sourceShow({ id: 1_102, title: 'HIVE!', newestItemPubdate: NEW_YEAR - DAY }),
+    sourceShow({ id: 1_103, title: ' hivé ', explicit: 1, popularityScore: 1 }),
+  ];
+  /** Every ninth show has one recommender more than the rest. */
+  const recommendations = shows
+    .filter((_, i) => i % 9 === 1)
+    .map(({ id }) => ({ feedId: id, sources: [{ feedId: 1_045 }] }));
+  let catalog: OpenCatalog;
+  beforeAll(async () => {
+    catalog = await openCatalog(afterAll, { shows, recommendations });
+  });
+
+  const asked: SearchOptions = { query: 'hive' };
+  const terms = { all: [['hive']], title: 'hive' };
+
+  it('lead in rank order, ahead of more popular shows', () => {
+    const expected = catalog.model.search({ terms });
+    // The popular one, the one somebody recommends, and the one that is only newer.
+    expect(expected.slice(0, 3)).toEqual([1_103, 1_102, 1_101]);
+    expect(expected.length).toBeGreaterThan(40);
+    expect(catalog.searchIds(asked)).toEqual(expected);
+  });
+
+  describe.each([
+    { filter: combine([]), pinned: 3 },
+    { filter: combine(['excludeExplicit']), pinned: 2 },
+    { filter: combine(['publishedSince', 'excludeExplicit']), pinned: 0 },
+    {
+      filter: {
+        name: 'published in the new year',
+        options: { publishedSince: NEW_YEAR },
+        keeps: ({ newest }) => newest >= NEW_YEAR,
+      } satisfies FilterCase,
+      pinned: 2,
+    },
+  ])('with $filter.name', ({ filter: { keeps, options }, pinned }) => {
+    it.each([1, 2, 3, 4, 5, 11, 60])('are paged through at every offset, %i at a time', (limit) => {
+      const expected = catalog.model.search({ keeps, terms });
+      const titled = [1_101, 1_102, 1_103];
+      expect(expected.slice(0, 3).filter((id) => titled.includes(id))).toHaveLength(pinned);
+      for (let offset = 0; offset <= expected.length + 1; offset++) {
+        expectPage(catalog, { ...asked, ...options, limit, offset }, expected);
+      }
+    });
+  });
+
+  it('are pinned when only titles are searched, and not when only authors are', () => {
+    for (const searchIn of ['title', 'author'] as const) {
+      const expected = catalog.model.search({ searchIn, terms });
+      expect(expected.length).toBeGreaterThan(5);
+      for (let offset = 0; offset <= expected.length; offset++) {
+        expectPage(catalog, { ...asked, limit: 4, offset, searchIn }, expected, searchIn);
+      }
+    }
+  });
+});
+
+describe('a title that many shows share', () => {
+  const titled = (count: number, first: number, title: string) =>
+    Array.from({ length: count }, (_, i) =>
+      sourceShow({ id: first + i, title, explicit: i === 0 ? 1 : 0 }),
+    );
+  const shows = [
+    ...titled(25, 2_001, 'Radio Hour'),
+    ...titled(26, 2_101, 'Podcast'),
+    sourceShow({ id: 2_201, description: 'The best radio hour podcast.', popularityScore: 9 }),
+  ];
+  let catalog: OpenCatalog;
+  beforeAll(async () => {
+    catalog = await openCatalog(afterAll, { shows, recommendations: [{ feedId: 1, sources: [] }] });
+  });
+
+  it('is pinned for 25 shows', () => {
+    const found = catalog.searchIds({ query: 'radio hour' });
+    expect(found).toHaveLength(26);
+    expect(found.at(0)).toBe(2_025);
+    expect(found.at(-1)).toBe(2_201);
+  });
+
+  it('is generic for 26, so the more popular show leads', () => {
+    const found = catalog.searchIds({ query: 'podcast' });
+    expect(found).toHaveLength(27);
+    expect(found.slice(0, 2)).toEqual([2_201, 2_126]);
+  });
+
+  it('stays generic when a filter leaves 25 of them', () => {
+    const found = catalog.searchIds({ query: 'podcast', excludeExplicit: true });
+    expect(found).toHaveLength(26);
+    expect(found[0]).toBe(2_201);
+  });
+});

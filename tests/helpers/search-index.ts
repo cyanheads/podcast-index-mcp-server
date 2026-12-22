@@ -1,0 +1,49 @@
+/**
+ * @fileoverview A small FTS5 table with the catalog's own tokenizer, to hold the in-memory
+ * matcher to what SQLite does.
+ * @module tests/helpers/search-index
+ */
+
+import { CREATE_TABLES } from '@/services/catalog/schema.js';
+import { openSqlite } from '@/services/catalog/sqlite.js';
+import { normalizeText } from '@/services/text/normalize.js';
+import { type ParsedQuery, toFts5 } from '@/services/text/query-parser.js';
+
+const tokenizer = /tokenize="[^"]+"/.exec(CREATE_TABLES)?.[0];
+if (!tokenizer) throw new Error('The catalog schema names no tokenizer.');
+
+export interface SearchIndex {
+  close(): void;
+  /** Whether SQLite finds a text with these fields for the query. */
+  matches(query: ParsedQuery, fields: readonly [string, string]): boolean;
+  /** The tokens SQLite stores for a text, in order. */
+  tokensOf(text: string): string[];
+}
+
+export function openSearchIndex(): SearchIndex {
+  const db = openSqlite(':memory:', { readonly: false });
+  db.exec(`CREATE VIRTUAL TABLE doc USING fts5(a, b, ${tokenizer});
+    CREATE VIRTUAL TABLE token USING fts5vocab(doc, instance)`);
+  const clear = db.prepare('DELETE FROM doc');
+  const insert = db.prepare('INSERT INTO doc(rowid, a, b) VALUES (1, ?, ?)');
+  const search = db.prepare('SELECT count(*) AS found FROM doc WHERE doc MATCH ?');
+  const tokens = db.prepare('SELECT term FROM token ORDER BY offset');
+  const store = (a: string, b: string) => {
+    clear.run();
+    insert.run(normalizeText(a), normalizeText(b));
+  };
+  const finds = (expression: string | undefined) =>
+    expression !== undefined && search.get<{ found: number }>(expression)?.found === 1;
+  return {
+    close: () => db.close(),
+    matches(query, [a, b]) {
+      store(a, b);
+      const { exclude, require } = toFts5(query, 'a b');
+      return (require === undefined || finds(require)) && !finds(exclude);
+    },
+    tokensOf(text) {
+      store(text, '');
+      return tokens.all<{ term: string }>().map(({ term }) => term);
+    },
+  };
+}

@@ -1,0 +1,281 @@
+/**
+ * @fileoverview Listing, filtering and searching the episodes of one feed, and looking them up by ID.
+ * @module tests/services/feeds/feed-index.episodes.test
+ */
+
+import { describe, expect, it } from 'vitest';
+import { ask, list } from '../../helpers/feed-index.js';
+import { rss } from '../../helpers/feeds.js';
+
+const PSC = '<psc:chapters xmlns:psc="http://podlove.org/simple-chapters">';
+const MONDAY = Date.UTC(2024, 2, 4, 10);
+const TUESDAY = Date.UTC(2024, 2, 5, 10);
+const WEDNESDAY = Date.UTC(2024, 2, 6, 10);
+
+const HIVE_HOUR = rss(`<title>Hive Hour</title><language>en</language>
+<podcast:person role="host">Ana Example</podcast:person>
+<item><guid>swarm</guid><title>Swarm season</title><pubDate>Wed, 06 Mar 2024 10:00:00 GMT</pubDate>
+  <itunes:season>2</itunes:season><description>All about swarms and honey.</description>
+  <podcast:transcript url="https://files.example.com/3.vtt" type="text/vtt" language="en-US"/>
+  <podcast:transcript url="https://files.example.com/3.srt" type="Application/SRT" language="en_us"/></item>
+<item><guid>winter</guid><title>Winter bees</title><pubDate>Tue, 05 Mar 2024 10:00:00 GMT</pubDate>
+  <itunes:episodeType>bonus</itunes:episodeType><description>Queens, and pacific pressure.</description>
+  <podcast:person>Bo Guest</podcast:person><podcast:person>Example Bo</podcast:person>
+  ${PSC}<psc:chapter start="0" title="In"/></psc:chapters></item>
+<item><guid>no date</guid><title>Undated honey</title></item>
+<item><guid>first</guid><title>First honey</title><pubDate>Mon, 04 Mar 2024 10:00:00 GMT</pubDate>
+  <itunes:season>1</itunes:season><itunes:episodeType>full</itunes:episodeType>
+  <podcast:chapters url="https://files.example.com/1.json"/></item>`);
+
+const ids = (filter?: Parameters<typeof list>[1], xml = HIVE_HOUR) =>
+  list(xml, filter).rows.map(({ id }) => id);
+
+/** Each match of a query, and where it was found. */
+const found = (query: string) =>
+  list(HIVE_HOUR, { query }).rows.map(({ id, matchedIn }) => [id, matchedIn]);
+
+describe('a list', () => {
+  it('has a row for every episode, newest first, and counts the whole feed', () => {
+    const { counts, rows, title } = list(HIVE_HOUR);
+    expect(rows.map(({ id }) => id)).toEqual(['swarm', 'winter', 'first', 'no date']);
+    expect(counts).toEqual({
+      episodesInFeed: 4,
+      episodesWithChapters: 2,
+      episodesWithTranscript: 1,
+      matches: 4,
+      oldestMs: MONDAY,
+      undatedLeftOut: 0,
+    });
+    expect(title).toBe('Hive Hour');
+    expect(rows[0]).toEqual({
+      excerpt: 'All about swarms and honey.',
+      hasChapters: false,
+      id: 'swarm',
+      publishedMs: WEDNESDAY,
+      season: 2,
+      title: 'Swarm season',
+      transcriptLanguages: ['en-us'],
+      transcriptTypes: ['text/vtt', 'application/srt'],
+    });
+    // An episode that says next to nothing has a row that says no more.
+    expect(rows[3]).toEqual({
+      hasChapters: false,
+      id: 'no date',
+      title: 'Undated honey',
+      transcriptLanguages: [],
+      transcriptTypes: [],
+    });
+  });
+
+  it('has the undated last in either order, and keeps the order of the feed among equals', () => {
+    const item = (guid: string, day?: number) =>
+      `<item><guid>${guid}</guid>${day ? `<pubDate>2024-03-0${day}T10:00:00Z</pubDate>` : ''}</item>`;
+    const xml = rss(
+      `${item('u1')}${item('b', 2)}${item('old', 1)}${item('a', 2)}${item('u2')}${item('c', 2)}${item('new', 3)}`,
+    );
+    expect(ids({ order: 'newest' }, xml)).toEqual(['new', 'b', 'a', 'c', 'old', 'u1', 'u2']);
+    expect(ids({ order: 'oldest' }, xml)).toEqual(['old', 'b', 'a', 'c', 'new', 'u1', 'u2']);
+  });
+
+  it('is cut to the slice asked for, while its counts are of the whole', () => {
+    const { counts, rows } = list(HIVE_HOUR, { count: 2, skip: 1 });
+    expect(rows.map(({ id }) => id)).toEqual(['winter', 'first']);
+    expect(counts.matches).toBe(4);
+    expect(ids({ count: 1, skip: 3 })).toEqual(['no date']);
+    expect(ids({ skip: 4 })).toEqual([]);
+  });
+
+  it('of a feed without episodes has none, and no oldest date', () => {
+    expect(list(rss('<title>Empty</title>'))).toEqual({
+      counts: {
+        episodesInFeed: 0,
+        episodesWithChapters: 0,
+        episodesWithTranscript: 0,
+        matches: 0,
+        undatedLeftOut: 0,
+      },
+      rows: [],
+      title: 'Empty',
+    });
+  });
+});
+
+describe('a filter', () => {
+  it('by date includes both ends', () => {
+    expect(ids({ sinceMs: TUESDAY, untilMs: TUESDAY })).toEqual(['winter']);
+    expect(ids({ sinceMs: TUESDAY + 1 })).toEqual(['swarm']);
+    expect(ids({ untilMs: TUESDAY - 1 })).toEqual(['first']);
+    expect(ids({ sinceMs: MONDAY, untilMs: WEDNESDAY })).toEqual(['swarm', 'winter', 'first']);
+  });
+
+  it('by date counts the undated it leaves out, if they pass every other filter', () => {
+    const leftOut = (filter: Parameters<typeof list>[1]) =>
+      list(HIVE_HOUR, filter).counts.undatedLeftOut;
+    expect(leftOut({ sinceMs: MONDAY })).toBe(1);
+    expect(leftOut({ untilMs: MONDAY })).toBe(1);
+    expect(leftOut({ sinceMs: MONDAY, query: 'honey' })).toBe(1);
+    expect(leftOut({ sinceMs: MONDAY, query: 'swarms' })).toBe(0);
+    expect(leftOut({ sinceMs: MONDAY, season: 1 })).toBe(0);
+    expect(leftOut({ query: 'honey' })).toBe(0);
+  });
+
+  it('by season takes only episodes that give it', () => {
+    expect(ids({ season: 1 })).toEqual(['first']);
+    expect(ids({ season: 3 })).toEqual([]);
+  });
+
+  it('by type takes an episode that declares none for a full one', () => {
+    expect(ids({ type: 'full' })).toEqual(['swarm', 'first', 'no date']);
+    expect(ids({ type: 'bonus' })).toEqual(['winter']);
+    expect(ids({ type: 'trailer' })).toEqual([]);
+  });
+
+  it('by transcript takes those with one, or those without', () => {
+    expect(ids({ hasTranscript: true })).toEqual(['swarm']);
+    expect(ids({ hasTranscript: false })).toEqual(['winter', 'first', 'no date']);
+  });
+
+  it('holds together with the others', () => {
+    expect(ids({ hasTranscript: false, query: 'honey', season: 1, type: 'full' })).toEqual([
+      'first',
+    ]);
+    expect(ids({ hasTranscript: true, query: 'honey', season: 1 })).toEqual([]);
+  });
+});
+
+describe('a query', () => {
+  it('finds words in the title, the people and the notes, and says in which', () => {
+    expect(found('honey')).toEqual([
+      ['swarm', ['notes']],
+      ['first', ['title']],
+      ['no date', ['title']],
+    ]);
+    expect(found('"bo guest"')).toEqual([['winter', ['people']]]);
+    expect(found('swarm OR swarms')).toEqual([['swarm', ['title', 'notes']]]);
+  });
+
+  it('may have its words in different fields', () => {
+    expect(found('pressure guest winter')).toEqual([['winter', ['title', 'people', 'notes']]]);
+    expect(found('pressure guest summer')).toEqual([]);
+  });
+
+  it('takes the show’s credits for an episode that has none of its own', () => {
+    expect(found('ana')).toEqual([
+      ['swarm', ['people']],
+      ['first', ['people']],
+      ['no date', ['people']],
+    ]);
+  });
+
+  it('finds no phrase that runs from one field or one name into the next', () => {
+    expect(found('"guest example"')).toEqual([]);
+    expect(found('"bees queens"')).toEqual([]);
+    expect(found('"example bo"')).toEqual([['winter', ['people']]]);
+  });
+
+  it('of exclusions alone finds the rest, and says nothing of where', () => {
+    const { rows } = list(HIVE_HOUR, { query: '-honey' });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ excerpt: 'Queens, and pacific pressure.', id: 'winter' });
+    expect(rows[0]).not.toHaveProperty('matchedIn');
+  });
+});
+
+describe('episodes looked up by ID', () => {
+  it('come in the order asked for, a missing one as nothing and a repeated one twice', () => {
+    const answer = ask(HIVE_HOUR, {
+      ids: ['winter', 'gone', 'first', 'winter'],
+      operation: 'episodes',
+    });
+    expect(answer.episodes.map((episode) => episode?.id)).toEqual([
+      'winter',
+      undefined,
+      'first',
+      'winter',
+    ]);
+    expect(answer).toMatchObject({
+      episodesInFeed: 4,
+      language: 'en',
+      oldestMs: MONDAY,
+      title: 'Hive Hour',
+    });
+  });
+
+  it('say whose their credits are, and carry the chapters of the feed itself', () => {
+    const { episodes } = ask(HIVE_HOUR, { ids: ['winter', 'first'], operation: 'episodes' });
+    expect(episodes[0]).toMatchObject({
+      hasChapters: true,
+      inlineChapters: [{ startS: 0, title: 'In' }],
+      people: [{ name: 'Bo Guest' }, { name: 'Example Bo' }],
+      peopleFrom: 'episode',
+    });
+    expect(episodes[1]).toMatchObject({
+      chaptersUrl: 'https://files.example.com/1.json',
+      hasChapters: true,
+      people: [{ name: 'Ana Example', role: 'host' }],
+      peopleFrom: 'show',
+    });
+    expect(episodes[1]).not.toHaveProperty('inlineChapters');
+  });
+
+  it('say of nobody that they are credited when nobody is', () => {
+    const { episodes } = ask(rss('<item><guid>a</guid></item>'), {
+      ids: ['a'],
+      operation: 'episodes',
+    });
+    expect(episodes).toEqual([
+      {
+        hasChapters: false,
+        id: 'a',
+        people: [],
+        soundbites: [],
+        transcriptLanguages: [],
+        transcriptTypes: [],
+        transcripts: [],
+      },
+    ]);
+  });
+
+  it('are found by an ID exactly as written, one that every object has included', () => {
+    const xml = rss(
+      '<item><guid>a&amp;amp;b</guid></item><item><guid>__proto__</guid></item><item><guid>constructor</guid></item>',
+    );
+    const { episodes } = ask(xml, {
+      ids: ['a&amp;b', 'a&b', 'A&amp;B', '__proto__', 'constructor', 'toString'],
+      operation: 'episodes',
+    });
+    expect(episodes.map((episode) => episode?.id)).toEqual([
+      'a&amp;b',
+      undefined,
+      undefined,
+      '__proto__',
+      'constructor',
+      undefined,
+    ]);
+  });
+});
+
+describe('the details of a show', () => {
+  it('are what its feed says, and nothing it leaves out', () => {
+    expect(ask(HIVE_HOUR, { operation: 'details' })).toEqual({
+      episodesInFeed: 4,
+      funding: [],
+      people: [{ name: 'Ana Example', role: 'host' }],
+      trailers: [],
+    });
+    const channel = `<podcast:medium>music</podcast:medium>
+      <podcast:funding url="https://example.com/give">Give</podcast:funding>
+      <podcast:license url="https://example.com/by">cc-by</podcast:license>
+      <podcast:location geo="geo:1,2">Here</podcast:location>
+      <podcast:trailer pubdate="2024-03-04T10:00:00Z" url="https://example.com/t.mp3">Soon</podcast:trailer>`;
+    expect(ask(rss(channel), { operation: 'details' })).toEqual({
+      episodesInFeed: 0,
+      funding: [{ text: 'Give', url: 'https://example.com/give' }],
+      license: { text: 'cc-by', url: 'https://example.com/by' },
+      location: { geo: 'geo:1,2', name: 'Here' },
+      medium: 'music',
+      people: [],
+      trailers: [{ publishedMs: MONDAY, title: 'Soon', url: 'https://example.com/t.mp3' }],
+    });
+  });
+});

@@ -1,0 +1,184 @@
+/**
+ * @fileoverview Text folding shared by the catalog index and the in-memory matcher, so
+ * one query means the same thing against SQLite's FTS5 and against an episode's notes.
+ * @module services/text/normalize
+ */
+
+const NON_ASCII = /\P{ASCII}/u;
+
+/**
+ * Scripts written without spaces between words, plus Hangul, whose words carry their
+ * particles. Each character becomes a token of its own, so text matches by sequence.
+ * U+30FC, the long-vowel mark, belongs to no single script.
+ */
+const UNSPACED_SCRIPTS = String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}\u{30fc}]`;
+const UNSPACED = new RegExp(UNSPACED_SCRIPTS, 'gu');
+const GAP_BETWEEN_UNSPACED = new RegExp(`(?<=${UNSPACED_SCRIPTS}) (?=${UNSPACED_SCRIPTS})`, 'gu');
+
+/**
+ * Hebrew points, Arabic vowel marks and tatweel, and accents that compose with no letter, such
+ * as Russian stress marks: readers leave them out, so a match must not need them.
+ */
+const OPTIONAL_MARKS =
+  /[\u{0300}-\u{036f}\u{0591}-\u{05bd}\u{05bf}\u{05c1}\u{05c2}\u{05c4}\u{05c5}\u{05c7}\u{0610}-\u{061a}\u{0640}\u{064b}-\u{065f}\u{0670}\u{06d6}-\u{06dc}\u{06df}-\u{06e8}\u{06ea}-\u{06ed}]/gu;
+
+/** Accents fold on Latin letters only: elsewhere a mark makes a different word. */
+const LATIN_ACCENTS = /(\p{Script=Latin})[\u{0300}-\u{036f}]+/gu;
+
+/**
+ * Characters that show nothing and separate nothing, so a word is the same with or without
+ * them: soft hyphens, joiners, direction marks, and the selectors that follow an emoji.
+ */
+const INVISIBLE_CHARACTERS = String.raw`\u{34f}\u{180b}-\u{180f}\u{fe00}-\u{fe0f}\u{ad}\u{61c}\u{200c}-\u{200f}\u{202a}-\u{202e}\u{2060}-\u{206f}\u{feff}\u{e0000}-\u{e0fff}`;
+const INVISIBLE = new RegExp(`[${INVISIBLE_CHARACTERS}]+`, 'gu');
+
+/** ™ and ℠, whose compatibility forms are letters: `Podcast™` would become the word `podcasttm`. */
+const TRADEMARKS = /[\u{2120}\u{2122}]/gu;
+
+/** The characters a token is made of, the same set `schema.ts` gives FTS5. */
+const WORD_CHARACTERS = String.raw`\p{L}\p{N}\p{Mn}\p{Mc}`;
+const SEPARATORS = new RegExp(`[^${WORD_CHARACTERS}]+`, 'gu');
+const ASCII_SEPARATORS = /[^a-z0-9]+/g;
+const TOKEN = new RegExp(`[${WORD_CHARACTERS}]+`, 'gu');
+const SPACES = / +/g;
+const SEARCHABLE = /[\p{L}\p{N}]/u;
+
+/**
+ * A base character with its marks. Conjoining Hangul jamo stay together, and so do half-width
+ * katakana and their voicing marks, which are letters: NFKC composes across both.
+ */
+const CLUSTER = new RegExp(
+  String.raw`[\u{1100}-\u{115f}][\u{1160}-\u{11a7}]*[\u{11a8}-\u{11ff}]*\p{M}*|\P{M}[\p{M}\u{ff9e}\u{ff9f}${INVISIBLE_CHARACTERS}]*|\p{M}+`,
+  'gu',
+);
+const HANGUL = /\p{Script=Hangul}/u;
+
+/** Compatibility forms unified: full-width letters, ligatures and styled letters become plain ones. */
+export function unifyForms(text: string): string {
+  return text.replace(TRADEMARKS, ' ').normalize('NFKC');
+}
+
+/** Folds text that is not all ASCII: words in one case, without optional marks, between spaces. */
+function fold(text: string): string {
+  return unifyForms(text)
+    .replace(INVISIBLE, '')
+    .toLowerCase()
+    .replaceAll('ς', 'σ')
+    .normalize('NFD')
+    .replace(LATIN_ACCENTS, '$1')
+    .normalize('NFC')
+    .replace(OPTIONAL_MARKS, '')
+    .replace(SEPARATORS, ' ')
+    .replace(UNSPACED, ' $& ');
+}
+
+/**
+ * The form handed to FTS5. It is folded already, so the tokenizer has only to split it, and
+ * the index holds the tokens {@link foldText} gives. Left to itself, FTS5 takes symbols newer
+ * than its character table, 🎙 among them, for letters. ASCII text it reads the same way.
+ */
+export function normalizeText(text: string): string {
+  return NON_ASCII.test(text) ? fold(text) : text;
+}
+
+/** Text folded for in-memory matching. */
+export interface FoldedText {
+  /** Start of each token in the original string, in token order. Computed on first read. */
+  readonly offsets: readonly number[];
+  /** Tokens as ` tok tok tok `, so a term is present when `includes(` + '` term `' + `)` is. A lone space when there are none. */
+  readonly text: string;
+}
+
+class LazyFoldedText implements FoldedText {
+  readonly text: string;
+  readonly #original: string;
+  #offsets: readonly number[] | undefined;
+
+  constructor(original: string) {
+    this.#original = original;
+    const tokens = NON_ASCII.test(original)
+      ? fold(original).replace(SPACES, ' ')
+      : original.toLowerCase().replace(ASCII_SEPARATORS, ' ');
+    const trimmed = tokens.trim();
+    this.text = trimmed ? ` ${trimmed} ` : ' ';
+  }
+
+  get offsets(): readonly number[] {
+    this.#offsets ??= tokenOffsets(this.#original);
+    return this.#offsets;
+  }
+}
+
+/**
+ * Folds one character cluster at a time, recording where each folded unit came from. Clusters
+ * fold independently, except that Hangul letters typed one by one compose into a syllable
+ * (`ㅅㅏ` is `사`): a cluster that does so joins the one before it. The tokens are therefore
+ * the ones folding the whole string gives.
+ */
+function tokenOffsets(original: string): number[] {
+  if (!NON_ASCII.test(original)) {
+    return Array.from(original.toLowerCase().matchAll(/[a-z0-9]+/g), (match) => match.index);
+  }
+  const pieces: { folded: string; index: number; text: string }[] = [];
+  for (const { 0: text, index } of original.matchAll(CLUSTER)) {
+    const folded = normalizeText(text).toLowerCase();
+    const previous = pieces.at(-1);
+    if (previous && HANGUL.test(text) && HANGUL.test(previous.text)) {
+      const joined = normalizeText(previous.text + text);
+      if (joined.length < previous.folded.length + folded.length) {
+        previous.text += text;
+        previous.folded = joined;
+        continue;
+      }
+    }
+    pieces.push({ folded, index, text });
+  }
+  let folded = '';
+  const source: number[] = [];
+  for (const piece of pieces) {
+    for (let i = 0; i < piece.folded.length; i++) source.push(piece.index);
+    folded += piece.folded;
+  }
+  return Array.from(folded.matchAll(TOKEN), (match) => source[match.index] as number);
+}
+
+/** Folds text for {@link matchesText}-style matching. Linear in the text. */
+export function foldText(text: string): FoldedText {
+  return new LazyFoldedText(text);
+}
+
+/** Folded tokens joined by single spaces: equal for two strings that differ only in case, Latin accents or punctuation. */
+export function foldKey(text: string): string {
+  return foldText(text).text.trim();
+}
+
+/** Whether text holds a letter or digit, without which nothing can match it. */
+export function isSearchable(text: string): boolean {
+  return SEARCHABLE.test(text);
+}
+
+/** A folded term as a person would write it: characters of unspaced scripts rejoined. */
+export function displayTerm(term: string): string {
+  return term.replace(GAP_BETWEEN_UNSPACED, '');
+}
+
+/** Collapses every run of whitespace and control characters to one space, for values shown on one line. */
+export function collapseWhitespace(text: string): string {
+  return text.replace(/[\s\p{Cc}]+/gu, ' ').trim();
+}
+
+/**
+ * A 48-bit FNV-1a hash over two lanes: exact as a JavaScript number, six bytes in SQLite,
+ * and the same on every runtime. Not collision-free, so every hit is confirmed by comparison.
+ */
+export function hash48(text: string): number {
+  let high = 0x811c9dc5;
+  let low = 0x01000193 ^ text.length;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    high = Math.imul(high ^ unit, 0x01000193);
+    low = Math.imul(low ^ (unit + 0x9e37), 0x85ebca6b);
+    low ^= low >>> 13;
+  }
+  return ((high >>> 0) & 0xffffff) * 0x1000000 + ((low >>> 0) & 0xffffff);
+}

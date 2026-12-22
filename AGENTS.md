@@ -42,6 +42,50 @@ Tailor suggestions to what's actually missing or stale — don't recite the full
 
 ---
 
+## Tools
+
+One file per tool in `src/mcp-server/tools/definitions/`. All are read-only.
+
+| Tool | Answers | Reads |
+|:-----|:--------|:------|
+| `podcast_search_shows` | Which shows match these words or filters | Catalog |
+| `podcast_get_shows` | What show this ID or link names; with `feed_details`, what its feed says about it | Catalog, then feeds |
+| `podcast_get_related_shows` | Which shows are connected, and which feed is the original | Catalog |
+| `podcast_list_episodes` | What these shows released, and which episodes mention something | Catalog, then feeds |
+| `podcast_get_episodes` | Everything a feed says about these episodes | Catalog, then feeds and chapters |
+| `podcast_search_transcripts` | Where in these episodes something was said | Catalog, then feeds and transcripts |
+| `podcast_get_transcript` | One transcript, a page of passages at a time | Catalog, then one feed and transcript |
+| `podcast_list_reference` | Accepted filter values and identifiers, coverage, build state | Catalog |
+
+A `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) is the only input the other three episode tools take.
+
+---
+
+## Catalog Rules
+
+`docs/design.md` is the specification: what each tool answers, the store's layout, and why.
+
+- **The Podcast Index API is never called, in any mode.** Its terms bar a public service that passes requests through. The catalog comes from the public dumps on `public.podcastindex.org`, and episodes from each show's own feed.
+- **A build downloads 1.9 GB from a donation-funded host.** Never run `mirror init` or `mirror refresh` to test a change. Give `CatalogBuilder` a small synthetic source, a fake `fetch`, a temporary directory and a low `minimumShows`.
+- **Contact details never enter the store, a result, a log or an error.** The build's `SELECT` names its columns and leaves out `itunesOwnerName`. The lookalike reader takes four columns and skips the owners' email domains.
+- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of languages, categories, URLs and GUIDs live there once. A change to any of them, or to `normalizeText`, `foldKey` or `hash48` in `src/services/text/normalize.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
+- **`current.json` alone makes a store live.** Everything a build does before writing it leaves the store in use untouched, so a build can be killed at any step. Keep it that way: no signal handlers in `build-process.ts`, and nothing in a build that depends on a timer once loading starts, because one SQL statement blocks the thread for minutes.
+- **SQLite never runs on the serving thread.** Queries run in the catalog worker and builds in a child process. The child's stdout must not reach the server's, which may be the protocol channel.
+- **SQLite is opened only through `openSqlite`** (`src/services/catalog/sqlite.ts`). It hides how `bun:sqlite` and `node:sqlite` differ. Check a change to it on both runtimes.
+- **Display identity is `podcast-index-mcp-server`** in `name`, `title` and every manifest, never Title Case.
+
+---
+
+## Feed Rules
+
+- **The server fetches only addresses it found itself:** a feed URL from the catalog, or a transcript or chapters URL from that feed. No tool takes a URL to fetch. Every request goes through `src/services/public-fetch.ts`, which refuses private addresses.
+- **The service returns data, the tool writes the words.** `FeedService` answers per feed or episode with a status and never writes prose for a caller. `src/services/feeds/feed-operations.ts` is the contract between them. Notices, guidance, schemas and both renderings live in the tools.
+- **A miss, an outage and an empty result read differently.** "Not listed" means the feed was read. An unread feed or transcript says nothing about what it holds, and no notice may imply that something was never released or never said.
+- **One 30 s deadline per call,** from `withCallDeadline(ctx.signal)`, covers the catalog lookup and every read.
+- **`content[]` and `structuredContent` carry the same data.** One-line published text goes through `nameText`, longer text through `block`, and values to send back through `code` (`show-output.ts`).
+
+---
+
 ## Patterns
 
 ### Tool
@@ -246,20 +290,47 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 
 ```text
 src/
-  index.ts                              # createApp() entry point
+  index.ts                              # createApp() entry point; dispatches `mirror <action>` before the server starts
   config/
-    server-config.ts                    # Server-specific env vars (Zod schema)
+    server-config.ts                    # PODCAST_INDEX_* variables and the default data directory
   services/
-    [domain]/
-      [domain]-service.ts               # Domain service (init/accessor pattern)
-      types.ts                          # Domain types
+    public-fetch.ts                     # The only place that makes an HTTP request: User-Agent, private-address check, 304s
+    worker-client.ts                    # Request/response over worker threads: queue, deadline, cancel, respawn
+    text/                               # Folding and the query parser, shared by the index and the in-memory matcher
+    catalog/
+      schema.ts                         # Tables, SCHEMA_VERSION, index tags, hashes and value normalizers
+      sqlite.ts                         # openSqlite(): one interface over bun:sqlite and node:sqlite
+      store-files.ts                    # current.json, the build lock, the build state, and their paths
+      show-reference.ts                 # Reads a feed ID, Apple ID or link, GUID, or feed URL
+      catalog-queries.ts                # Every read of the store; runs in the worker
+      catalog-worker.ts                 # Worker entry point
+      catalog-service.ts                # The tools' side: worker pool, deadlines, switching to a new store
+      build/
+        catalog-builder.ts              # One build, from the lock to the new current.json
+        download.ts                     # Archive with resume, and the two daily files
+        unpack.ts                       # The single database inside the archive
+        load.ts                         # Rows in rank order, then indexes
+        publish.ts                      # Check the store, make it live, remove old files
+        build-process.ts                # Child-process entry point
+        start-build.ts                  # Starts that process
+        mirror-cli.ts                   # `mirror init|refresh|verify`
+        refresh-schedule.ts             # PODCAST_INDEX_REFRESH_CRON
+    feeds/
+      feed-operations.ts                # Every request and result the tools and the service share
+      feed-service.ts                   # The tools' side: merging, transcript fall-through, the call deadline
+      publisher-files.ts                # One file: cache, shared reads, limits, retry, conditional requests
+      request-slots.ts                  # Requests at once, per call, host and process
+      feed-worker.ts                    # Worker entry point
+      feed-index.ts                     # Cache of parsed files, and every question asked of them; runs in the worker
+      transcript-choice.ts              # Which declared transcript files to open, and in what order
+      feed-parser.ts, notes-markdown.ts, chapters.ts, transcript-parser.ts, decode.ts, dates.ts, types.ts
   mcp-server/
+    tools/
+      limits.ts, date-input.ts          # Page sizes and dates, shared by the tool definitions
+      show-input.ts, show-output.ts     # Shows, and the notice and text helpers every tool uses
+      episode-input.ts, episode-output.ts   # Episode references, episodes, feeds and transcript passages
     tools/definitions/
-      [tool-name].tool.ts               # Tool definitions
-    resources/definitions/
-      [resource-name].resource.ts       # Resource definitions
-    prompts/definitions/
-      [prompt-name].prompt.ts           # Prompt definitions
+      podcast-*.tool.ts                 # One file per tool
 ```
 
 ---
@@ -350,6 +421,10 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
 | `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
+| `podcast-index-mcp-server mirror <action>` | The catalog commands from an installed package, under Node or Bun (`npx -y @cyanheads/podcast-index-mcp-server mirror init`). Prints `data directory: <absolute path>` first |
+| `bun run mirror:init` | `bun ./dist/index.js mirror init` (build first): download the newest snapshot and build the store. A 1.9 GB download and 13 GB of free disk |
+| `bun run mirror:refresh` | The same build, for a scheduler. Does nothing when the snapshot is unchanged |
+| `bun run mirror:verify` | Snapshot date, show count, file, and SQLite's integrity check, which covers the full-text index |
 | `bun run tree` | Generate directory structure doc |
 | `bun run format` | Auto-fix formatting (safe fixes only) |
 | `bun run format:unsafe` | Also apply Biome's unsafe autofixes — review the diff; they can change behavior |
