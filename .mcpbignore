@@ -3,8 +3,10 @@
 # Anchor every path with a leading "/": an unanchored name also strips the
 # same name inside node_modules/. Root skills/ ships on purpose — it holds the
 # skills this server publishes to installing agents.
+.DS_Store
 .env*
 .mcpregistry_*
+/.gitignore
 /.claude/
 /.agents/
 /framework-skills/

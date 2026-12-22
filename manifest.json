@@ -34,7 +34,7 @@
     "PODCAST_INDEX_DATA_DIR": {
       "type": "string",
       "title": "Catalog directory",
-      "description": "Directory for the podcast catalog and its builds; a build needs 13 GB free, and a refresh takes 18 GB in total beside the catalog in use. Leave blank for the per-user default that podcast-index-mcp-server mirror init fills.",
+      "description": "Directory for the podcast catalog and its builds; a first build needs 13 GB of free disk, and a refresh uses 18 GB in total, counting the catalog in use. Leave blank for the per-user default that podcast-index-mcp-server mirror init fills.",
       "required": false,
       "default": ""
     },

@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        **Server bug or framework bug?** File here if a tool returns wrong data, an upstream API call fails, a schema doesn't match reality, or a description misleads the model. If a builder rejects valid input, `createApp()` fails on a valid config, or transport or auth misbehaves regardless of which tool you call, file against [mcp-ts-core](https://github.com/cyanheads/mcp-ts-core/issues) instead. Not sure? File here and it'll get routed.
+        **Server bug or framework bug?** File here if a tool returns wrong data, a feed, transcript, or catalog build fails that should work, a schema doesn't match reality, or a description misleads the model. If a builder rejects valid input, `createApp()` fails on a valid config, or transport or auth misbehaves regardless of which tool you call, file against [mcp-ts-core](https://github.com/cyanheads/mcp-ts-core/issues) instead. Not sure? File here and it'll get routed.
 
         **Do not include secrets, credentials, API keys, tokens, PII, or other sensitive data.** Redact env vars, auth headers, user-identifying information, and internal URLs from all code snippets, logs, and stack traces before submitting. GitHub issues are public and permanent.
 
@@ -21,7 +21,7 @@ body:
     id: environment
     attributes:
       label: Environment
-      description: "Replace the second row. Server: the version from package.json. mcp-ts-core: the installed version, not the ^ range. Runtime: Bun, Node.js, or Cloudflare Workers, with its version. Transport: stdio, HTTP, or Worker. OS is optional."
+      description: "Replace the second row. Server: the version from package.json. mcp-ts-core: the installed version, not the ^ range. Runtime: Bun or Node.js, with its version. Transport: stdio or HTTP. OS is optional."
       value: |
         | Server | mcp-ts-core | Runtime | Transport | OS |
         |---|---|---|---|---|
@@ -43,7 +43,7 @@ body:
       label: Steps to reproduce
       description: Exact inputs, tool calls, or sequence of actions to trigger the bug.
       placeholder: |
-        1. Call `tool_name` with input: `{ "key": "value" }`
+        1. Call `podcast_list_episodes` with input: `{ "shows": ["920666"] }`
         2. Observe error / wrong output
     validations:
       required: true

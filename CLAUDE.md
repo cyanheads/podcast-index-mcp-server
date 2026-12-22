@@ -68,7 +68,7 @@ A `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) is the only input
 - **The Podcast Index API is never called, in any mode.** Its terms bar a public service that passes requests through. The catalog comes from the public dumps on `public.podcastindex.org`, and episodes from each show's own feed.
 - **A build downloads 1.9 GB from a donation-funded host.** Never run `mirror init` or `mirror refresh` to test a change. Give `CatalogBuilder` a small synthetic source, a fake `fetch`, a temporary directory and a low `minimumShows`.
 - **Contact details never enter the store, a result, a log or an error.** The build's `SELECT` names its columns and leaves out `itunesOwnerName`. The lookalike reader takes five columns and skips the owners' email domains.
-- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of languages, categories, URLs and GUIDs live there once. A change to any of them, or to `normalizeText`, `foldKey`, `joinApostrophes` or `hash48` in `src/services/text/normalize.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
+- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of categories, URLs and GUIDs live there once. A change to any of them, to `normalizeText`, `foldKey`, `joinApostrophes` or `hash48` in `src/services/text/normalize.ts`, or to `normalizeLanguage` in `src/services/text/language-names.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
 - **`current.json` alone makes a store live.** Everything a build does before writing it leaves the store in use untouched, so a build can be killed at any step. Keep it that way: no signal handlers in `build-process.ts`, and nothing in a build that depends on a timer once loading starts, because one SQL statement blocks the thread for minutes.
 - **SQLite never runs on the serving thread.** Queries run in the catalog worker and builds in a child process. The child's stdout must not reach the server's, which may be the protocol channel.
 - **SQLite is opened only through `openSqlite`** (`src/services/catalog/sqlite.ts`). It hides how `bun:sqlite` and `node:sqlite` differ. Check a change to it on both runtimes.
@@ -90,136 +90,50 @@ A `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) is the only input
 
 ### Tool
 
-```ts
-import { tool, z } from '@cyanheads/mcp-ts-core';
+The parts every tool here has, from `podcast-get-episodes.tool.ts`, abbreviated:
 
-export const searchItems = tool('search_items', {
-  description: 'Search inventory items by query.',
-  annotations: { readOnlyHint: true },
-  input: z.object({
-    query: z.string().describe('Search terms'),
-    limit: z.number().int().min(1).max(100).default(10).describe('Max results (1–100)'),
-  }),
-  output: z.object({
-    items: z.array(z.object({
-      id: z.string().describe('Item ID'),
-      name: z.string().describe('Item name'),
-    })).describe('Matching items'),
-  }),
-  auth: ['inventory:read'],
+```ts
+export const podcastGetEpisodes = tool(NAME, {
+  description: 'Get everything a feed says about up to 25 episodes: …',
+  annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
+  input: z.object({ episodes: episodesInput('read'), include_chapters: z.boolean().default(false).describe('…') }),
+  output: z.object({ results: z.array(Result).describe('…'), deferred: deferredSchema('references') }),
+  enrichment: { notice: noticeSchema },
+  enrichmentTrailer: noticeTrailer,
+  errors: [/* declared inline, see Errors */],
 
   async handler(input, ctx) {
-    const items = await findItems(input.query, input.limit);
-    ctx.log.info('Search completed', { query: input.query, count: items.length });
-    return { items };
+    const { taken, deferred, hasReference } = readEpisodeInputs(input.episodes, MAX_EPISODES);
+    if (!hasReference) throw ctx.fail('invalid_episode_reference', NO_EPISODE_REFERENCE);
+    const signal = withCallDeadline(ctx.signal);
+    // … ask FeedService, turn each answer into a result, build one notice
+    if (notice) ctx.enrich.notice(notice);
+    return { results, deferred };
   },
 
-  // format() populates content[] — the markdown twin of structuredContent.
-  // Different clients read different surfaces (Claude Code → structuredContent,
-  // Claude Desktop → content[]); both must carry the same data.
-  // Enforced at lint time: every field in `output` must appear in the rendered text.
-  format: (result) => [{
-    type: 'text',
-    text: result.items.map(i => `**${i.id}**: ${i.name}`).join('\n'),
-  }],
+  format: ({ results, deferred }) => [{ type: 'text', text: '…' }],
 });
 ```
 
-### Resource
-
-```ts
-import { resource, z } from '@cyanheads/mcp-ts-core';
-import { notFound } from '@cyanheads/mcp-ts-core/errors';
-
-export const itemData = resource('inventory://{itemId}', {
-  description: 'Fetch an inventory item by ID.',
-  params: z.object({ itemId: z.string().describe('Item identifier') }),
-  auth: ['inventory:read'],
-  async handler(params, ctx) {
-    const item = await ctx.state.get(`item/${params.itemId}`);
-    if (!item) throw notFound(`Item ${params.itemId} not found`, { itemId: params.itemId });
-    return item;
-  },
-});
-```
-
-### Prompt
-
-```ts
-import { prompt, z } from '@cyanheads/mcp-ts-core';
-
-export const reviewCode = prompt('review_code', {
-  description: 'Review code for issues and best practices.',
-  args: z.object({
-    code: z.string().describe('Code to review'),
-    language: z.string().optional().describe('Programming language'),
-  }),
-  generate: (args) => [
-    { role: 'user', content: { type: 'text', text: `Review this ${args.language ?? ''} code:\n${args.code}` } },
-  ],
-});
-```
+A count input goes through `limitSchema` and `resolveLimit` (`limits.ts`), so a value above the cap follows `PODCAST_INDEX_CLAMP_LIMITS`. The server has no resources or prompts.
 
 ### Server config
 
-```ts
-// src/config/server-config.ts — lazy-parsed, separate from framework config
-import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
-
-const ServerConfigSchema = z.object({
-  apiKey: z.string().describe('External API key'),
-  maxResults: z.coerce.number().default(100),
-  verboseLogging: z.stringbool().default(false).describe('Enable verbose logging'),
-});
-
-let _config: z.infer<typeof ServerConfigSchema> | undefined;
-export function getServerConfig() {
-  _config ??= parseEnvConfig(ServerConfigSchema, {
-    apiKey: 'MY_API_KEY',
-    maxResults: 'MY_MAX_RESULTS',
-    verboseLogging: 'MY_VERBOSE_LOGGING',
-  });
-  return _config;
-}
-```
-
-`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`MY_API_KEY`) not the path (`apiKey`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
-
-For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
-
-### Server identity and instructions
-
-`createApp()` accepts optional identity fields forwarded to the SDK's `initialize` response and the server manifest (`/.well-known/mcp.json`):
+`src/config/server-config.ts` parses the three `PODCAST_INDEX_*` variables with `parseEnvConfig`, so an error names the variable:
 
 ```ts
-await createApp({
-  name: 'my-mcp-server',
-  title: 'My Server',                         // human-readable display name
-  websiteUrl: 'https://github.com/owner/repo', // canonical homepage URL
-  description: 'One-line description.',        // wins over MCP_SERVER_DESCRIPTION
-  icons: [{ src: 'https://example.com/icon.png', sizes: ['48x48'], mimeType: 'image/png' }],
-  instructions: 'Use shortcut alpha for the most common case.', // session-level context
+_config ??= parseEnvConfig(ServerConfigSchema, {
+  dataDir: 'PODCAST_INDEX_DATA_DIR',
+  refreshCron: 'PODCAST_INDEX_REFRESH_CRON',
+  clampLimits: 'PODCAST_INDEX_CLAMP_LIMITS',
 });
 ```
 
-`instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for deployment guidance (connection aliases, regional notes, scope hints) instead of repeating the same context across tool descriptions. Client adoption is uneven, but there's no downside when set.
+`getServerConfig()` runs in `setup()`, where a `ConfigurationError` prints as a startup banner. Only `clampLimits()` is read while modules load. Booleans use `z.stringbool()`.
 
-### Session posture and shutdown
+### Entry point
 
-Two more `createApp()` options shape how the server runs rather than how it presents itself:
-
-```ts
-await createApp({
-  sessionMode: 'stateless',          // or { default: 'stateful', require: 'stateful' }
-  setup(core) { startMyWatcher(core.config); },
-  async teardown() { await stopMyWatcher(); },
-});
-```
-
-`sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
-
-`teardown(core)` is the `setup()` counterpart — release a watcher, socket, or non-`unref()`'d timer there. It runs after the transport stops and before the logger closes, on every shutdown path, and a signal-triggered shutdown then exits the process explicitly (0, or 1 if a step never settles within the framework's 10 s ceiling).
+`src/index.ts` passes `createApp()` the eight tools, `name` and `title`, `instructions`, `skills: 'skills'`, `usageReporting`, and `sessionMode: 'stateless'`. `setup()` starts the catalog and feed services and, with `PODCAST_INDEX_REFRESH_CRON` set, the refresh schedule. `teardown()` stops the schedule first, so no build it started publishes into a closing service. With `mirror` as the first argument it runs the catalog command instead of starting the server.
 
 ---
 
@@ -230,15 +144,11 @@ Handlers receive a unified `ctx` object. Key properties:
 | Property | Description |
 |:---------|:------------|
 | `ctx.log` | Request-scoped logger — `.debug()`, `.info()`, `.notice()`, `.warning()`, `.error()`. Auto-correlates requestId, traceId, tenantId. Dual-sink: Pino **and** `notifications/message` to the client, so treat it as client-visible. |
-| `ctx.state` | Tenant-scoped KV — `.get(key)`, `.set(key, value, { ttl? })`, `.delete(key)`, `.getMany(keys)`, `.list(prefix, { cursor, limit })`. Accepts any JSON-serializable value; reads return its JSON form (a `Date` comes back as an ISO string). |
-| `ctx.requestInput` | Suspend and ask the caller for more input — `return ctx.requestInput({ inputRequests: { key: inputRequired.elicit({ message, requestedSchema }) } })`. Never returns; the handler is re-entered with the answers. Always present. |
-| `ctx.inputs` | The request's responses — `.accepted(key, schema)`, `.view(key)`, `.state()`, `.dropped` — limited to what the client declared (`elicitation` and its form/url modes, `sampling`, `roots`). Client-supplied: a consent gate trusts only a `ctx.state` record it stored when it asked, bound to the operation, caller, and target (see the `api-context` skill). |
-| `ctx.clientCapabilities` | What the client declared for this request, `undefined` when no view exists. Decides whether to ask for optional context (e.g. roots); never a reason to skip a consent prompt. |
-| `ctx.enrich` | Success-path agent context (empty-result notices, query echo, pagination totals) — `ctx.enrich(...)` or `.notice()` / `.total()` / `.echo()` / `.truncated()`. Reaches `structuredContent` and `content[]`; lands only when the definition declares an `enrichment` block (no-op otherwise). |
-| `ctx.content` | Non-text content blocks — `.image(data, mimeType)`, `.audio(data, mimeType)`, or `ctx.content(block)` for a raw block. Prepended to `content[]` after `format()`; never enters `structuredContent`. |
-| `ctx.signal` | `AbortSignal` for cancellation. |
-| `ctx.requestId` | Request ID — the one every log record of the call carries and its error envelope returns as `data.requestId`. |
-| `ctx.tenantId` | Tenant ID from JWT; `'default'` for stdio or HTTP with auth off. |
+| `ctx.enrich` | Success-path agent context. Every tool here sends one `notice` string; it reaches `structuredContent` and `content[]` only because the definition declares an `enrichment` block. |
+| `ctx.fail` | Throws a reason the tool declares in `errors[]`. |
+| `ctx.signal` | `AbortSignal` for cancellation. The live tools wrap it with `withCallDeadline`. |
+
+No tool here uses `ctx.state` or asks the caller for input.
 
 ---
 
@@ -249,38 +159,23 @@ Handlers throw — the framework catches, classifies, and formats.
 **Recommended: typed error contract.** Declare `errors: [{ reason, code, when, recovery, retryable?, severity?, thrownBy? }]` on `tool()` / `resource()` to receive `ctx.fail(reason, …)` typed against the reason union. TypeScript catches typos at compile time, `data.reason` is auto-populated for observability, linter enforces conformance against the handler body. `recovery` is required (≥ 5 words, lint-validated) — the single source of truth for the agent's next move. The framework puts it on the wire whenever a failure carrying that `reason` arrives without a hint — a bare `ctx.fail('reason')` or a service throw with `data: { reason }` — as `data.recovery.hint`, mirrored into `content[]` text unless the message already contains it verbatim; override with an explicit `{ recovery: { hint: '...' } }` when dynamic runtime context matters. A declared `retryable` reaches the same failures the same way, as `data.retryable`, unless the throw sets its own. Every error envelope also carries `data.requestId`, the id the server's log records for that call carry, and `content[]` closes with `(reason … · request <id>)`. Mark an entry the service layer throws with `thrownBy: 'service'` so `error-contract-unthrown` skips it — lint-only metadata, nothing at runtime reads it. Baseline codes (`InternalError`, `ServiceUnavailable`, `Timeout`, `ValidationError`, `SerializationError`, `RequestCancelled`) bubble freely and don't need declaring.
 
 ```ts
-import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-
 errors: [
-  { reason: 'no_match', code: JsonRpcErrorCode.NotFound,
-    when: 'No item matched the query',
-    recovery: 'Broaden the query or check the spelling and try again.' },
+  { reason: 'invalid_episode_reference', code: JsonRpcErrorCode.ValidationError,
+    when: 'No entry in episodes has the form {feed_id}/{guid}.',
+    recovery: 'Copy the episode value from a podcast_list_episodes row.' },
 ],
 async handler(input, ctx) {
-  const item = await db.find(input.id);
-  if (!item) throw ctx.fail('no_match', `No item ${input.id}`);
-  return item;
+  const { hasReference } = readEpisodeInputs(input.episodes, MAX_EPISODES);
+  if (!hasReference) throw ctx.fail('invalid_episode_reference', NO_EPISODE_REFERENCE);
+  // …
 }
 ```
+
+`catalog_not_ready`, `search_timed_out` and `invalid_query` are thrown by the services with `data: { reason }` and declared with `thrownBy: 'service'`.
 
 **Declare contracts inline on each tool.** The contract is part of the tool's public surface — one file should give the full picture. Don't extract a shared `errors[]` constant; per-tool repetition is the intended cost of locality.
 
 **Fallback (no contract entry fits):** throw via factories or plain `Error`.
-
-```ts
-// Error factories — explicit code
-import { notFound, serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-throw notFound('Item not found', { itemId });
-throw serviceUnavailable('API unavailable', { url }, { cause: err });
-
-// Plain Error — framework auto-classifies from message patterns
-throw new Error('Item not found');           // → NotFound
-throw new Error('Invalid query format');     // → ValidationError
-
-// McpError — when no factory exists for the code
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
-throw new McpError(JsonRpcErrorCode.InitializationFailed, 'Connection failed', { pool: 'primary' });
-```
 
 See framework CLAUDE.md and the `api-errors` skill for the full auto-classification table, all available factories, and the contract reference.
 
@@ -298,13 +193,20 @@ src/
   services/
     public-fetch.ts                     # The only place that makes an HTTP request: User-Agent, private-address check, 304s
     worker-client.ts                    # Request/response over worker threads: queue, deadline, cancel, respawn
-    text/                               # Folding and the query parser, shared by the index and the in-memory matcher
+    text/
+      normalize.ts, query-parser.ts     # Folding and the query syntax, shared by the index and the in-memory matcher
+      language-names.ts                 # Language values in one form
+      html.ts, notes-markdown.ts        # One pass over publishers' HTML, and its conversion to Markdown
+      http-url.ts                       # The rule for a link a publisher wrote
     catalog/
       schema.ts                         # Tables, SCHEMA_VERSION, index tags, hashes and value normalizers
       sqlite.ts                         # openSqlite(): one interface over bun:sqlite and node:sqlite
+      bun-sqlite.d.ts                   # The part of bun:sqlite that sqlite.ts uses, typed
       store-files.ts                    # current.json, the build lock, the build state, and their paths
       show-reference.ts                 # Reads a feed ID, Apple ID or link, GUID, or feed URL
       catalog-queries.ts                # Every read of the store; runs in the worker
+      match-set.ts                      # A search's matching set as SQL
+      show-record.ts                    # The show records a query answers with, built from rows
       catalog-worker.ts                 # Worker entry point
       catalog-service.ts                # The tools' side: worker pool, deadlines, switching to a new store
       build/
@@ -323,17 +225,19 @@ src/
       publisher-files.ts                # One file: cache, shared reads, limits, retry, conditional requests
       request-slots.ts                  # Requests at once, per call, host and process
       feed-worker.ts                    # Worker entry point
-      feed-index.ts                     # Cache of parsed files, and every question asked of them; runs in the worker
+      feed-index.ts                     # Cache of parsed files and which questions each answers; runs in the worker
+      feed-episodes.ts                  # Details, episodes by ID, and episode lists and searches of one feed
+      passage-queries.ts                # Pages and matching passages of one transcript
       transcript-choice.ts              # Which declared transcript files to open, and in what order
       transcript-speakers.ts            # Which labels in a transcript's text are speakers, and whose words end where
-      feed-parser.ts, notes-markdown.ts, chapters.ts, transcript-parser.ts, decode.ts, dates.ts, types.ts
+      feed-parser.ts, chapters.ts, transcript-parser.ts, decode.ts, dates.ts, types.ts
   mcp-server/
     tools/
       limits.ts, date-input.ts          # Page sizes and dates, shared by the tool definitions
       show-input.ts, show-output.ts     # Shows, and the notice and text helpers every tool uses
       episode-input.ts, episode-output.ts   # Episode references, episodes, feeds and transcript passages
-    tools/definitions/
-      podcast-*.tool.ts                 # One file per tool
+      definitions/
+        podcast-*.tool.ts               # One file per tool
 ```
 
 ---
@@ -342,10 +246,10 @@ src/
 
 | What | Convention | Example |
 |:-----|:-----------|:--------|
-| Files | kebab-case with suffix | `search-docs.tool.ts` |
-| Tool/resource/prompt names | snake_case | `search_docs` |
-| Directories | kebab-case | `src/services/doc-search/` |
-| Descriptions | Single string or template literal, no `+` concatenation | `'Search items by query and filter.'` |
+| Files | kebab-case, `.tool.ts` for tools | `podcast-search-shows.tool.ts` |
+| Tool names | snake_case with the `podcast_` prefix | `podcast_search_shows` |
+| Directories | kebab-case | `src/mcp-server/` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'The episode value of a podcast_list_episodes row: {feed_id}/{guid}.'` |
 
 ---
 
@@ -493,7 +397,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 
 // Server's own code — via path alias
-import { getMyService } from '@/services/my-domain/my-service.js';
+import { getCatalogService } from '@/services/catalog/catalog-service.js';
 ```
 
 ---
