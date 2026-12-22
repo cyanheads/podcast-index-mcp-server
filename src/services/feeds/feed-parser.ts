@@ -32,17 +32,14 @@ import {
   type TranscriptLink,
 } from './types.js';
 
-/** Elements nested deeper than this are not a feed. The parser's own stack costs time in proportion to its depth. */
+/** Elements nested deeper than this are not a feed. */
 const MAX_DEPTH = 256;
 
-/**
- * More than any podcast needs: the longest of 4.8 million lists 9,156 episodes. As objects,
- * elements take many times the memory of their text.
- */
+/** More than any podcast needs: the longest of 4.8 million lists 9,156 episodes. */
 const MAX_EPISODES = 50_000;
 const MAX_FIELDS_PER_ITEM = 10_000;
 const PIECES_PER_JOIN = 10_000;
-/** On one element. A feed's root has the most, a few dozen, and each costs far more than its text. */
+/** On one element. A feed's root has the most, a few dozen. */
 const MAX_ATTRIBUTES = 256;
 /** In a title, a name, an address or any other value of one line. Of 27,000 real episodes, the longest has 336. */
 const MAX_LINE_CHARS = 10_000;
@@ -131,7 +128,7 @@ interface Capture extends Field {
   pieces: string[];
 }
 
-/** Adds to the text of a capture, which is joined every so often: a list of pieces takes many times the memory of its text. */
+/** Adds to the text of a capture, which is joined every {@link PIECES_PER_JOIN} pieces. */
 function append(capture: Capture, piece: string): void {
   if (capture.pieces.push(piece) === PIECES_PER_JOIN) joinPieces(capture);
 }

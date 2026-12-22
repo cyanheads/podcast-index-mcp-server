@@ -87,7 +87,7 @@ interface Link {
  */
 const MAX_CONTAINERS = 6;
 
-/** Of Markdown, or of text between two tags. The list of pieces takes many times the memory of its text. */
+/** Of Markdown, or of text between two tags. */
 const MAX_NOTES_CHARS = 1_000_000;
 
 /** Whitespace HTML collapses, and the no-break space notes use as padding. */

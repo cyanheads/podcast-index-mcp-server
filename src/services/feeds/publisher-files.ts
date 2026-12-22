@@ -540,8 +540,8 @@ const pause = (ms: number) =>
   });
 
 /**
- * Settles with a promise, or with the signal's reason as soon as it aborts. A name lookup
- * cannot be canceled, and one that hangs would otherwise outlast every deadline.
+ * Settles with a promise, or with the signal's reason as soon as it aborts, whatever the
+ * promise is still doing.
  */
 function untilAborted<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {

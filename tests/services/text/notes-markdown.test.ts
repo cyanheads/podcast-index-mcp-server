@@ -371,7 +371,6 @@ describe('cost', () => {
     ['nested quotes', '<blockquote>x', 50],
     ['links never closed', '<a href="https://example.com">x', 50],
     ['styles never closed', '<b>x<i>', 50],
-    // Each search for the missing end tag is fast, so it takes many to show.
     ['hidden elements never closed', '<svg>x', 400],
     ['Markdown characters', '*_`[](~#&', 100],
   ])('grows in proportion to %s', (_name, piece, size) => {
@@ -386,7 +385,6 @@ describe('cost', () => {
     'writes at most a fixed amount per level of nested %s',
     (piece) => {
       const levels = 500;
-      // A prefix for every enclosing level would make this grow with the square of the depth.
       expect(notesToMarkdown(piece.repeat(levels)).length / levels).toBeLessThan(60);
     },
   );

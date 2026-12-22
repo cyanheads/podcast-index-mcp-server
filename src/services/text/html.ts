@@ -92,9 +92,8 @@ function openRawText(html: string): string {
 
 /**
  * Reports the tags and text of `html` in order, leaving out what a browser
- * does not show. It drives the tokenizer directly, since the stack of open
- * elements that `Parser` keeps costs time in proportion to its depth. Tags are
- * therefore reported as written, unbalanced ones included.
+ * does not show. It drives the tokenizer directly and keeps no stack of open
+ * elements, so tags are reported as written, unbalanced ones included.
  */
 export function scanHtml(source: string, events: HtmlEvents): void {
   const html = openRawText(source);

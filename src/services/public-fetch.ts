@@ -41,9 +41,8 @@ export interface PublicFetchInit {
 export type PublicFetch = (url: string | URL, init: PublicFetchInit) => Promise<Response>;
 
 /**
- * Node unpacks a body as far as it is read. Bun does so as the body arrives, read or not, so it is
- * asked for packed bodies, which {@link unpackBody} unpacks. It then names no codings of its own to
- * the host.
+ * Node unpacks a body as far as it is read. Bun is asked for packed bodies, which
+ * {@link unpackBody} unpacks the same way. It then names no codings of its own to the host.
  */
 const isBun = process.versions.bun !== undefined;
 const PACKED = isBun ? { decompress: false } : {};

@@ -155,7 +155,6 @@ describe('the time and the caller’s signal', () => {
   });
 
   it('end one that produces nothing', async () => {
-    // Two million bytes of empty members under a second coding, over and over.
     const empty = gzipSync('');
     const members = Buffer.concat(Array(Math.ceil((2 * MB) / empty.byteLength)).fill(empty));
     const source = sourceOf('gzip, br', [brotliCompressSync(members)], 'silence');
