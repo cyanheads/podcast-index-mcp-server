@@ -4,10 +4,12 @@
  * @module tests/services/catalog/build/unpack.test
  */
 
-import { readFileSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import tar from 'tar-stream';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BAD_ARCHIVE, unpackArchive } from '@/services/catalog/build/unpack.js';
 import { rejectionOf } from '../../../helpers/failures.js';
@@ -94,6 +96,25 @@ describe('a bad archive', () => {
       data: { reason: BAD_ARCHIVE },
       message: `The downloaded archive could not be unpacked: ${detail}. It was discarded, so the next build downloads it again.`,
     });
+  });
+});
+
+describe('a database larger than the free disk', () => {
+  it('is refused before any of it is written, and the archive is kept', async () => {
+    const pack = tar.pack();
+    pack.entry({ name: 'podcastindex_feeds.db', size: 2 ** 50 }).write(DATABASE);
+    const archive = gzipSync((await once(pack, 'data'))[0] as Buffer);
+    const error = await rejectionOf(unpack(archive));
+    expect(error).toBeInstanceOf(McpError);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      data: { reason: 'disk_too_small' },
+      message: expect.stringMatching(
+        /^The unpacked catalog takes 1125899\.9 GB, and .+ has \d+\.\d GB free\./,
+      ),
+    });
+    expect(existsSync(output)).toBe(false);
+    pack.destroy();
   });
 });
 

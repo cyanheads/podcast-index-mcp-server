@@ -22,6 +22,9 @@ const USAGE = `Usage: podcast-index-mcp-server mirror <init|refresh|verify>
 The store is in PODCAST_INDEX_DATA_DIR, or $XDG_DATA_HOME/podcast-index-mcp-server (~/.local/share when XDG_DATA_HOME is unset, empty, or relative).
 `;
 
+const BUILD_COMMAND =
+  '"npx -y @cyanheads/podcast-index-mcp-server mirror init", or for a container with "docker exec <container> bun dist/index.js mirror init"';
+
 const print = (line: string) => process.stdout.write(`${line}\n`);
 const printError = (line: string) => process.stderr.write(`${line}\n`);
 
@@ -69,9 +72,7 @@ function findDamage(path: string): string[] {
 function verify(directory: string): number {
   const store = findReadyStore(directory);
   if (!store) {
-    printError(
-      'There is no catalog this version can read. Build one with "npx -y @cyanheads/podcast-index-mcp-server mirror init".',
-    );
+    printError(`There is no catalog this version can read. Build one with ${BUILD_COMMAND}.`);
     return EXIT.failed;
   }
   print(`snapshot:  ${store.pointer.snapshot_date}`);
@@ -85,9 +86,7 @@ function verify(directory: string): number {
     return EXIT.ok;
   }
   print(`integrity: ${damage.join('; ')}`);
-  printError(
-    'The catalog is damaged. Delete that file and run "npx -y @cyanheads/podcast-index-mcp-server mirror init".',
-  );
+  printError(`The catalog is damaged. Delete that file and build it again with ${BUILD_COMMAND}.`);
   return EXIT.failed;
 }
 

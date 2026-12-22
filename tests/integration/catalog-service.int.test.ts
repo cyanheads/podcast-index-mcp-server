@@ -18,6 +18,7 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CatalogService } from '@/services/catalog/catalog-service.js';
 import type { ShowReference } from '@/services/catalog/show-reference.js';
+import { openSqlite } from '@/services/catalog/sqlite.js';
 import {
   acquireBuildLock,
   type BuildState,
@@ -59,6 +60,16 @@ function start(): CatalogService {
   const service = new CatalogService({ dataDir, now: () => now });
   onTestFinished(() => service.close());
   return service;
+}
+
+/** Runs SQL on a finished store, as only a fault or a stranger would. */
+function changeStore(path: string, sql: string): void {
+  const db = openSqlite(path, { readonly: false });
+  try {
+    db.exec(sql);
+  } finally {
+    db.close();
+  }
 }
 
 const install = (options: Parameters<typeof installStore>[1] = {}) =>
@@ -327,13 +338,39 @@ describe('a newer store', () => {
     expect(await rejectionOf(ask(service))).toMatchObject({ code: 'EISDIR' });
   });
 
-  it('that is damaged is an error, and is not taken for a missing one', async () => {
+  it.each<[name: string, damage: (path: string) => void]>([
+    [
+      'holds no database',
+      (path) => writeFileSync(path, 'no database, but long enough to have a header'.repeat(20)),
+    ],
+    ['lacks its tables', (path) => changeStore(path, 'DROP TABLE show')],
+    [
+      'reads more than its own tables',
+      (path) =>
+        changeStore(
+          path,
+          `ALTER TABLE show RENAME TO show_rows;
+           CREATE VIEW show AS SELECT show_rows.* FROM show_rows, pragma_database_list`,
+        ),
+    ],
+  ])('that %s is not ready, and says how to check it', async (_name, damage) => {
     const { path } = await install();
-    writeFileSync(path, 'no database, but long enough to have a header'.repeat(20));
-    const error = await rejectionOf(ask(start()));
-    expect(error).toBeInstanceOf(Error);
-    expect(error).not.toBeInstanceOf(McpError);
-    expect((error as Error).message).toMatch(/not a database/);
+    damage(path);
+    const service = start();
+    for (let call = 0; call < 2; call++) {
+      const error = await rejectionOf(service.lookup([feed(201)], patient));
+      expect(error).toBeInstanceOf(McpError);
+      expect(error).toMatchObject({
+        code: JsonRpcErrorCode.ServiceUnavailable,
+        data: {
+          reason: 'catalog_not_ready',
+          recovery: { hint: expect.stringContaining('mirror verify') },
+        },
+        message: 'The podcast catalog on this server cannot be read. Its file may be damaged.',
+      });
+    }
+    await replaceStore();
+    await expect(ask(start())).resolves.toEqual(newer);
   });
 });
 

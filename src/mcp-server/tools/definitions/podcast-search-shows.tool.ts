@@ -181,7 +181,7 @@ export const podcastSearchShows = tool(NAME, {
     {
       reason: 'catalog_not_ready',
       code: JsonRpcErrorCode.ServiceUnavailable,
-      when: 'No complete catalog store exists yet.',
+      when: 'No complete catalog store exists yet, or the one there cannot be read.',
       recovery:
         'Build the catalog on the machine that runs this server with "npx -y @cyanheads/podcast-index-mcp-server mirror init", setting the same PODCAST_INDEX_DATA_DIR if the server has one, or for a container with "docker exec <container> bun dist/index.js mirror init". It downloads 1.9 GB and needs 13 GB of free disk. Then call this tool again; podcast_list_reference with topic coverage shows whether a build is running.',
       thrownBy: 'service',

@@ -32,7 +32,7 @@ import {
 } from './download.js';
 import { finishStore, loadStore, readLookalikes, readRecommendations } from './load.js';
 import { checkStore, clearBuildDir, publishStore, removeOtherStores } from './publish.js';
-import { BAD_ARCHIVE, unpackArchive } from './unpack.js';
+import { BAD_ARCHIVE, DISK_TOO_SMALL, gigabytes, unpackArchive } from './unpack.js';
 
 /** The most a build has on disk at once, during the load, for each byte of the archive. */
 const DISK_PER_ARCHIVE_BYTE = 6.8;
@@ -56,8 +56,6 @@ export type BuildOutcome =
   | { outcome: 'current'; pointer: StorePointer }
   /** Another process is building. */
   | { outcome: 'busy'; state?: BuildState };
-
-const gigabytes = (bytes: number) => `${(bytes / 1e9).toFixed(1)} GB`;
 
 export class CatalogBuilder {
   readonly #dataDir: string;
@@ -186,7 +184,7 @@ export class CatalogBuilder {
     if (free >= needed) return;
     throw serviceUnavailable(
       `Building the catalog needs ${gigabytes(needed)} of free disk in ${this.#dataDir}, which has ${gigabytes(free)}. Free ${gigabytes(needed - free)} more, or set PODCAST_INDEX_DATA_DIR to a directory on a larger disk.`,
-      { reason: 'disk_too_small' },
+      { reason: DISK_TOO_SMALL },
     );
   }
 }

@@ -5,6 +5,7 @@
  * @module tests/integration/podcast-search-shows.int.test
  */
 
+import { writeFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { podcastSearchShows } from '@/mcp-server/tools/definitions/podcast-search-shows.tool.js';
@@ -14,6 +15,7 @@ import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
 import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
 import { numbersIn } from '../helpers/output-schemas.js';
+import { installStore } from '../helpers/small-store.js';
 import {
   OWNER_DOMAIN_MARK,
   OWNER_MARK,
@@ -229,6 +231,18 @@ it('without a catalog, says how to build one', async () => {
   expect(data.reason).toBe('catalog_not_ready');
   expect(data).not.toHaveProperty('retryable');
   expect(data.recovery.hint).toMatch(/\bmirror init\b.*podcast_list_reference\b.*\bcoverage\b/);
+});
+
+it('with a damaged catalog, says how to check it', async () => {
+  const dataDir = temporaryDirectory();
+  const { path } = await installStore(dataDir);
+  writeFileSync(path, 'x'.repeat(10_000));
+  serveDirectory(dataDir);
+  const { code, data, message } = await failTool(podcastSearchShows, { query: 'hive' });
+  expect(code).toBe(JsonRpcErrorCode.ServiceUnavailable);
+  expect(data.reason).toBe('catalog_not_ready');
+  expect(data.recovery.hint).toMatch(/\bmirror verify\b.*\bdocker exec\b/);
+  expect(message).toMatch(/cannot be read/);
 });
 
 it('publishes whole numbers as plain integers, without the range of a double', () => {

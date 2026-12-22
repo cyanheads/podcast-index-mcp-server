@@ -52,6 +52,9 @@ export interface StoreMissing {
 
 const CACHE_KIB = 64 * 1024;
 
+const CHECK_THE_STORE =
+  'Run "npx -y @cyanheads/podcast-index-mcp-server mirror verify" on the machine that runs this server, setting the same PODCAST_INDEX_DATA_DIR if the server has one, or for a container "docker exec <container> bun dist/index.js mirror verify". It says whether the catalog is damaged and how to build it again.';
+
 let open: { db: SqliteDatabase; path: string; queries: CatalogQueries } | undefined;
 
 function close(): void {
@@ -63,7 +66,9 @@ function openStore(path: string): CatalogQueries {
   if (open?.path === path) return open.queries;
   close();
   const db = openSqlite(path, { readonly: true });
-  db.exec(`PRAGMA cache_size = -${CACHE_KIB}; PRAGMA query_only = ON; PRAGMA temp_store = MEMORY`);
+  db.exec(
+    `PRAGMA trusted_schema = OFF; PRAGMA query_only = ON; PRAGMA cache_size = -${CACHE_KIB}; PRAGMA temp_store = MEMORY`,
+  );
   open = { db, path, queries: new CatalogQueries(db) };
   return open.queries;
 }
@@ -76,12 +81,20 @@ function answer(
   try {
     return query(openStore(message.store), message, checkpoint);
   } catch (error) {
+    if (sqliteResultCode(error) === undefined) throw error;
+    close();
+    /** Every statement here is fixed, so one that fails on a store that is there finds it damaged. */
+    if (existsSync(message.store)) {
+      throw serviceUnavailable(
+        'The podcast catalog on this server cannot be read. Its file may be damaged.',
+        { reason: 'catalog_not_ready', recovery: { hint: CHECK_THE_STORE } },
+        { cause: error },
+      );
+    }
     /**
      * A store can be deleted before it is opened, and on macOS also while it is: the system
      * SQLite that Bun uses there fails every read of a deleted file, open or not.
      */
-    if (sqliteResultCode(error) === undefined || existsSync(message.store)) throw error;
-    close();
     throw serviceUnavailable(
       'The catalog store has been replaced.',
       { reason: 'store_missing' } satisfies StoreMissing,

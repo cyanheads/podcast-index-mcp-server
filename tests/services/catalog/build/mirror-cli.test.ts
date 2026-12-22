@@ -92,7 +92,7 @@ describe('mirror verify', () => {
     const missing = {
       code: 1,
       stderr:
-        'There is no catalog this version can read. Build one with "npx -y @cyanheads/podcast-index-mcp-server mirror init".\n',
+        'There is no catalog this version can read. Build one with "npx -y @cyanheads/podcast-index-mcp-server mirror init", or for a container with "docker exec <container> bun dist/index.js mirror init".\n',
       stdout: `data directory: ${dataDir}\n`,
     };
     await expect(mirror('verify')).resolves.toEqual(missing);
@@ -158,7 +158,7 @@ describe('mirror verify', () => {
     expect(code).toBe(1);
     expect(stdout).toMatch(/\nintegrity: (?!ok).+\n$/s);
     expect(stderr).toBe(
-      'The catalog is damaged. Delete that file and run "npx -y @cyanheads/podcast-index-mcp-server mirror init".\n',
+      'The catalog is damaged. Delete that file and build it again with "npx -y @cyanheads/podcast-index-mcp-server mirror init", or for a container with "docker exec <container> bun dist/index.js mirror init".\n',
     );
   });
 });
