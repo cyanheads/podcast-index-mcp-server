@@ -6,14 +6,14 @@
     "url": "https://github.com/cyanheads/podcast-index-mcp-server",
     "source": "github"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/podcast-index-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "environmentVariables": [
         {
           "name": "MCP_LOG_LEVEL",
@@ -51,7 +51,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/podcast-index-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "environmentVariables": [
         {
           "name": "MCP_TRANSPORT_TYPE",

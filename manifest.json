@@ -1,7 +1,7 @@
 {
   "manifest_version": "0.3",
   "name": "podcast-index-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "Apache-2.0",
   "description": "Search the 4.8-million-show Podcast Index catalog, list and search episodes, and read or search transcripts from each show's own feed via MCP. STDIO or Streamable HTTP.",
   "author": {

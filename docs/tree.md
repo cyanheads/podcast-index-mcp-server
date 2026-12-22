@@ -1,6 +1,6 @@
 # podcast-index-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 21:20:37
+Generated on: 2026-12-22 21:43:49
 
 ```text
 podcast-index-mcp-server/
@@ -24,6 +24,7 @@ podcast-index-mcp-server/
 │   ├── extensions.json
 │   └── settings.json
 ├── changelog/
+│   ├── 0.1.x/
 │   └── template.md
 ├── docs/
 │   └── design.md
@@ -322,6 +323,7 @@ podcast-index-mcp-server/
 ├── biome.json
 ├── bun.lock
 ├── bunfig.toml
+├── CHANGELOG.md
 ├── CLAUDE.md
 ├── devcheck.config.json
 ├── Dockerfile
