@@ -1,0 +1,34 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "podcast-index-mcp-server",
+  "version": "0.1.0",
+  "description": "Search the 4.8-million-show Podcast Index catalog, list and search episodes, and read or search transcripts from each show's own feed via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/podcast-index-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/podcast-index-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "podcast",
+    "podcasts",
+    "podcast-index",
+    "podcast-search",
+    "podcast-transcripts",
+    "transcripts",
+    "episodes",
+    "rss",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
+    "cyanheads"
+  ]
+}

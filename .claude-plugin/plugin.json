@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "name": "podcast-index-mcp-server",
+  "version": "0.1.0",
+  "description": "Search the 4.8-million-show Podcast Index catalog, list and search episodes, and read or search transcripts from each show's own feed via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "cyanheads",
+    "email": "casey@caseyjhand.com",
+    "url": "https://github.com/cyanheads"
+  },
+  "homepage": "https://github.com/cyanheads/podcast-index-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/podcast-index-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": [
+    "podcast",
+    "podcasts",
+    "podcast-index",
+    "podcast-search",
+    "podcast-transcripts",
+    "transcripts",
+    "episodes",
+    "rss",
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
+    "cyanheads"
+  ],
+  "mcpServers": {
+    "podcast-index-mcp-server": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@cyanheads/podcast-index-mcp-server"
+      ],
+      "env": {
+        "MCP_TRANSPORT_TYPE": "stdio"
+      }
+    }
+  }
+}
