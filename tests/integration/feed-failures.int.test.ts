@@ -134,8 +134,8 @@ describe('ten seconds', () => {
     await readDetails(service, [show(3, well)]);
     expect(timers.passLimit()).toBe(4);
     await expect(reading).resolves.toEqual([
-      [1, 'timed_out'],
-      [2, 'timed_out'],
+      [1, 'unreachable'],
+      [2, 'unreachable'],
       [3, 'ok', 1],
     ]);
     expect([silent, stuck, well].map((url) => host.requests(url).length)).toEqual([1, 1, 1]);
@@ -171,12 +171,26 @@ describe('ten seconds', () => {
     expect(timers.passLimit()).toBe(1);
     feedWorkers.release();
     await expect(reading).resolves.toEqual([
-      [1, 'timed_out'],
+      [1, 'too_large'],
       [2, 'ok', 1],
     ]);
     expect(feedWorkers.threads).toHaveLength(2);
     expect([slow, next].map((url) => host.requests(url).length)).toEqual([1, 1]);
     expect(logs.filter(({ level }) => level === 'error')).toEqual([]);
+  });
+
+  it('are the most the worker gets for one question about a copy it has', async () => {
+    const { host, service, timers } = serveFeeds();
+    const url = host.serve('https://a.example/feed', feedXml('A'));
+    await readDetails(service, [show(1, url)]);
+    feedWorkers.hold('ask');
+    const reading = readDetails(service, [show(1, url)]);
+    await feedWorkers.held();
+    expect(timers.passLimit()).toBe(1);
+    feedWorkers.release();
+    await expect(reading).resolves.toEqual([[1, 'too_large']]);
+    expect(host.requests(url)).toHaveLength(1);
+    expect(feedWorkers.threads).toHaveLength(1);
   });
 });
 

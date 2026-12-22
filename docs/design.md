@@ -68,10 +68,10 @@ One paragraph. Anything longer belongs in the published skill.
 |:------|:---------|:-------------------|
 | **Show reference** (string; the framework turns a JSON integer into a string and a lone string into a one-item list) | Feed ID (an integer under 70,000,000); Apple ID (any larger integer, `id<n>`, or a `podcasts.apple.com` / `itunes.apple.com` link containing `id<n>`); podcast GUID, with or without hyphens or `urn:uuid:`, any case; `podcastindex.org/podcast/<n>`; feed URL, where a missing scheme is fine if a host name with a dot is followed by `/` | A Spotify, YouTube or Amazon Music link is a miss that says the catalog holds no such ID. Other text is a miss that names `podcast_search_shows`. When no entry in the call has an accepted form: `invalid_show_reference` |
 | **Episode reference** | `{feed_id}/{guid}`, split at the first `/` (about a quarter of GUIDs contain one) | No `/`, or a non-integer before it: a per-item miss; all of them: `invalid_episode_reference` |
-| **Date** (`since`-type) | `YYYY-MM-DD`, `YYYY-MM`, `YYYY` (first day), or an ISO timestamp | Anything else, or a reversed pair: `invalid_date` |
+| **Date** (`since`-type) | `YYYY-MM-DD`, `YYYY-MM`, `YYYY` (first day), or an ISO timestamp; UTC, unless a timestamp gives an offset | Anything else, or a reversed pair: `invalid_date` |
 | **Date** (`until`) | Same forms, meaning the last moment of that day, month or year | Same |
 | **Category** (`categories`, `exclude_categories`) | Compared on letters and digits in any case, so `Self-Improvement` is `self improvement`. A value the catalog does not hold whole is split into words, `and` and `for` are dropped, and a show must have all of them: `Society & Culture`, `Mental Health` | A word the catalog does not use: `unknown_filter_value` |
-| **Language** | `en` matches every region; `en-US` matches only itself. Case and `_`/`-` are ignored. `id`/`in`, `he`/`iw` and `yi`/`ji` are the same language, and so are `en`, `eng` and `English`: a name or a three-letter code is read as the two-letter one | Not in the catalog: `unknown_filter_value` |
+| **Language** | `en` matches every region; `en-US` matches only itself. Case and `_`/`-` are ignored. `id`/`in`, `he`/`iw` and `yi`/`ji` are the same language, and so are `en`, `eng` and `English`: a name or a three-letter code is read as the two-letter one. A language's other English names count, with or without accents: `Bengali`, `Bangla` | Not in the catalog, or a name several languages share (`Gaelic`): `unknown_filter_value` |
 | **Blank optional string, empty list** | Treated as unset | — |
 
 - Size tells the two integer IDs apart: feed IDs reach 8.2 million and grow by about half a million a year, and the lowest Apple show ID is 73,329,241.
@@ -83,7 +83,8 @@ One paragraph. Anything longer belongs in the published skill.
 
 - Words separated by spaces must all match. `"a phrase"` matches in order. `OR` (uppercase) joins the two terms beside it and binds tighter than the space: `bee OR honey keeping` is (bee or honey) and keeping. `-word` and `-"phrase"` exclude. A query of only exclusions is allowed. `AND` (uppercase) between two terms is read as the space and noted, since searching for the word itself would drop matches.
 - Matching is by whole word, ignoring case, and ignoring accents on Latin letters. Marks in other scripts count, since they make different words (`की` and `कि`, `й` and `и`), except the ones readers leave out: Hebrew and Arabic vowel marks, and Russian stress marks. Symbols and emoji separate words, so `podcast` finds `Podcast🎙️` and `magnetic` finds `Magnetic™`. Invisible characters inside a word, such as a soft hyphen or a joiner, are ignored. Han, kana, Hangul, Thai, Lao, Khmer and Myanmar text matches by character sequence, since it carries no word spaces.
-- At most 32 distinct terms and 1,000 characters. More, or a query with no letter or digit, is `invalid_query`. A dangling `OR`, an unclosed quote and typographic quotes are read the obvious way.
+- An apostrophe separates words like any other punctuation, so `it's` is the phrase `it s`. In the titles of shows and episodes, and in the names of authors and credited people, it can also be left out: `its been a minute` finds "It's Been a Minute", and `obrien` finds "O'Brien" (`-obrien` leaves it out). Descriptions, show notes and transcripts match only as written, and an apostrophe typed where a title has none keeps that title from matching.
+- At most 32 distinct terms and 1,000 characters. More, or a query with no word to search for, is `invalid_query`. That takes in one of only operators (`OR`), which the message says. A dangling `OR`, an unclosed quote and typographic quotes are read the obvious way.
 
 `services/text/query-parser.ts` produces `{ groups: string[][], excluded: string[], title?: string, rereadings: string[] }`. Terms are folded. `title` is the whole folded query, set only for plain words or one phrase, for the exact-title rule. `rereadings` are the notice sentences for a query read other than as written. Two back ends consume it:
 
@@ -104,10 +105,10 @@ A page is exactly `limit` rows, fewer only at the end, and never cut by bytes. T
 | `podcast_get_related_shows`, per list | 10 | 250 | 300 / 215, recommenders included | 0.79 MB / 0.57 MB |
 | `podcast_list_episodes` | 25 | 1,250 | 669 / 671 | 0.84 MB (largest seen 1.16 MB) |
 | `podcast_get_transcript` passages | 40 | 1,000 | 587 / 605 (single-speaker files about 850) | 0.6–0.85 MB |
-| `podcast_search_transcripts` matches per episode | 5 | 40 | 500–850 | 0.9 MB over 25 episodes |
+| `podcast_search_transcripts` matches per episode | 5 | 20 | 1,006 / 1,037 (Greek: 2,006 / 2,038) | 0.5 MB (1.0 MB) over 25 episodes |
 | `podcast_list_reference` | 100 | 1,000 | about 40 | 40 KB |
 
-Measured over 1,000-row pages of the real catalog, 14,792 episodes in 31 live feeds, and 15 transcript files. The related-shows page is the worst real call: the 25 feeds with the most links, 2,640 rows over 76 lists. `podcast_get_episodes` returns up to 25 whole records (mean 2.9 KB, largest page seen 0.31 MB).
+Measured over 1,000-row pages of the real catalog, 14,792 episodes in 31 live feeds, and 15 transcript files. The related-shows page is the worst real call: the 25 feeds with the most links, 2,640 rows over 76 lists. The transcript matches are of a common word in 25 episodes of a show without speaker labels, whose passages hold about 1,000 characters each. `podcast_get_episodes` returns up to 25 whole records (mean 2.9 KB, largest page seen 0.31 MB).
 
 **`src/mcp-server/tools/limits.ts`** holds the one local helper:
 
@@ -146,7 +147,7 @@ export function resolveLimit(ctx: Context, o: { tool: string; field: string; req
 | Field | Dropped at |
 |:------|:-----------|
 | `itunesOwnerName` (catalog) | The build's `SELECT` names its columns and never reads it |
-| `feed_*_owner_email_domain` (lookalike file) | The row mapper reads four fields: `feed_a_id`, `feed_b_id`, `label`, `confidence` |
+| `feed_*_owner_email_domain` (lookalike file) | The row mapper reads five fields: `feed_a_id`, `feed_b_id`, `original_basis`, `label`, `confidence` |
 | `itunes:owner`, `podcast:locked`, `managingEditor`, `webMaster`, item `author` (an email address by definition), `dc:creator` | The feed parser captures only an allowlist of elements. Text in any other element is never buffered, so it cannot reach the cache, a result, a log or an error |
 | `podcast:person` `href`, `podcast:funding` `url` | Kept only when http(s), so a `mailto:` or `tel:` contact is dropped |
 
@@ -160,7 +161,7 @@ Contracts are declared inline on each tool and raised with `throw ctx.fail(...)`
 |:-------|:-----|:-----|:---------|:----------|
 | `catalog_not_ready` | `ServiceUnavailable` | No complete catalog store exists yet | `Build the catalog on the machine that runs this server with "npx -y @cyanheads/podcast-index-mcp-server mirror init", setting the same PODCAST_INDEX_DATA_DIR if the server has one, or for a container with "docker exec <container> bun dist/index.js mirror init". It downloads 1.9 GB and needs 13 GB of free disk. Then call this tool again; podcast_list_reference with topic coverage shows whether a build is running.` | no |
 | `search_timed_out` | `Timeout` | A catalog query, its wait for a free search worker included, passed 10 s. The message says whether it ran or only waited | `podcast_search_shows`: `Call the tool again. If it repeats, use less common words, add a category or language, or use a smaller offset.` Every other tool: `The catalog is busy. Call the tool again in a few seconds.` | yes |
-| `invalid_query` | `ValidationError` | No searchable character, over 32 terms, or over 1,000 characters | `Send up to 32 plain words or "quoted phrases", with OR between alternatives and -word to exclude.` | no |
+| `invalid_query` | `ValidationError` | No word to search for, over 32 terms, or over 1,000 characters | `Send up to 32 plain words or "quoted phrases", with OR between alternatives and -word to exclude.` | no |
 | `invalid_date` | `ValidationError` | Unreadable date, or a start after its end | `Send dates as YYYY-MM-DD, YYYY-MM or YYYY, with the start on or before the end.` `podcast_search_shows`, which takes no end date, stops after `YYYY` | no |
 | `unknown_filter_value` | `ValidationError` | A category or language the catalog does not use | `Call podcast_list_reference with topic categories or languages for the accepted values.` | no |
 | `invalid_show_reference` | `ValidationError` | No entry is an accepted show reference | `Send a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link. To look a show up by name, call podcast_search_shows.` | no |
@@ -197,7 +198,7 @@ Contracts are declared inline on each tool and raised with `throw ctx.fail(...)`
 | `newest_episode?`, `oldest_episode?`, `added?` | `YYYY-MM-DD` | UTC dates. `added` is when Podcast Index listed the show |
 | `popularity` | int | Podcast Index's own tier, 0 to 9 |
 | `recommended_by` | int | Derived: distinct authors who recommend this show in their feed, leaving out its own |
-| `copy_of?` | `{ feed_id, title?, confidence }` | Podcast Index's automated label: this feed probably re-hosts that show's episodes. A likely classification to verify. The most confident pair when there are several |
+| `copy_of?` | `{ feed_id, title?, confidence }` | Podcast Index's automated label: this feed probably re-hosts that show's episodes. A likely classification to verify. The most confident pair when there are several. Absent when the catalog's dates contradict which feed came first; `podcast_get_related_shows` still lists that pair |
 
 **`RelatedShow`**: `feed_id`, `title?`, `author?`, `language?`, `categories`, `episode_count`, `newest_episode?`, `popularity`, `recommended_by`.
 
@@ -212,8 +213,8 @@ Contracts are declared inline on each tool and raised with `throw ctx.fail(...)`
 | `categories?` | string[] | Shows in any of these. A paired Apple name such as `Society & Culture` needs both words |
 | `exclude_categories?` | string[] | Leave out shows in any of these |
 | `languages?` | string[] | Any of these. `en` matches every region, `en-US` only itself |
-| `published_since?` | string | Newest episode on or after this date |
-| `added_since?` | string | Listed by Podcast Index on or after this date |
+| `published_since?` | string | Newest episode on or after this UTC date, or a timestamp |
+| `added_since?` | string | Listed by Podcast Index on or after this UTC date, in the same forms |
 | `min_episodes?` | int ≥1 | At least this many at the snapshot; counts stop at 1,000 |
 | `exclude_explicit` | boolean = `false` | Leave out shows marked explicit |
 | `sort` | `best` \| `newest_episode` \| `recently_added` \| `most_recommended` = `best` | Order. Ties go to the more popular show |
@@ -277,8 +278,8 @@ Input: `shows: string[]` (the first 25 are used, the rest deferred); `limit` per
 | Output | Type | Description |
 |:-------|:-----|:------------|
 | `also_recommended` | `{ total, shows: (RelatedShow & { shared_recommenders, shared_with: int[], recommenders: [{ feed_id, title? }] })[] }` | Shows the inputs' recommenders also recommend, most shared first, then the more popular. `shared_recommenders` (derived) counts distinct recommending authors. `shared_with` lists the inputs. The inputs themselves are left out |
-| `inputs[]` | `{ input, found, feed_id?, title?, categories?, language?, recommending_shows?, recommended_shows?, other_feeds?, guidance? }` | One per input. The three lists are `{ total, shows }`, present when `found`. The first two are ordered by popularity, `other_feeds` by confidence |
-| `other_feeds.shows[]` | `RelatedShow & { label, confidence, likely_original }` | `label` is the source's: `copy`, `host_migration`, `same_owner_mirror`, `duplicate_listing`, `unclear`. `likely_original` is `this_show` or `other_feed` |
+| `inputs[]` | `{ input, found, feed_id?, title?, added?, categories?, language?, recommending_shows?, recommended_shows?, other_feeds?, guidance? }` | One per input. The three lists are `{ total, shows }`, present when `found`. The first two are ordered by popularity, `other_feeds` by confidence |
+| `other_feeds.shows[]` | `RelatedShow & { added?, label, confidence, likely_original? }` | `label` is the source's: `copy`, `host_migration`, `same_owner_mirror`, `duplicate_listing`, `unclear`. `likely_original` is `this_show` or `other_feed`, absent when the source chose the feed it says was listed first but the catalog's dates say that was the other. The notice explains it, and both feeds' `added` dates are there to compare |
 | `next_offset?` | int | Present while any list has rows left. Each list's `total` says which |
 | `deferred`, `snapshot_date` | string[], string | |
 
@@ -297,12 +298,12 @@ Input: `shows: string[]` (the first 25 are used, the rest deferred); `limit` per
 |:------|:--------------|:------------|
 | `shows` | string[] | The first 25 are read, the rest deferred |
 | `query?` | string | Same syntax as show search, over title, notes and credited names |
-| `since?`, `until?` | string | Publication date bounds. Undated episodes are left out when either is set, and the notice says how many |
+| `since?`, `until?` | string | Publication date bounds, in UTC. Undated episodes are left out when either is set, and the notice says how many |
 | `season?` | int | |
 | `type?` | `full` \| `trailer` \| `bonus` | `full` includes episodes that declare no type, which is Apple's rule |
 | `has_transcript?` | boolean | |
 | `order` | `newest` \| `oldest` = `newest` | Undated episodes come last |
-| `limit`, `offset` | 25 (cap 1,250), 0 | Episodes per page, across all shows. `feeds` is complete at any limit, so `limit: 1` is enough when only its counts are wanted |
+| `limit`, `offset` | 25 (cap 1,250), 0 | Episodes per page, across all shows. `feeds` is complete at any limit, so `limit: 1` is enough when only its counts and dates are wanted |
 
 Output: `episodes[]`, `total`, `next_offset?`, `deferred: string[]`, `feeds[]`.
 
@@ -323,8 +324,9 @@ Output: `episodes[]`, `total`, `next_offset?`, `deferred: string[]`, `feeds[]`.
 | `feeds[]` field | Type | Description |
 |:----------------|:-----|:------------|
 | `input`, `feed_id?`, `title?`, `feed_url?` | | |
-| `status` | enum | `ok`; `stale` (it could not be read just now, so the copy from `read_at` was used); `not_in_catalog`; `unreachable` (no connection, or an HTTP error); `timed_out` (not read within this call's time, waiting included); `too_large`; `truncated` (the document ended before its root element closed); `not_a_feed` |
-| `episodes_in_feed?`, `oldest_in_feed?` | int, date | |
+| `status` | enum | `ok`; `stale` (it could not be read just now, so the copy from `read_at` was used); `not_in_catalog`; `unreachable` (no connection, no full answer within 10 s, or an HTTP error); `timed_out` (the call's 30 s ran out first, waiting included); `too_large` (over a limit, 10 s of parsing among them); `truncated` (the document ended before its root element closed); `not_a_feed` |
+| `episodes_in_feed?` | int | |
+| `newest_in_feed?`, `oldest_in_feed?` | date | UTC days of the feed's newest and oldest dated episodes, whatever the filters, so one call says when each of 25 shows last published |
 | `episodes_with_transcript?`, `episodes_with_chapters?` | int | Derived counts over the whole feed, whatever the filters |
 | `matches?` | int | Episodes of this feed that pass the call's filters. They add up to `total`, so a show where nothing matched reads 0 |
 | `read_at?` | ISO timestamp | |
@@ -334,7 +336,7 @@ Output: `episodes[]`, `total`, `next_offset?`, `deferred: string[]`, `feeds[]`.
 - **Zero hits:** success. The notice gives the episodes searched and the oldest date held, since older ones may no longer be listed.
 - **Past the end:** empty `episodes` and the real `total`.
 - **Errors:** `catalog_not_ready`, `search_timed_out`, `invalid_show_reference`, `invalid_query`, `invalid_date`, `feed_unavailable`.
-- `format()`: a feeds table first (title, status, episodes, with transcripts, oldest, read at), then one `###` block per episode with the reference in a code span and the excerpt fenced.
+- `format()`: a feeds table first, one row per show with every field of `feeds[]`, then one `###` block per episode with the reference in a code span and the excerpt fenced.
 
 ### `podcast_get_episodes`
 
@@ -366,7 +368,7 @@ Not found: `found: false`, `miss` (`not_listed`, `not_in_catalog`, `feed_unavail
 
 > Find where something was said in up to 25 episodes that publish a transcript. Takes episode values from podcast_list_episodes, whose has_transcript filter lists the episodes that can be searched. Returns the first matching passages (up to a minute each), with speaker label, time and the transcript's URL to cite. Zero matches means no single passage holds all the words, not that they were never said; no_match counts each alone. no_transcript and unavailable mean nothing was searched. To read on around a match, call podcast_get_transcript with its start_s as from_s.
 
-Input: `episodes: string[]` (the first 25, the rest deferred); `query: string` (same syntax as show search, applied to one passage at a time); `language?`; `matches_per_episode` = 5 (cap 40).
+Input: `episodes: string[]` (the first 25, the rest deferred); `query: string` (same syntax as show search, applied to one passage at a time); `language?`; `matches_per_episode` = 5 (cap 20).
 
 Output: `deferred`, and `results[]`:
 
@@ -378,11 +380,11 @@ Output: `deferred`, and `results[]`:
 | `available_languages?` | string[] | With `no_transcript`, when transcripts exist in other languages |
 | `total_matches?` | int | Matching passages. Present only when `status` is `searched` |
 | `matches` | `{ start_s?, end_s?, speaker?, text, passage }[]` | One per matching passage, in order. `start_s` is the start of the cue or word where the earliest matched term begins. `text` is the whole passage. `passage` is its index, usable as `offset` in `podcast_get_transcript` |
-| `no_match?` | `{ word, passages }[]` | With zero matches: how many passages hold each term on its own |
+| `no_match?` | `{ word, passages }[]` | With zero matches: how many passages hold each term on its own. A phrase in none is followed by its words |
 | `guidance?` | string | When not `searched`: why, and what to try instead, as in `podcast_get_episodes` |
 | `failed_formats?` | `{ url, type?, reason }[]` | Declared files that failed before one worked, or all of them. `reason`: `empty`, `unreadable`, `unreachable`, `timed_out`, `too_large` |
 
-- All words must fall in one passage. In one 42-minute interview "pacific" is in 22 passages and "pressure" in 4, never together, so a bare zero would read as "not said". The notice for a zero says which terms do occur and suggests searching the rarest alone.
+- All words must fall in one passage. In one 42-minute interview "pacific" is in 22 passages and "pressure" in 4, never together, so a bare zero would read as "not said". The notice for a zero says which terms do occur and suggests searching the rarest alone. A phrase in no passage may still have its words said apart, so the notice counts those and, when all of them occur, also suggests the phrase without its quotes. Only a word in no passage gets the advice to try another spelling.
 - A phrase may run across cues and word-level segments. It may also cross a passage boundary when both sides have the same speaker; `text` then joins the two passages and `passage` is the first. Across a change of speaker it is no match, since a joined quote would credit one person with the other's words.
 - When `total_matches` exceeds the matches returned, the notice names `podcast_get_transcript` with the next `passage`.
 - Every episode without a transcript: success. Every feed failed: `feed_unavailable`.
@@ -441,7 +443,9 @@ CREATE TABLE facts(pos INTEGER PRIMARY KEY, newest INTEGER, oldest INTEGER, adde
 CREATE TABLE rank_group(first INTEGER PRIMARY KEY, last INTEGER NOT NULL, popularity INTEGER NOT NULL, recommended_by INTEGER NOT NULL);
 CREATE TABLE url_key(hash INTEGER NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY(hash, pos)) WITHOUT ROWID;
 CREATE TABLE recommendation(target INTEGER NOT NULL, source INTEGER NOT NULL, author INTEGER NOT NULL, PRIMARY KEY(target, source)) WITHOUT ROWID;
-CREATE TABLE lookalike(a INTEGER NOT NULL, b INTEGER NOT NULL, label TEXT NOT NULL, confidence REAL NOT NULL, PRIMARY KEY(a, b)) WITHOUT ROWID;
+-- The source names a as the likely original. a_is_original is 0 where the dates of the two shows speak against that.
+CREATE TABLE lookalike(a INTEGER NOT NULL, b INTEGER NOT NULL, label TEXT NOT NULL, confidence REAL NOT NULL,
+  a_is_original INTEGER NOT NULL, PRIMARY KEY(a, b)) WITHOUT ROWID;
 CREATE TABLE facet(kind TEXT NOT NULL, value TEXT NOT NULL, shows INTEGER NOT NULL, PRIMARY KEY(kind, value)) WITHOUT ROWID;
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE VIRTUAL TABLE search USING fts5(title, author, description, tags, content='', columnsize=0,
@@ -451,12 +455,14 @@ CREATE VIRTUAL TABLE search USING fts5(title, author, description, tags, content
 Indexes: `show(feed_id)` unique; `show(guid)`, `show(apple_id)` and `show(title_hash)` partial on non-null; `facts(newest DESC, pos)`; `facts(added DESC, pos)`; `facts(recommended_by DESC, pos) WHERE recommended_by > 0`; `recommendation(source)`; `lookalike(b)`.
 
 - **`pos` order** is popularity descending (a value above 9 orders as 9, or the one show holding 29 would lead every list), `recommended_by` descending, newest episode descending, feed ID. FTS5 returns row IDs in ascending order, so a page in the default order needs no sort.
-- **The FTS table is contentless.** The indexed text is the spaced, folded form, so it would not match an external content table, and nothing needs `snippet()`. `columnsize=0` because `bm25()` is not used.
+- **The FTS table is contentless.** The indexed text is the spaced, folded form, with some names in two spellings, so it would not match an external content table, and nothing needs `snippet()`. `columnsize=0` because `bm25()` is not used.
+- **A title or author with an apostrophe is indexed twice**, as published and then with the apostrophes inside its words taken out: `It's Been a Minute`, then `Its Been a Minute`. The whole name is repeated, so a quoted phrase finds it too. This covers 327,424 titles and 35,809 authors, for about 4 MB. A French or Italian elision (`d'une`, `l'air`, `qu'il`: one of `c d j l m n s t` or `qu`, before a vowel or h) stays as it is, because joined it is often another word: `dune` is in 100 titles, and would gain 407 with "d'une". So a name like D'Angelo is found only with its apostrophe or a space. Between the two spellings stands U+E000, a token no query can hold, since folding drops it. Without it a phrase could run from one into the other, and `"podcast the"` would find about 6,000 titles more than the 1,227 that have it. The stored `title` and `author` and `title_hash` know only the published spelling, so an exact title still leads.
 - **`tags` puts the exact filters in the index:** `xall` on every row, `c<category>`, `l<base language>`, `f<the whole language value in hex>`, `xclean` or `xexplicit`. Hex, because stored values include `["en-us"` and `#`, and a tag must be one token. A category or language filter is then an index intersection, and `xall` makes an exclusion-only query valid. Text queries are always column-scoped, so they never match a tag.
 - **Token categories include `Mn` and `Mc`** so Hindi and Thai vowel signs stay in their words instead of splitting them.
 - `title_hash` and `url_key.hash` are 48-bit integers from a stable non-cryptographic hash. Every hit is confirmed by comparing the folded strings. A title with no letter or digit has no hash.
 - `lookalike` and `recommendation` rows that name a feed the catalog does not hold are dropped at load (about 1,200 pairs), so a list's `total` counts only shows it can return.
-- `language` is stored in lower case with hyphens, and the withdrawn codes `in`, `iw` and `ji` as `id`, `he` and `yi`. A language's name, in English or in the language itself, and a three-letter code with a shorter form are stored as the two-letter code: about 2,000 shows write `english`, `français` or `eng`. The codes are a fixed list, since `Intl.Locale` knows different ones on Bun and on Node.
+- **`lookalike.a_is_original`** checks the source's choice of original. `original_basis` says why it chose: `itunes_id`, or `first_stored` for the feed it takes to have been listed first. For 8,405 of the 85,350 `first_stored` pairs (1,683 of the 23,733 labeled `copy`) the two shows' `createdOn` says the other feed was, by less than a day in 481. The load compares seconds and sets 0 for those. A pair keeps its original when either date is unknown, and for any other basis.
+- `language` is stored in lower case with hyphens, and the withdrawn codes `in`, `iw` and `ji` as `id`, `he` and `yi`. A language's name, in English or in the language itself, and a three-letter code with a shorter form are stored as the two-letter code: about 2,000 shows write `english`, `français` or `eng`. The codes and the names are fixed lists, since `Intl` knows different ones on Bun and on Node: Node 26 calls Twi `Akan`, and a store built there would have held other values. The source keeps eight characters of a language, so the start of a longer one-word name counts as the name (`norwegia`), unless two languages share it.
 - `guid` is 16 bytes when it is a UUID (all but 570 of those present), else the text.
 - `recommendation.author` is a hash of the recommending show's folded author, or its negated feed ID when blank, so distinct authors can be counted.
 
@@ -557,7 +563,7 @@ With `PODCAST_INDEX_REFRESH_CRON` set, `setup()` schedules the build process thr
 - **`services/public-fetch.ts` is the one caller of `fetchWithTimeout`.** `createPublicFetch({ rejectPrivateIPs })` returns a function that resolves to the response for a 2xx, and to a bodiless 304 response where `fetchWithTimeout` throws an `McpError` with `data.status === 304` (sent with `expectedStatuses: [304]`, so it logs at debug). Every other error passes through, logged at debug and without the response body: the caller decides what a status means, and an error page can be a whole feed, its owner's address included. The timeout covers the body as well as the headers, but not the name lookup that `rejectPrivateIPs` makes first, so `PublisherFiles` stops waiting at its own 10 s whatever the request is doing. Each request sends `User-Agent: podcast-index-mcp-server/<version>`.
 - **Body caps count unpacked bytes.** The body is read as a stream after decompression and canceled at the cap: 50 MB for a feed, 10 MB for a transcript, 1 MB for chapters. A capped body is `too_large`, never parsed. So is a feed with more than 50,000 episodes, or 10,000 fields in one item: the longest real feed lists 9,156, and 50 MB of empty elements would otherwise take 1.9 GB as objects.
 - **Limits.** One call has at most five requests going at once and two to one host. The whole process has ten and four, first come first served, so many callers together cannot flood a podcast host or fill memory. A slot is held until the worker has parsed the body, so at most ten bodies are ever in memory: 500 MB if every one is at the cap, a few tens of MB in practice. The host counted is the one in the file's own address: where feeds redirect to one other host, only the process-wide ten bounds what reaches it. Waiting for a slot counts against the call's 30 s, and what is still waiting then is `timed_out`.
-- One retry after 500 ms for a network failure, a 5xx or a truncated document. A timeout is not retried, nor is a 5xx with `Retry-After`.
+- One retry after 500 ms for a network failure, a 5xx or a truncated document. A request that takes its whole 10 s is `unreachable` and is not retried, nor is a 5xx with `Retry-After`. Only the call's own 30 s make a file `timed_out`: a caller told that there was no time would split the call, which does nothing for a silent host.
 - **Shared reads.** Calls that want the same address while it is being read share one request. It keeps its own 10 s timeout and is aborted only when every caller waiting on it has gone, so one caller's cancel never fails another's read. It may start as soon as any of those calls has room in its limits.
 - **Conditional reads.** `If-None-Match` and `If-Modified-Since` go out when the cached copy has validators. A 304 marks the copy fresh; if it was evicted meanwhile, the feed is read again without validators.
 
@@ -586,7 +592,7 @@ A call therefore never needs its 25 feeds in memory together, so a call over lar
 - **Notes** are the longest of `content:encoded`, `description` and `itunes:summary`, converted from HTML to Markdown. Links, images, lists, headings and emphasis survive.
 - Dates are parsed by one RFC 822 / ISO 8601 function, since `Date.parse` differs between engines. Durations accept seconds, `MM:SS` and `HH:MM:SS`; anything else is absent.
 
-**Bounds.** Parsing is linear in the body and capped at 50 MB. Elements nested past 256 levels end the parse as `not_a_feed`. The HTML-to-Markdown converter appends to a list and tracks pending whitespace and line breaks in variables. It must never re-read its accumulated output: a version that did took 33 s on 200,000 `<br>` tags, and this one takes 0.1 s. A pending space is written before a link opens. A document that still takes the worker 10 s to parse is reported as `timed_out`, and the worker is replaced under the `WorkerClient` rules; its cache is lost.
+**Bounds.** Parsing is linear in the body and capped at 50 MB. Elements nested past 256 levels end the parse as `not_a_feed`. The HTML-to-Markdown converter appends to a list and tracks pending whitespace and line breaks in variables. It must never re-read its accumulated output: a version that did took 33 s on 200,000 `<br>` tags, and this one takes 0.1 s. A pending space is written before a link opens. A document that still takes the worker 10 s, to parse or to answer from, is reported as `too_large`, since another call would end the same way. The worker is replaced under the `WorkerClient` rules; its cache is lost.
 
 **Loading the worker.** `new Worker(new URL('./feed-worker.js', import.meta.url))`, a plain file beside the module, resolves from `dist/`, an installed package, and an unpacked `.mcpb` on both runtimes. Under tests the client picks `.ts` when its own URL ends in `.ts`. That works on Bun, which `bun run test` uses; Node does not map the `.js` specifiers inside a worker to `.ts` files, so Node is covered by a smoke test against `dist/`. Workers write nothing to stdout, which on stdio is the protocol channel.
 
@@ -595,8 +601,13 @@ A call therefore never needs its 25 feeds in memory together, so a call over lar
 1. **Order.** Declared files in the requested language, or all when none is given: WebVTT and SRT first (time and speaker), then JSON, HTML, plain text. When none is given, files in the show's own language come before translations, or an English query could search the Spanish one. A file with no declared language has the show's language, which is the tag's own rule; when that is unknown too, the file is kept. `en` matches `en-US`, as in show search.
 2. **Fall through.** A file that is unreachable, over the cap, empty, throws while parsing, or yields no passage is recorded in `failed_formats`, and the next is tried inside the same deadline. At most five are tried, so a feed that lists thousands cannot aim them all at one host. Some hosts answer a transcript URL with a 200 and an empty body, so an empty or unreadable body is always a failure and never a transcript with zero matches.
 3. **Format** comes from the first bytes, with the declared type as a tie-break. Served types are unreliable: WebVTT arrives as `application/octet-stream`.
-4. **Cues.** WebVTT: `<v Name>`, `NOTE`, `STYLE` and numbered cues, one-digit hours. SRT: `Name:` at the start of a cue. JSON: `{ segments }` or a bare array, per sentence or per word, `speaker`/`startTime`/`endTime`/`body` or `start`/`end`/`text`. HTML: `<cite>` and `<time>`. Plain text: a time on its own line, `Name (00:02.541)`, or `Name:`.
-5. **Speakers** are optional and pass through exactly as written (`SPEAKER_00`, `Speaker 1`). A `Name:` prefix counts as a label only when it starts at least two cues or looks like `Speaker 1`; otherwise it stays in the text. In SRT and plain text a label carries forward until the next one, because those files print it once per turn.
+4. **Cues.** WebVTT: `<v Name>`, `NOTE`, `STYLE` and numbered cues, one-digit hours. SRT: `Name:` at the start of a line. JSON: `{ segments }` or a bare array, per sentence or per word, `speaker`/`startTime`/`endTime`/`body` or `start`/`end`/`text`. HTML: `<cite>` and `<time>`, or the word times of `data-t`; with none of these, its lines are read as plain text. Plain text: a time on its own line, `Name (00:02.541)`, or `Name:`.
+5. **Speakers** are optional and pass through exactly as written (`SPEAKER_00`, `Speaker 1`, `Ada Quill, CPA`). A name written into the text or in a `<cite>` holds until the next label, because files print it once per turn. The rule for a label that may not be one: credit nobody, never whoever spoke before.
+   - **What a label may be.** Its wording decides. A name has up to six words, none a lowercase one, before any `, CPA`, `she/her` or bracketed suffix. A suffix after a comma has no lowercase word either, since `Thanks Ada, see you at 10:30` is a sentence. `Note` and `Chapter 3` are parts of the show. A label with a sentence end in it, a clause (`So it's both`), a bracket still open (`(Ada: yes)`), or over six words with a lowercase one is prose and changes nothing. Anything else is unclear: `bell hooks`, `wren`, `Theme music`.
+   - **What makes it a speaker.** One use is enough for `Speaker 1`, and for a name with a time (`Name (0:05)` alone on its line, `Name: [0:05] words`, `Name 0:05`). `Name: words` and `Name [0:05] words` need a second use of the name anywhere in the file, since prose has both. An unclear label needs a second use and a speaker's name written the same way, or either of them when its time is in brackets.
+   - **Any other label** ends the turn, stays in the text, and keeps a time written in brackets. So does a label with nothing said under it, which may be a line of a chapter list.
+   - A caption is split at each line that opens with a label, unless a voice tag covers it. Captions wrap their sentences, so where the file has full stops, a lowercase label below a line without one (`Some have a`, then `food allergy: nuts`) is part of the sentence, unless the file uses it as a speaker elsewhere. Read as a label, such a line took the credit from 98% of one real file.
+   - A heading (`<h1>` to `<h6>`) ends the turn, and is a label only when it holds nothing else: news pages repeat `France: two arrests` as a line and a heading. The words of a `data-t` file are never labels.
 6. **Passages** join consecutive cues with the same speaker, up to 60 seconds or 1,200 characters. A longer single cue is split at a sentence end or space. Each passage keeps its cues' offsets, so a match reports the time of its own cue or word.
 
 ## Config
@@ -706,6 +717,7 @@ Milliseconds in the worker for the count and one page, repeated call, Bun. Fetch
 |:---------|:----|:---------|
 | Store rows in default-rank order | The index's own order is then the result order: a page of 2 million matches in 0.2 ms, with exact totals at any size | `bm25()` over all matches (1.3–4.9 s), and dropping relevance above a match count, which needs a caveat on every common word |
 | Relevance is where the words matched (title or author, then description), then the newest episode | It can be stated in one sentence, it keeps a beekeeping show above a farm show that mentions bees, and it favors shows still publishing | `bm25()` as a tie-break, which favors short titles and needs a sort |
+| Names with an apostrophe are indexed in both spellings | Many people leave it out, and every search, count and page then follows without a rule of its own | Reading the typed query as a title that differs by an apostrophe, which took over ordinary words (`past` for "p'ast"), and a notice telling the caller to type it |
 | Exact titles lead only when at most 25 shows share the title | Otherwise `podcast` returns pages of dormant shows named "Podcast" | Exact titles first, always |
 | Category, language and explicit filters live in the FTS index | An index intersection instead of up to 4.8 million row lookups | Junction tables |
 | Exact totals everywhere, no cap on `offset` | The slowest class measured is 1.1 s, in a worker | Capped or estimated totals |
@@ -722,6 +734,7 @@ Milliseconds in the worker for the count and one page, repeated call, Bun. Fetch
 | Transcript failures fall through to the next format | Hosts serve empty files beside good ones | Trying only the preferred format |
 | `recommenders[]` and per-feed transcript counts are in the output | Both questions otherwise cost one call per show or per page | Leaving callers to count |
 | Copies are flagged, not hidden | The source calls its labels likely, not final | Dropping `copy` feeds |
+| A pair whose dates contradict its original names none | Passed through, it called publishers' own feeds copies of re-uploads listed years later | Swapping the two, which the date alone does not prove; and overruling an Apple ID by date |
 | No DataCanvas | Results are titles, dates and text to read, not rows to aggregate | — |
 
 ## Published Skill
@@ -733,7 +746,7 @@ One: `skills/podcast-index-guide/SKILL.md`, for the agents that install this ser
 - **Before saying something was not said or released:** the status must be `searched` or `ok`, `no_match` must be read for words that occur apart, and `no_transcript`, `unavailable`, `stale` and `deferred` prove nothing.
 - **Quoting:** take the time from the match, not the passage. When speakers are numbers, read the opening to tell host from guest, and name nobody on the label alone.
 - **Original or copy:** labels are likely classifications; confirm by comparing the two feeds' titles and dates.
-- **Counts and dates:** `episode_count` stops at 1,000 for most shows and `newest_episode` is as old as the snapshot; `episodes_in_feed` is live.
+- **Counts and dates:** `episode_count` stops at 1,000 for most shows and `newest_episode` is as old as the snapshot; `episodes_in_feed` and `newest_in_feed` are live.
 - **No catalog yet:** what `catalog_not_ready` means and how `podcast_list_reference` with topic `coverage` tracks a build.
 - **Reading `content[]`:** outside code spans and fences, a backslash before punctuation is Markdown encoding; `structuredContent` carries every string as is.
 

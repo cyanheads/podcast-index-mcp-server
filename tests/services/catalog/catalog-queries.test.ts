@@ -15,7 +15,7 @@ import {
   type ShowConnections,
   type ShowLookup,
 } from '@/services/catalog/catalog-queries.js';
-import { titleHash, urlHash } from '@/services/catalog/schema.js';
+import { LOOKALIKE_LABELS, titleHash, urlHash } from '@/services/catalog/schema.js';
 import type { ShowReference } from '@/services/catalog/show-reference.js';
 import { openSqlite, type SqliteDatabase } from '@/services/catalog/sqlite.js';
 import { NEW_YEAR } from '../../helpers/catalog-model.js';
@@ -129,6 +129,75 @@ describe('a query', () => {
     expect(everything).toContain('Mirror Hive');
     expect(everything).not.toContain(OWNER_MARK);
     expect(everything).not.toContain(OWNER_DOMAIN_MARK);
+  });
+});
+
+describe('a title or author with an apostrophe', () => {
+  const plain = { itunesAuthor: 'Studio', description: 'Notes.' };
+  let names: OpenCatalog;
+  beforeAll(async () => {
+    names = await openCatalog(afterAll, {
+      shows: [
+        sourceShow({ ...plain, id: 1, title: "It's Been a Minute", popularityScore: 9 }),
+        sourceShow({ ...plain, id: 2, title: 'Its Been a Day', popularityScore: 8 }),
+        sourceShow({ ...plain, id: 3, title: 'Talk', description: 'Its been a minute.' }),
+        sourceShow({ ...plain, id: 4, title: 'Chat', description: "It's been a minute." }),
+        sourceShow({ ...plain, id: 5, title: 'Dana O’Brell Needs a Friend' }),
+        sourceShow({ ...plain, id: 6, title: 'Interviews', itunesAuthor: "Dana O'Brell" }),
+        sourceShow({ ...plain, id: 7, title: "The 90's Hour" }),
+        sourceShow({ ...plain, id: 8, title: "Histoire d'une ruche" }),
+        sourceShow({ ...plain, id: 9, title: 'Dune Walks' }),
+        sourceShow({ ...plain, id: 10, title: "Geek's", popularityScore: 7 }),
+        sourceShow({ ...plain, id: 11, title: 'Geeks' }),
+      ],
+    });
+  });
+
+  it.each<[name: string, options: SearchOptions, expected: number[]]>([
+    ['its title without it', { query: 'its been a minute' }, [1, 3]],
+    ['the same in titles', { query: 'Its Been a Minute', searchIn: 'title' }, [1]],
+    ['the same as a phrase', { query: '"its been a minute"', searchIn: 'title' }, [1]],
+    // Only names are held in both spellings, so the description of show 3 says something else.
+    ['its title with it', { query: "it's been a minute" }, [1, 4]],
+    ['its title with a space for it', { query: 'it s been a minute', searchIn: 'title' }, [1]],
+    ['a name', { query: 'dana obrell needs a friend' }, [5]],
+    ['a name, among authors', { query: 'obrell', searchIn: 'author' }, [6]],
+    ['a name, anywhere', { query: 'obrell' }, [6, 5]],
+    ['a decade', { query: '90s' }, [7]],
+    ['the word an elision would make', { query: 'dune' }, [9]],
+    ['an elision with a space for it', { query: 'd une' }, [8]],
+    ['a phrase of the end of a title and its start', { query: '"minute its"' }, []],
+    ['a phrase of the two spellings', { query: '"geek s geeks"' }, []],
+  ])('is found, or not, by %s', (_name, options, expected) => {
+    expect(names.searchIds(options)).toEqual(expected);
+    expect(names.search(options).total).toBe(expected.length);
+  });
+
+  it('comes after a show whose whole title is the query, however popular it is', () => {
+    expect(names.searchIds({ query: 'geeks' })).toEqual([11, 10]);
+    expect(names.searchIds({ query: "geek's" })).toEqual([10]);
+  });
+
+  it('is found by every sort, on every page, and left out by its excluded word', () => {
+    for (const sort of ['best', 'newest_episode', 'recently_added', 'most_recommended'] as const) {
+      const pages = [0, 1, 2].map((offset) =>
+        names.search({ query: 'its', sort, limit: 1, offset }),
+      );
+      expect(
+        pages.map(({ total }) => total),
+        sort,
+      ).toEqual([3, 3, 3]);
+      const found = pages.flatMap(({ shows }) => idsOf(shows));
+      expect(found.toSorted(), sort).toEqual([1, 2, 3]);
+    }
+    expect(names.searchIds({ query: 'been -its' })).toEqual([4]);
+  });
+
+  it('counts for the word that is typed without it when nothing matches', () => {
+    expect(names.search({ query: 'its obrell' }).no_match?.words).toEqual([
+      { word: 'its', matches: 3 },
+      { word: 'obrell', matches: 2 },
+    ]);
   });
 });
 
@@ -701,6 +770,28 @@ describe('a lookup', () => {
       { feed_id: 2, confidence: 0.7 },
     ]);
   });
+
+  it('names no original that the dates rule out, and else the next most confident one', async () => {
+    const { queries } = await openCatalog(onTestFinished, {
+      // Listed in the order of their IDs.
+      shows: [1, 2, 3, 4].map((id) => sourceShow({ id })),
+      lookalikes: [
+        { a: 4, b: 2, label: 'copy', confidence: 0.75, basis: 'first_stored' },
+        { a: 4, b: 3, label: 'copy', confidence: 0.75, basis: 'first_stored' },
+        { a: 1, b: 3, label: 'copy', confidence: 0.6, basis: 'first_stored' },
+        { a: 3, b: 1, label: 'copy', confidence: 0.5, basis: 'itunes_id' },
+      ],
+    });
+    const originals = queries
+      .lookup([feed(2), feed(4), feed(3), feed(1)])
+      .map((one) => (one.found ? (one.show.copy_of ?? 'none') : 'not found'));
+    expect(originals).toEqual([
+      'none',
+      'none',
+      { feed_id: 1, title: 'Show 1', confidence: 0.6 },
+      { feed_id: 3, title: 'Show 3', confidence: 0.5 },
+    ]);
+  });
 });
 
 describe('connected shows', () => {
@@ -827,6 +918,68 @@ describe('connected shows', () => {
     });
   });
 
+  it('are other feeds without a likely original where the dates rule out the source’s choice', async () => {
+    const { queries } = await openCatalog(onTestFinished, {
+      shows: [
+        sourceShow({ id: 1, createdOn: NEW_YEAR }),
+        // A day apart, and the first of them one second after the show it is paired with.
+        ...LOOKALIKE_LABELS.map((_, i) =>
+          sourceShow({ id: 11 + i, createdOn: NEW_YEAR + 1 + i * 86_400 }),
+        ),
+        sourceShow({ id: 21, createdOn: 0 }),
+      ],
+      lookalikes: [
+        ...LOOKALIKE_LABELS.map((label, i) => ({
+          a: 11 + i,
+          b: 1,
+          basis: 'first_stored',
+          confidence: (9 - i) / 10,
+          label,
+        })),
+        { a: 21, b: 1, basis: 'first_stored', confidence: 0.1, label: 'copy' },
+      ],
+    });
+    const seen = queries
+      .related([1, 11, 12, 13, 14, 15, 21].map(feed), { limit: 100, offset: 0 }, () => {})
+      .inputs.map(connectionsOf)
+      .map(({ added, other_feeds: { shows, total } }) => ({
+        added,
+        total,
+        pairs: shows.map((other) => [
+          other.feed_id,
+          other.added,
+          other.label,
+          other.confidence,
+          'likely_original' in other ? other.likely_original : 'left out',
+        ]),
+      }));
+    expect(seen).toEqual([
+      {
+        added: '2026-01-01',
+        total: 6,
+        pairs: [
+          [11, '2026-01-01', 'copy', 0.9, 'left out'],
+          [12, '2026-01-02', 'host_migration', 0.8, 'left out'],
+          [13, '2026-01-03', 'same_owner_mirror', 0.7, 'left out'],
+          [14, '2026-01-04', 'duplicate_listing', 0.6, 'left out'],
+          [15, '2026-01-05', 'unclear', 0.5, 'left out'],
+          // Nothing is known of when this one was listed, so nothing speaks against it.
+          [21, undefined, 'copy', 0.1, 'other_feed'],
+        ],
+      },
+      ...(
+        [
+          ['2026-01-01', 'copy', 0.9, 'left out'],
+          ['2026-01-02', 'host_migration', 0.8, 'left out'],
+          ['2026-01-03', 'same_owner_mirror', 0.7, 'left out'],
+          ['2026-01-04', 'duplicate_listing', 0.6, 'left out'],
+          ['2026-01-05', 'unclear', 0.5, 'left out'],
+          [undefined, 'copy', 0.1, 'this_show'],
+        ] as const
+      ).map(([added, ...pair]) => ({ added, total: 1, pairs: [[1, '2026-01-01', ...pair]] })),
+    ]);
+  });
+
   it('are answered for each reference in order, the unknown and the repeated ones too', () => {
     const { also_recommended: also, inputs } = related([508, 7_999_999, 508]);
     expect(inputs[1]).toEqual({ found: false });
@@ -859,6 +1012,8 @@ describe('connected shows', () => {
       others(id, 3, id % 4).map((other, i) => ({
         a: id,
         b: other,
+        // Dates rise with the ID, so they speak against a pair that points back.
+        basis: id % 2 ? 'first_stored' : 'itunes_id',
         confidence: ((id + i) % 5) / 4,
         label: labels[i % 3] ?? 'copy',
       })),
@@ -889,6 +1044,7 @@ describe('connected shows', () => {
             found: true,
             feed_id: id,
             title: `Show ${id}`,
+            added: '2020-07-11',
             categories: ['Society', 'Culture'],
             language: 'en',
             recommending_shows: page(model.recommendedBy(id)),

@@ -6,7 +6,13 @@
  */
 
 import { codeOfName, shortestCode } from '@/services/text/language-names.js';
-import { foldKey, hash48, isSearchable } from '@/services/text/normalize.js';
+import {
+  foldKey,
+  hash48,
+  isSearchable,
+  joinApostrophes,
+  normalizeText,
+} from '@/services/text/normalize.js';
 
 /** Raise on any change to the tables, the tags, or a function below: a store of another version is not opened. */
 export const SCHEMA_VERSION = 1;
@@ -22,7 +28,9 @@ CREATE TABLE facts(pos INTEGER PRIMARY KEY, newest INTEGER, oldest INTEGER, adde
 CREATE TABLE rank_group(first INTEGER PRIMARY KEY, last INTEGER NOT NULL, popularity INTEGER NOT NULL, recommended_by INTEGER NOT NULL);
 CREATE TABLE url_key(hash INTEGER NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY(hash, pos)) WITHOUT ROWID;
 CREATE TABLE recommendation(target INTEGER NOT NULL, source INTEGER NOT NULL, author INTEGER NOT NULL, PRIMARY KEY(target, source)) WITHOUT ROWID;
-CREATE TABLE lookalike(a INTEGER NOT NULL, b INTEGER NOT NULL, label TEXT NOT NULL, confidence REAL NOT NULL, PRIMARY KEY(a, b)) WITHOUT ROWID;
+-- The source names a as the likely original. a_is_original is 0 where the dates of the two shows speak against that.
+CREATE TABLE lookalike(a INTEGER NOT NULL, b INTEGER NOT NULL, label TEXT NOT NULL, confidence REAL NOT NULL,
+  a_is_original INTEGER NOT NULL, PRIMARY KEY(a, b)) WITHOUT ROWID;
 CREATE TABLE facet(kind TEXT NOT NULL, value TEXT NOT NULL, shows INTEGER NOT NULL, PRIMARY KEY(kind, value)) WITHOUT ROWID;
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
 CREATE VIRTUAL TABLE search USING fts5(title, author, description, tags, content='', columnsize=0,
@@ -102,6 +110,23 @@ export function normalizeLanguage(value: string): string {
 /** The part of a normalized language every region shares, or `undefined` when it holds no letter. */
 export function baseLanguage(language: string): string | undefined {
   return FIRST_LETTERS.exec(language)?.[0];
+}
+
+/**
+ * Stands between the two spellings of a name, so that no phrase runs from one into the other. A
+ * private-use character: FTS5 takes it for a word, and folding drops it from every query.
+ */
+const SPELLING_BREAK = '\u{e000}';
+
+/**
+ * The `title` or `author` column of `search`. An apostrophe splits a word, so `It's` is the words
+ * `it` and `s`. A name that has one is followed by the same name without it, for people who type `its`.
+ */
+export function searchableName(name: string): string {
+  const joined = joinApostrophes(name);
+  return joined === name
+    ? normalizeText(name)
+    : `${normalizeText(name)} ${SPELLING_BREAK} ${normalizeText(joined)}`;
 }
 
 /** On every show, so an expression of only exclusions has something to exclude from. */

@@ -141,8 +141,8 @@ it('closes the connection to a host that is too slow, sends too much, or is no l
   await slowOnes.promise;
   timers.passLimit();
   await expect(slow).resolves.toEqual([
-    [2, 'timed_out'],
-    [3, 'timed_out'],
+    [2, 'unreachable'],
+    [3, 'unreachable'],
   ]);
 
   const caller = new AbortController();

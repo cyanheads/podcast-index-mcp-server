@@ -67,8 +67,8 @@ A `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) is the only input
 
 - **The Podcast Index API is never called, in any mode.** Its terms bar a public service that passes requests through. The catalog comes from the public dumps on `public.podcastindex.org`, and episodes from each show's own feed.
 - **A build downloads 1.9 GB from a donation-funded host.** Never run `mirror init` or `mirror refresh` to test a change. Give `CatalogBuilder` a small synthetic source, a fake `fetch`, a temporary directory and a low `minimumShows`.
-- **Contact details never enter the store, a result, a log or an error.** The build's `SELECT` names its columns and leaves out `itunesOwnerName`. The lookalike reader takes four columns and skips the owners' email domains.
-- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of languages, categories, URLs and GUIDs live there once. A change to any of them, or to `normalizeText`, `foldKey` or `hash48` in `src/services/text/normalize.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
+- **Contact details never enter the store, a result, a log or an error.** The build's `SELECT` names its columns and leaves out `itunesOwnerName`. The lookalike reader takes five columns and skips the owners' email domains.
+- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of languages, categories, URLs and GUIDs live there once. A change to any of them, or to `normalizeText`, `foldKey`, `joinApostrophes` or `hash48` in `src/services/text/normalize.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
 - **`current.json` alone makes a store live.** Everything a build does before writing it leaves the store in use untouched, so a build can be killed at any step. Keep it that way: no signal handlers in `build-process.ts`, and nothing in a build that depends on a timer once loading starts, because one SQL statement blocks the thread for minutes.
 - **SQLite never runs on the serving thread.** Queries run in the catalog worker and builds in a child process. The child's stdout must not reach the server's, which may be the protocol channel.
 - **SQLite is opened only through `openSqlite`** (`src/services/catalog/sqlite.ts`). It hides how `bun:sqlite` and `node:sqlite` differ. Check a change to it on both runtimes.
@@ -323,6 +323,7 @@ src/
       feed-worker.ts                    # Worker entry point
       feed-index.ts                     # Cache of parsed files, and every question asked of them; runs in the worker
       transcript-choice.ts              # Which declared transcript files to open, and in what order
+      transcript-speakers.ts            # Which labels in a transcript's text are speakers, and whose words end where
       feed-parser.ts, notes-markdown.ts, chapters.ts, transcript-parser.ts, decode.ts, dates.ts, types.ts
   mcp-server/
     tools/

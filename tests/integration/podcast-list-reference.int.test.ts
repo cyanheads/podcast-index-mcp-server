@@ -58,18 +58,21 @@ it('counts a language under its code, whether shows give the code or a name', as
       sourceShow({ id: 1, language: 'eng' }),
       sourceShow({ id: 2, language: 'en' }),
       sourceShow({ id: 3, language: 'en-GB' }),
+      sourceShow({ id: 4, language: 'Tagalog' }),
+      sourceShow({ id: 5, language: 'tl' }),
     ],
   });
   const { blocks, structured } = await callTool(podcastListReference, { topic: 'languages' });
   expect(structured).toMatchObject({
-    total: 2,
+    total: 3,
     rows: [
       { value: 'en', shows: 3 },
+      { value: 'tl', shows: 2 },
       { value: 'en-gb', shows: 1 },
     ],
   });
   const lists = blocks.flatMap((block) => (block.kind === 'list' ? [block.items] : []));
-  expect(lists).toMatchObject([[{ codes: ['en'] }, { codes: ['en-gb'] }]]);
+  expect(lists).toMatchObject([[{ codes: ['en'] }, { codes: ['tl'] }, { codes: ['en-gb'] }]]);
 });
 
 it('publishes whole numbers as plain integers, without the range of a double', () => {
@@ -110,6 +113,11 @@ describe('without a catalog', () => {
     const episode = identifiers.find(({ form }) => form === 'Episode');
     expect(episode?.example).toMatch(/^\d+\/\S+$/);
     expect(episode?.notes).toContain('podcast_list_episodes');
+
+    const notesOf = (name: string) => identifiers.find(({ form }) => form === name)?.notes;
+    expect(notesOf('Podcast GUID')).toMatch(/\bOnly a GUID in the form of a UUID\b.*\bfeed_id\b/);
+    expect(parseShowReference('hive-text-guid').kind).toBe('unrecognized');
+    expect(notesOf('Feed URL')).toMatch(/\bhost, path and query string must match\b/);
     expect(readReference(blocksOf(result))).toEqual(result.structured);
   });
 });

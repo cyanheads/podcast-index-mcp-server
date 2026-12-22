@@ -111,7 +111,7 @@ describe('the feeds of several shows', () => {
         ],
         // Only the status: an empty list would say that the show credits nobody.
         [7002, true, { status: 'unreachable' }],
-        [7003, true, { status: 'timed_out' }],
+        [7003, true, { status: 'unreachable' }],
         [7004, true, { status: 'too_large' }],
         [7005, true, { status: 'truncated' }],
         [7006, true, { status: 'not_a_feed' }],

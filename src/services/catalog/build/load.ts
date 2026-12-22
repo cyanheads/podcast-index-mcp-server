@@ -23,6 +23,7 @@ import {
   MAX_RANKED_POPULARITY,
   normalizeLanguage,
   SCHEMA_VERSION,
+  searchableName,
   showTags,
   splitCategories,
   titleHash,
@@ -67,20 +68,29 @@ export async function readRecommendations(path: string): Promise<Recommendation[
   }
 }
 
-/** Two feeds Podcast Index labels as carrying the same episodes. */
+/** Two feeds Podcast Index labels as carrying the same episodes, with the likely original as `a`. */
 export interface Lookalike {
   a: number;
   b: number;
+  /** Why `a` is taken for the original: `first_stored`, `itunes_id`, or a reason added since. */
+  basis: string;
   confidence: number;
   label: LookalikeLabel;
 }
 
 /** The only columns read. The file also holds the owners' email domains, which never leave the parser. */
-const LOOKALIKE_COLUMNS = ['feed_a_id', 'feed_b_id', 'label', 'confidence'] as const;
+const LOOKALIKE_COLUMNS = [
+  'feed_a_id',
+  'feed_b_id',
+  'original_basis',
+  'label',
+  'confidence',
+] as const;
 
 const LookalikeSchema = z.object({
   a: z.coerce.number().int().positive(),
   b: z.coerce.number().int().positive(),
+  basis: z.string(),
   label: z.enum(LOOKALIKE_LABELS),
   /** A blank must fail here: `Number('')` and `z.coerce.number()` both read it as 0. */
   confidence: z.string().trim().min(1).transform(Number).pipe(z.number().min(0).max(1)),
@@ -102,8 +112,8 @@ export async function readLookalikes(
           columns = LOOKALIKE_COLUMNS.map((name) => data.indexOf(name));
           return;
         }
-        const [a, b, label, confidence] = columns.map((index) => data[index]);
-        const pair = LookalikeSchema.safeParse({ a, b, label, confidence });
+        const [a, b, basis, label, confidence] = columns.map((index) => data[index]);
+        const pair = LookalikeSchema.safeParse({ a, b, basis, label, confidence });
         if (pair.success) pairs.push(pair.data);
         else unusable++;
       },
@@ -241,6 +251,32 @@ function loadRecommendations(
   source.exec('COMMIT');
 }
 
+/**
+ * Writes the lookalike pairs, those that name a feed the source lacks included: only the index
+ * {@link finishStore} builds finds them quickly. For one pair in ten that the source orders by
+ * which feed was listed first, the shows' own dates say that it was the other one.
+ */
+function loadLookalikes(
+  source: SqliteDatabase,
+  store: SqliteDatabase,
+  lookalikes: readonly Lookalike[],
+): void {
+  const findAdded = source.prepare(
+    `SELECT ${date('createdOn')} AS added FROM podcasts WHERE id = ?`,
+  );
+  /** Seconds, or 0 when the source does not say. */
+  const addedOf = (feedId: number) => findAdded.get<{ added: number }>(feedId)?.added ?? 0;
+  const isRefuted = ({ a, b, basis }: Lookalike) => {
+    if (basis !== 'first_stored') return false;
+    const other = addedOf(b);
+    return other > 0 && addedOf(a) > other;
+  };
+  const insert = store.prepare('INSERT OR REPLACE INTO lookalike VALUES (?, ?, ?, ?, ?)');
+  for (const pair of lookalikes) {
+    insert.run(pair.a, pair.b, pair.label, pair.confidence, isRefuted(pair) ? 0 : 1);
+  }
+}
+
 /** Hashes collected in rank order and written in key order, which fills the table without splitting pages. */
 class UrlKeys {
   readonly #hashes: Float64Array;
@@ -355,8 +391,8 @@ function loadShows(
     );
     insertText.run(
       pos,
-      normalizeText(row.title),
-      normalizeText(row.author),
+      searchableName(row.title),
+      searchableName(row.author),
       normalizeText(description),
       showTags({ categories, language, explicit: row.explicit > 0 }),
     );
@@ -410,8 +446,7 @@ export function loadStore({
         0;
       store.exec('BEGIN');
       loadRecommendations(source, store, recommendations);
-      const insertPair = store.prepare('INSERT OR REPLACE INTO lookalike VALUES (?, ?, ?, ?)');
-      for (const { a, b, label, confidence } of lookalikes) insertPair.run(a, b, label, confidence);
+      loadLookalikes(source, store, lookalikes);
       report(
         `Sorting ${sourceRows.toLocaleString('en-US')} shows. This prints nothing for several minutes.`,
       );

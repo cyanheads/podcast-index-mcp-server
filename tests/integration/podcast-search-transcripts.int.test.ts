@@ -96,6 +96,7 @@ describe('a call that fails', () => {
   it.each([
     ['nothing', ''],
     ['no letter or digit', '"!" -?'],
+    ['operators alone', 'OR'],
     ['33 terms', Array.from({ length: 33 }, (_, i) => `word${i}`).join(' ')],
     ['1,001 characters', 'a'.repeat(1_001)],
   ])('has a query of %s', async (_name, query) => {
@@ -258,16 +259,16 @@ describe('an episode that was not searched', () => {
   });
 
   it.each([
-    ['the file', outlastRequest],
-    ['the whole call', outlastCall],
-  ])('because time ran out for %s, says to call again', async (_name, outlast) => {
+    ['the file', outlastRequest, 'unreachable'],
+    ['the whole call', outlastCall, 'timed_out'],
+  ])('because time ran out for %s, says to call again', async (_name, outlast, reason) => {
     const served = serveShows({ 7001: feed });
     served.host.serve(FILE, vtt(['Mara', 'bees']));
     const { structured } = await outlast(served, FILE, () =>
       ask(podcastSearchTranscripts, { episodes: ['7001/g1'], query: 'bees' }),
     );
     expect(structured.results).toMatchObject([
-      { failed_formats: [{ reason: 'timed_out', url: FILE }], status: 'unavailable' },
+      { failed_formats: [{ reason, url: FILE }], status: 'unavailable' },
     ]);
     expect(structured.results[0]?.guidance).toMatch(/\bcall again in a minute\b/i);
   });
@@ -462,6 +463,63 @@ describe('a search without a match', () => {
     expect(notice).not.toMatch(/Search again|excluded|Alone,/);
   });
 
+  it('for a phrase whose words are said apart sends the caller after the words', async () => {
+    const { host } = serveShows({ 7001: feed });
+    host.serve(FILE, cues);
+    const { blocks, notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: '"smoke honey"',
+    });
+    expect(structured.results[0]?.no_match).toEqual([
+      { passages: 0, word: 'smoke honey' },
+      { passages: 3, word: 'smoke' },
+      { passages: 1, word: 'honey' },
+    ]);
+    const words = listUnder(blocks, 'Passages that hold each word on its own');
+    expect(words.map(({ text }) => text)).toEqual(['smoke honey: 0', 'smoke: 3', 'honey: 1']);
+    expect(notice).toMatch(
+      /never said\. The phrase "smoke honey" is in none\. Alone, "honey" is in 1 passage and "smoke" is in 3 passages\. Search again for "honey" alone, or for "smoke honey" without the quotes\.$/,
+    );
+    expect(notice).not.toMatch(/spell/);
+  });
+
+  it.each([
+    ['one word', '"smoke drone"', ['"drone" is in none'], /Search again for "smoke" alone\.$/],
+    ['every word', '"drone comb"', ['"drone", "comb" are in none'], /said near it\.$/],
+  ])('for a phrase of which %s is in none advises another spelling', async (...row) => {
+    const [, query, absent, last] = row;
+    const { host } = serveShows({ 7001: feed });
+    host.serve(FILE, cues);
+    const { notice } = await ask(podcastSearchTranscripts, { episodes: ['7001/g1'], query });
+    expect(notice).toContain(`The phrase ${query} is in none.`);
+    for (const part of absent) expect(notice).toContain(`${part}: transcripts misspell names`);
+    expect(notice).toMatch(/another spelling/);
+    // Its words are not all there to be found without the quotes either.
+    expect(notice).not.toMatch(/without the quotes/);
+    expect(notice).toMatch(last);
+  });
+
+  it('counts the words of a phrase only when they were counted everywhere', async () => {
+    const other = 'https://t.example/two.vtt';
+    const { host } = serveShows({
+      7001: rss(withFile + item('g2', { rest: transcriptLink(other, 'text/vtt') })),
+    });
+    host.serve(FILE, cues);
+    host.serve(other, vtt(['A', 'smoke'], ['B', 'more']));
+    const { notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1', '7001/g2'],
+      query: '"more smoke" honey',
+    });
+    const counted = structured.results.map((result) => result.no_match?.map(({ word }) => word));
+    expect(counted).toEqual([
+      ['more smoke', 'honey'],
+      ['more smoke', 'more', 'smoke', 'honey'],
+    ]);
+    // "more" is in a passage of each transcript, and only that of the second was counted.
+    expect(notice).toMatch(/Alone, "more smoke" is in 1 passage and "honey" is in 1 passage\./);
+    expect(notice).not.toMatch(/"more" is|The phrase|without the quotes/);
+  });
+
   it('in one of two transcripts says so, and speaks of that one alone', async () => {
     const other = 'https://t.example/two.vtt';
     const { host } = serveShows({
@@ -517,29 +575,29 @@ describe('the number of matches per episode', () => {
     };
   }
 
-  it.each(['true', 'false'])('is 5, and 40 at most, with the switch %s', async (clamp) => {
-    const { count, refused } = await load(clamp, 43);
+  it.each(['true', 'false'])('is 5, and 20 at most, with the switch %s', async (clamp) => {
+    const { count, refused } = await load(clamp, 23);
     const five = await count();
-    expect(five).toMatchObject({ given: 5, total: 43 });
+    expect(five).toMatchObject({ given: 5, total: 23 });
     expect(five.notice).toMatch(
       /Raise matches_per_episode.*podcast_get_transcript: 7001\/g1 from offset 5\./,
     );
-    const all = await count(40);
-    expect(all).toMatchObject({ given: 40, total: 43 });
+    const all = await count(20);
+    expect(all).toMatchObject({ given: 20, total: 23 });
     // It is at its maximum: raising it is no way on.
-    expect(all.notice).toMatch(/podcast_get_transcript: 7001\/g1 from offset 40\./);
+    expect(all.notice).toMatch(/podcast_get_transcript: 7001\/g1 from offset 20\./);
     expect(all.notice).not.toMatch(/matches_per_episode/);
     expect(await refused(0)).toMatchObject({ code: INVALID_PARAMS });
   });
 
   it('is reduced to the maximum, and total_matches still counts them all', async () => {
-    const { count } = await load('true', 43);
-    const { given, notice, total } = await count(41);
-    expect([given, total]).toEqual([40, 43]);
+    const { count } = await load('true', 23);
+    const { given, notice, total } = await count(21);
+    expect([given, total]).toEqual([20, 23]);
     expect(notice).toMatch(
-      /^matches_per_episode 41 is above .* 40 was applied\. total_matches counts/,
+      /^matches_per_episode 21 is above .* 20 was applied\. total_matches counts/,
     );
-    expect(notice).toContain('7001/g1 from offset 40');
+    expect(notice).toContain('7001/g1 from offset 20');
     expect(notice).not.toMatch(/raise|next_offset/i);
   });
 
@@ -553,10 +611,10 @@ describe('the number of matches per episode', () => {
 
   it('is refused above the maximum when the switch is off', async () => {
     const { refused } = await load('false', 3);
-    const failure = await refused(41);
+    const failure = await refused(21);
     expect(failure.code).toBe(INVALID_PARAMS);
     expect(failure.message).toMatch(/matches_per_episode/);
-    expect(failure.message).toMatch(/40/);
+    expect(failure.message).toMatch(/20/);
   });
 
   it('leads to the first match left out', async () => {
@@ -593,7 +651,7 @@ it('carries the same passages on both surfaces, whatever was said', async () => 
   host.serve('https://t.example/no|ne', { status: 404 });
   const { blocks, structured } = await ask(podcastSearchTranscripts, {
     episodes: [`7001/${HOSTILE[0]}/1`],
-    matches_per_episode: 40,
+    matches_per_episode: 20,
     query: 'bees',
   });
   const [result] = structured.results;

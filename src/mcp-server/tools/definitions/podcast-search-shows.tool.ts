@@ -107,12 +107,12 @@ export const podcastSearchShows = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Newest episode on or after this date: YYYY-MM-DD, YYYY-MM or YYYY. Use it for shows that still publish.',
+        'Newest episode on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. Use it for shows that still publish.',
       ),
     added_since: z
       .string()
       .optional()
-      .describe('Listed by Podcast Index on or after this date: YYYY-MM-DD, YYYY-MM or YYYY.'),
+      .describe('Listed by Podcast Index on or after this UTC date, in the same forms.'),
     min_episodes: wholeNumberSchema(1)
       .optional()
       .describe(
@@ -198,7 +198,7 @@ export const podcastSearchShows = tool(NAME, {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The query has no searchable character, over 32 terms, or over 1,000 characters.',
+      when: 'The query has no word to search for, over 32 terms, or over 1,000 characters.',
       recovery:
         'Send up to 32 plain words or "quoted phrases", with OR between alternatives and -word to exclude.',
       thrownBy: 'service',

@@ -18,6 +18,8 @@ export const QUERIES: readonly QueryCase[] = [
   { query: '"Hivé Hour!"', terms: { all: [['hive hour']], title: 'hive hour' } },
   { query: 'Hive', terms: { all: [['hive']], title: 'hive' } },
   { query: 'field notes', terms: { all: [['field'], ['notes']], title: 'field notes' } },
+  { query: 'keepers', terms: { all: [['keepers']], title: 'keepers' } },
+  { query: '"keeper s"', terms: { all: [['keeper s']], title: 'keeper s' } },
   {
     query: 'honey OR mirror field OR hive',
     terms: {

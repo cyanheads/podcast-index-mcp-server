@@ -190,7 +190,8 @@ describe('an episode that is not returned', () => {
     expect(guidance[9]).toMatch(/\{feed_id\}\/\{guid\}.*podcast_list_episodes/);
 
     // A feed that was not read says nothing about the episode, and only some are worth another call.
-    const causes = [/did not answer/, /no time/, /50 MB/, /broke off/, /something other than/];
+    const silent = /its host did not answer in full within 10 seconds/;
+    const causes = [/answered with an error/, silent, /50 MB/, /broke off/, /something other than/];
     const again = [true, true, false, true, false];
     for (const [index, cause] of causes.entries()) {
       const text = guidance[index + 2] ?? '';

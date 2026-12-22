@@ -32,13 +32,13 @@ const IDENTIFIERS = [
     form: 'Podcast GUID',
     example: '917393e3-1b1e-5cef-ace4-edaa54e1f810',
     notes:
-      'The podcast:guid a feed declares. Case, hyphens and a urn:uuid: prefix make no difference.',
+      'The podcast:guid a feed declares. Case, hyphens and a urn:uuid: prefix make no difference. Only a GUID in the form of a UUID is read: about 570 shows declare another kind, and their feed_id works instead.',
   },
   {
     form: 'Feed URL',
     example: 'https://feeds.podcastindex.org/pc20.xml',
     notes:
-      'The feed’s current or first address. The scheme, a trailing slash and a fragment make no difference. The catalog holds no Spotify, YouTube or Amazon Music IDs: find those shows by title with podcast_search_shows.',
+      'The feed’s current or first address. The scheme, the case of the host, a trailing slash and a fragment make no difference; the host, path and query string must match. An address not found with its query string is looked up without it. The catalog holds no Spotify, YouTube or Amazon Music IDs: find those shows by title with podcast_search_shows.',
   },
   {
     form: 'Apple Podcasts ID or link',

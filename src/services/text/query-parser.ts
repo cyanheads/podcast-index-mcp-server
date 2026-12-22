@@ -33,7 +33,7 @@ const invalidQuery = (message: string) => validationError(message, { reason: 'in
 /**
  * Parses a query a caller typed.
  * @throws {McpError} `invalid_query` when it is over 1,000 characters or 32 distinct terms,
- *   or holds no letter or digit.
+ *   or holds no word to search for.
  */
 export function parseQuery(query: string): ParsedQuery {
   if (query.length > MAX_CHARACTERS) {
@@ -84,7 +84,13 @@ export function parseQuery(query: string): ParsedQuery {
   if (pendingOr) strayOr = true;
 
   const terms = new Set([...groups.flat(), ...excluded]);
-  if (terms.size === 0) throw invalidQuery('The query holds no letter or digit to search for.');
+  if (terms.size === 0) {
+    throw invalidQuery(
+      strayOr
+        ? 'The query holds only operators and no word to search for. To search for an operator as a word, quote it: "OR".'
+        : 'The query holds no letter or digit to search for.',
+    );
+  }
   if (terms.size > MAX_TERMS) {
     throw invalidQuery(`The query has ${terms.size} distinct terms; the most is ${MAX_TERMS}.`);
   }

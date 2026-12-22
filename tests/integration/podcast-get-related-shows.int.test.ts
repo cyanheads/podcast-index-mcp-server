@@ -49,7 +49,9 @@ const sources = {
   lookalikes: [
     ...LOOKALIKES,
     { a: 7_001, b: 7_002, label: 'copy', confidence: 0.9 },
-    { a: 7_003, b: 7_001, label: 'host_migration', confidence: 0.25 },
+    // Named for being listed first, which the date of 7001 speaks against. Feed 352 has none.
+    { a: 7_003, b: 7_001, label: 'host_migration', confidence: 0.25, basis: 'first_stored' },
+    { a: 7_003, b: 352, label: 'copy', confidence: 0.2, basis: 'first_stored' },
   ],
   recommendations: [
     ...RECOMMENDATIONS,
@@ -114,6 +116,7 @@ describe('over the made-up shows', () => {
 
     // On a show, `recommended_by` is a number. On an input, no name may repeat it.
     expect(Object.keys(recommended ?? {}).toSorted()).toEqual([
+      'added',
       'categories',
       'feed_id',
       'found',
@@ -188,7 +191,47 @@ describe('over the made-up shows', () => {
       shows: [{ feed_id: 511, label: 'copy', confidence: 0.98, likely_original: 'other_feed' }],
     });
     expect(result.structured.notice).toMatch(/\bverify\b.*\bpodcast_list_episodes\b/);
+    expect(result.structured.notice).not.toContain('likely_original');
     expect(readRelated(blocksOf(result))).toEqual(result.structured);
+  });
+
+  it('names no original where the dates speak against the source’s choice, and says why', async () => {
+    const result = await related({ shows: ['7001', '7003', '352'] });
+    const pairsOf = (index: number) =>
+      result.structured.inputs[index]?.other_feeds?.shows.map((other) => [
+        other.feed_id,
+        other.added,
+        other.label,
+        other.likely_original,
+      ]);
+    // 2,000 days before 2026-01-01, and the feed ID in seconds.
+    expect(result.structured.inputs.map(({ added }) => added)).toEqual([
+      '2020-07-11',
+      '2020-07-11',
+      undefined,
+    ]);
+    expect(pairsOf(0)).toEqual([
+      [7_002, '2020-07-11', 'copy', 'this_show'],
+      [7_003, '2020-07-11', 'host_migration', undefined],
+    ]);
+    expect(pairsOf(1)).toEqual([
+      [7_001, '2020-07-11', 'host_migration', undefined],
+      [352, undefined, 'copy', 'this_show'],
+    ]);
+    expect(pairsOf(2)).toEqual([[7_003, '2020-07-11', 'copy', 'other_feed']]);
+    expect(result.structured.notice).toMatch(
+      /\bverify\b.*\blikely_original is missing\b.*\bdates\b/,
+    );
+    expect(readRelated(blocksOf(result))).toEqual(result.structured);
+    for (const said of ['Added not given | Language', 'Added not given | Label: copy']) {
+      expect(result.text).toContain(said);
+    }
+    expect(result.text).toContain('likely original: not given');
+
+    // The first page of 7001 holds only the pair that has one.
+    const page = await related({ shows: ['7001'], limit: 1 });
+    expect(page.structured.inputs[0]?.other_feeds?.total).toBe(2);
+    expect(page.structured.notice).not.toContain('likely_original');
   });
 
   it('gives each connected show as the catalog has it, on both surfaces', async () => {
@@ -209,6 +252,7 @@ describe('over the made-up shows', () => {
         recommended_shows: whole(model.recommends(id)),
         other_feeds: whole(model.otherFeeds(id)),
       });
+      expect(inputs[index]?.added).toBe(model.row(id).show.added);
       expect(inputs[index]?.title).toBe(model.row(id).show.title);
       expect(inputs[index]?.language).toBe(model.row(id).show.language);
     }

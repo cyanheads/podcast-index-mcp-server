@@ -115,15 +115,17 @@ export type AlsoRecommendedShow = RelatedShow & {
 };
 
 /** Another feed that carries the same episodes, as the source labels the pair. */
-export type OtherFeed = RelatedShow & {
-  confidence: number;
-  label: LookalikeLabel;
-  likely_original: 'other_feed' | 'this_show';
-};
+export type OtherFeed = RelatedShow &
+  Pick<Show, 'added'> & {
+    confidence: number;
+    label: LookalikeLabel;
+    /** Absent where the dates of the two feeds speak against the source's choice. */
+    likely_original?: 'other_feed' | 'this_show';
+  };
 
 export type ShowConnections =
   | { found: false }
-  | (Pick<Show, 'categories' | 'feed_id' | 'language' | 'title'> & {
+  | (Pick<Show, 'added' | 'categories' | 'feed_id' | 'language' | 'title'> & {
       found: true;
       other_feeds: ShowList<OtherFeed>;
       recommending_shows: ShowList<RelatedShow>;
@@ -207,6 +209,7 @@ interface ShowRow {
 
 type RelatedRow = Pick<
   ShowRow,
+  | 'added'
   | 'author'
   | 'categories'
   | 'episodes'
@@ -220,8 +223,8 @@ type RelatedRow = Pick<
 >;
 
 const RELATED_COLUMNS =
-  's.pos, s.feed_id, s.title, s.author, s.language, s.categories, f.episodes, f.newest, f.popularity, f.recommended_by';
-const SHOW_COLUMNS = `${RELATED_COLUMNS}, s.description, s.website, s.feed_url, s.image_url, s.guid, s.apple_id, f.oldest, f.added, f.explicit`;
+  's.pos, s.feed_id, s.title, s.author, s.language, s.categories, f.episodes, f.newest, f.added, f.popularity, f.recommended_by';
+const SHOW_COLUMNS = `${RELATED_COLUMNS}, s.description, s.website, s.feed_url, s.image_url, s.guid, s.apple_id, f.oldest, f.explicit`;
 
 /** The rows of a JSON array bound as one parameter. */
 const LISTED = 'SELECT value FROM json_each(?)';
@@ -423,7 +426,7 @@ export class CatalogQueries {
         return {
           found: true,
           feed_id: row.feed_id,
-          ...present({ title: row.title }),
+          ...present({ title: row.title, added: dayOrNull(row.added) }),
           categories: splitCategories(row.categories),
           ...present({ language: row.language }),
           recommending_shows: this.#recommendations('target', 'source', row.feed_id, page),
@@ -769,7 +772,7 @@ export class CatalogQueries {
     return rows.map((row) => toShow(row, copies.get(row.feed_id)));
   }
 
-  /** For each feed labeled a copy, the original of its most confident pair. */
+  /** For each feed labeled a copy, the original of its most confident pair that names one. */
   #originals(feedIds: readonly number[]): Map<number, NonNullable<Show['copy_of']>> {
     const originals = new Map<number, NonNullable<Show['copy_of']>>();
     for (const row of this.#all<{
@@ -778,7 +781,7 @@ export class CatalogQueries {
       feed_id: number;
       title: string | null;
     }>(
-      `SELECT l.b AS copy, l.confidence, s.feed_id, s.title FROM json_each(?) j CROSS JOIN lookalike l ON l.b = j.value CROSS JOIN show s ON s.feed_id = l.a WHERE l.label = 'copy' ORDER BY l.confidence DESC, s.pos`,
+      `SELECT l.b AS copy, l.confidence, s.feed_id, s.title FROM json_each(?) j CROSS JOIN lookalike l ON l.b = j.value CROSS JOIN show s ON s.feed_id = l.a WHERE l.label = 'copy' AND l.a_is_original = 1 ORDER BY l.confidence DESC, s.pos`,
       JSON.stringify(feedIds),
     )) {
       if (originals.has(row.copy)) continue;
@@ -925,9 +928,12 @@ export class CatalogQueries {
     );
     if (offset >= total) return { total, shows: [] };
     const rows = this.#all<
-      RelatedRow & Pick<OtherFeed, 'confidence' | 'label' | 'likely_original'>
+      RelatedRow &
+        Pick<OtherFeed, 'confidence' | 'label'> & {
+          likely_original: NonNullable<OtherFeed['likely_original']> | null;
+        }
     >(
-      `SELECT ${RELATED_COLUMNS}, l.label, l.confidence, l.likely_original FROM (SELECT b AS other, label, confidence, 'this_show' AS likely_original FROM lookalike WHERE a = ? UNION ALL SELECT a, label, confidence, 'other_feed' FROM lookalike WHERE b = ?) l CROSS JOIN show s ON s.feed_id = l.other CROSS JOIN facts f ON f.pos = s.pos ORDER BY l.confidence DESC, s.pos LIMIT ? OFFSET ?`,
+      `SELECT ${RELATED_COLUMNS}, l.label, l.confidence, l.likely_original FROM (SELECT b AS other, label, confidence, iif(a_is_original, 'this_show', NULL) AS likely_original FROM lookalike WHERE a = ? UNION ALL SELECT a, label, confidence, iif(a_is_original, 'other_feed', NULL) FROM lookalike WHERE b = ?) l CROSS JOIN show s ON s.feed_id = l.other CROSS JOIN facts f ON f.pos = s.pos ORDER BY l.confidence DESC, s.pos LIMIT ? OFFSET ?`,
       feedId,
       feedId,
       limit,
@@ -937,9 +943,10 @@ export class CatalogQueries {
       total,
       shows: rows.map((row) => ({
         ...toRelatedShow(row),
+        ...present({ added: dayOrNull(row.added) }),
         label: row.label,
         confidence: row.confidence,
-        likely_original: row.likely_original,
+        ...present({ likely_original: row.likely_original }),
       })),
     };
   }

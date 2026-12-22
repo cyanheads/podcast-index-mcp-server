@@ -8,13 +8,19 @@
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { podcastGetShows } from '@/mcp-server/tools/definitions/podcast-get-shows.tool.js';
-import { CatalogModel } from '../helpers/catalog-model.js';
+import { CatalogModel, NEW_YEAR } from '../helpers/catalog-model.js';
 import { readLookups } from '../helpers/catalog-text.js';
+import { serveCatalog } from '../helpers/catalog-tools.js';
 import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
 import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
 import { numbersIn } from '../helpers/output-schemas.js';
-import { OWNER_DOMAIN_MARK, OWNER_MARK, SOURCE_SHOWS } from '../helpers/source-catalog.js';
+import {
+  OWNER_DOMAIN_MARK,
+  OWNER_MARK,
+  SOURCE_SHOWS,
+  sourceShow,
+} from '../helpers/source-catalog.js';
 import { temporaryDirectory } from '../helpers/temporary-directory.js';
 import {
   blocksOf,
@@ -44,6 +50,25 @@ it('without a catalog, says how to build one', async () => {
   expect(data.reason).toBe('catalog_not_ready');
   expect(data).not.toHaveProperty('retryable');
   expect(data.recovery.hint).toMatch(/\bmirror init\b.*podcast_list_reference\b.*\bcoverage\b/);
+});
+
+it('calls no show a copy of a feed that was listed after it, unless an Apple ID says so', async () => {
+  const publisher = sourceShow({ id: 1, title: 'Garden Air', createdOn: NEW_YEAR - 86_400 });
+  const repost = sourceShow({ id: 2, title: 'Garden Air', createdOn: NEW_YEAR, itunesId: '' });
+  for (const [basis, copyOf] of [
+    ['first_stored', undefined],
+    ['itunes_id', { feed_id: 2, title: 'Garden Air', confidence: 0.75 }],
+  ] as const) {
+    await serveCatalog({
+      shows: [publisher, repost],
+      lookalikes: [{ a: 2, b: 1, basis, confidence: 0.75, label: 'copy' }],
+    });
+    const result = await getShows(['1', '2']);
+    const copies = result.structured.results.map(({ show }) => show?.copy_of);
+    expect(copies, basis).toEqual([copyOf, undefined]);
+    expect(result.text.includes('Likely copy of'), basis).toBe(copyOf !== undefined);
+    expect(readLookups(blocksOf(result))).toEqual(result.structured);
+  }
 });
 
 it('publishes whole numbers as plain integers, without the range of a double', () => {

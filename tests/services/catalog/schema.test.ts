@@ -62,6 +62,59 @@ describe('a language', () => {
     expect(normalizeLanguage('en-in')).toBe('en-in');
   });
 
+  it.each([
+    ['another English name', 'bn', ['Bengali', 'bangla', 'বাংলা']],
+    ['another English name', 'fa', ['Farsi', 'Persian', 'فارسی']],
+    ['the name of a code that runtimes call Filipino', 'tl', ['TAGALOG']],
+    ['a name of two words, however they are joined', 'ht', ['Haitian Creole', 'haitian_creole']],
+    ['a name without its accents', 'mi', ['Māori', 'Maori']],
+    ['a name without its accents', 'es', ['Español', 'espanol']],
+    ['a name without its accents', 'nb', ['Norwegian Bokmål', 'norwegian bokmal', 'Bokmål']],
+    ['a name that Node also gives to Twi', 'ak', ['Akan']],
+    ['a name that Bun and Node spell differently', 'dv', ['Dhivehi', 'Divehi']],
+    ['a name that Bun and Node spell differently', 'se', ['Northern Sami', 'North Sámi']],
+    ['a name that only Bun gives', 'co', ['corsu']],
+    ['a name with something after it', 'ar', ['Arabic (']],
+  ])('is known by %s: %s', (_name, code, names) => {
+    expect(names.map(normalizeLanguage)).toEqual(names.map(() => code));
+  });
+
+  it.each([
+    ['Norwegia', 'no'],
+    ['Hungaria', 'hu'],
+    ['Portuguê', 'pt'],
+    ['Nederlan', 'nl'],
+    ['Vietname', 'vi'],
+  ])('is known by the eight characters the source keeps of a name: %s', (written, code) => {
+    expect(normalizeLanguage(written)).toBe(code);
+  });
+
+  it.each([
+    ['a language without a two-letter code', ['filipino', 'cantonese', 'hawaiian']],
+    ['a name several languages share', ['gaelic', 'ndebele', 'sotho']],
+    ['the first word of a longer name', ['northern', 'scottish', 'western']],
+    ['the start of two names', ['interlin']],
+    ['a name cut anywhere else', ['bengal', 'norwegi', 'engli']],
+  ])('stays as written when it is %s', (_name, values) => {
+    expect(values.map(normalizeLanguage)).toEqual(values);
+  });
+
+  it('is known by every English name this runtime has for a two-letter code', () => {
+    const english = new Intl.DisplayNames('en', { fallback: 'none', type: 'language' });
+    const letters = Array.from('abcdefghijklmnopqrstuvwxyz');
+    const names = letters.flatMap((first) =>
+      letters.flatMap((second) => {
+        const code = `${first}${second}`;
+        const name = english.of(code);
+        // Withdrawn codes, and two that Node gives the name of another language.
+        const isRenamed = ['bh', 'in', 'iw', 'ji', 'jw', 'mo', 'sh', 'tl', 'tw'].includes(code);
+        return name && !isRenamed ? [[name, code]] : [];
+      }),
+    );
+    expect(names.length).toBeGreaterThan(170);
+    expect(names.map(([name = '']) => [name, normalizeLanguage(name)])).toEqual(names);
+  });
+
   it('filters by every region when it is all letters, and else by its whole value', () => {
     expect(languageTag('en')).toBe('len');
     expect(languageTag('en-us')).toBe('f656e2d7573');
@@ -233,7 +286,7 @@ describe('the tables', () => {
         facet: 'kind TEXT!, value TEXT!, shows INTEGER!',
         facts:
           'pos INTEGER, newest INTEGER, oldest INTEGER, added INTEGER, episodes INTEGER!, popularity INTEGER!, recommended_by INTEGER!, explicit INTEGER!',
-        lookalike: 'a INTEGER!, b INTEGER!, label TEXT!, confidence REAL!',
+        lookalike: 'a INTEGER!, b INTEGER!, label TEXT!, confidence REAL!, a_is_original INTEGER!',
         meta: 'key TEXT!, value TEXT!',
         rank_group: 'first INTEGER, last INTEGER!, popularity INTEGER!, recommended_by INTEGER!',
         recommendation: 'target INTEGER!, source INTEGER!, author INTEGER!',

@@ -51,7 +51,10 @@ export interface FeedCopy {
   status: 'ok' | 'stale';
 }
 
-/** Why there is no copy of a feed. `timed_out` includes one that was still waiting when the call ran out of time. */
+/**
+ * Why there is no copy of a feed. `timed_out` is the call running out of time, for a feed still
+ * waiting its turn too. A host that outlasts the limit of its own request is `unreachable`.
+ */
 export interface FeedFailure {
   status: FeedFailureReason;
 }
@@ -135,7 +138,8 @@ export interface FeedCounts {
   episodesWithTranscript: number;
   /** Episodes that pass every filter. */
   matches: number;
-  /** The oldest date in the feed. Absent when no episode has one. */
+  /** The newest date in the feed. Absent when no episode has one, like the oldest. */
+  newestMs?: number;
   oldestMs?: number;
   /** Undated episodes a date bound left out, though they pass every other filter. */
   undatedLeftOut: number;
@@ -275,7 +279,10 @@ export interface PassageSearch {
   matches: PassageMatch[];
   /** The passage of the first match left out, when there are more than were asked for. */
   nextPassage?: number;
-  /** With no match at all: how many passages hold each term on its own. Exclusions are not listed. */
+  /**
+   * With no match at all: how many passages hold each term on its own, a phrase that none holds
+   * followed by its words. Exclusions are not listed.
+   */
   noMatch?: { passages: number; word: string }[];
   totalMatches: number;
   totalPassages: number;

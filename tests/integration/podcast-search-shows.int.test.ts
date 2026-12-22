@@ -86,6 +86,93 @@ it('takes a language by its name or by either code, for shows that give it in an
   }
 });
 
+it('finds the same shows by any name of a language as by its code, and refuses a name it has no code for', async () => {
+  // As feeds write them: the code, another English name, and one the source cut at eight characters.
+  await serveCatalog({
+    shows: [
+      sourceShow({ id: 1, language: 'bn' }),
+      sourceShow({ id: 2, language: 'Bengali' }),
+      sourceShow({ id: 3, language: 'bn-IN' }),
+      sourceShow({ id: 4, language: 'no' }),
+      sourceShow({ id: 5, language: 'Norwegia' }),
+      sourceShow({ id: 6, language: 'fil' }),
+    ],
+  });
+  for (const [names, found] of [
+    [
+      ['bn', 'Bengali', 'Bangla', 'ben'],
+      [
+        [1, 'bn'],
+        [2, 'bn'],
+        [3, 'bn-in'],
+      ],
+    ],
+    [
+      ['no', 'Norwegian', 'norsk'],
+      [
+        [4, 'no'],
+        [5, 'no'],
+      ],
+    ],
+  ] as const) {
+    for (const language of names) {
+      const result = await search({ languages: [language] });
+      const { shows, total } = result.structured;
+      expect(total, language).toBe(found.length);
+      expect(shows.map((show) => [show.feed_id, show.language]).toSorted()).toEqual(found);
+      expect(result.structured).not.toHaveProperty('notice');
+      expect(readSearch(blocksOf(result))).toEqual(result.structured);
+    }
+  }
+  const { data } = await failTool(podcastSearchShows, { languages: ['Filipino'] });
+  expect(data).toMatchObject({ reason: 'unknown_filter_value', value: 'Filipino' });
+});
+
+it('finds a title typed without its apostrophe, and gives it as published', async () => {
+  await serveCatalog({
+    shows: [
+      sourceShow({ id: 1, title: 'It’s Been a Minute', popularityScore: 5 }),
+      sourceShow({ id: 2, title: 'Dana O\'Brell | "Needs" a Friend' }),
+      sourceShow({ id: 3, title: 'Another Minute', description: 'Its been years.' }),
+    ],
+  });
+  for (const search_in of ['title', 'all'] as const) {
+    for (const [query, id, title] of [
+      ['Its Been a Minute', 1, 'It’s Been a Minute'],
+      ['"its been a minute"', 1, 'It’s Been a Minute'],
+      ['Dana OBrell Needs a Friend', 2, 'Dana O\'Brell | "Needs" a Friend'],
+    ] as const) {
+      const result = await search({ query, search_in });
+      const { shows, ...rest } = result.structured;
+      expect(
+        shows.map((show) => [show.feed_id, show.title]),
+        query,
+      ).toEqual([[id, title]]);
+      expect(rest, query).toEqual({ total: 1, snapshot_date: '2026-12-19' });
+      expect(readSearch(blocksOf(result))).toEqual(result.structured);
+    }
+  }
+});
+
+it('flags the later of two feeds as the copy, and not the one that was listed first', async () => {
+  await serveCatalog({
+    // Listed in the order of their IDs.
+    shows: [1, 2, 3].map((id) => sourceShow({ id, title: `Garden Air ${id}` })),
+    lookalikes: [
+      { a: 3, b: 1, basis: 'first_stored', confidence: 0.75, label: 'copy' },
+      { a: 1, b: 2, basis: 'first_stored', confidence: 0.75, label: 'copy' },
+    ],
+  });
+  const result = await search({ query: 'garden air' });
+  const copies = result.structured.shows.map((show) => [show.feed_id, show.copy_of?.feed_id]);
+  expect(copies.toSorted()).toEqual([
+    [1, undefined],
+    [2, 1],
+    [3, undefined],
+  ]);
+  expect(readSearch(blocksOf(result))).toEqual(result.structured);
+});
+
 describe('a date the source does not give', () => {
   it('leaves added out, and says so', async () => {
     const undated = {
@@ -432,6 +519,7 @@ describe('over the made-up shows', () => {
 
     it.each([
       ['no letter or digit', '... "!"', /no letter or digit/],
+      ['only an operator', 'OR', /only operators\b.*"OR"/],
       ['33 terms', Array.from({ length: 33 }, (_, i) => `w${i}`).join(' '), /\b33\b.*\b32\b/],
       ['1,001 characters', 'x'.repeat(1_001), /\b1,001\b.*\b1,000\b/],
     ])('for a query with %s says what is wrong with it', async (_name, query, says) => {

@@ -121,7 +121,20 @@ describe('parseQuery', () => {
     expect(parseQuery(query).title).toBe(title);
   });
 
-  it.each(['', '   ', '-', '""', '-"', '!!! ???', '🐝', '™', 'ـ', 'OR', 'OR OR'])(
+  it.each(['OR', 'OR OR', '- OR "…"', 'OR AND OR'])(
+    'rejects %j, which holds letters but only in operators',
+    (query) => {
+      const error = rejection(query);
+      expect(error.code).toBe(JsonRpcErrorCode.ValidationError);
+      expect(error.data).toMatchObject({ reason: 'invalid_query' });
+      expect(error.message).toBe(
+        'The query holds only operators and no word to search for. To search for an operator as a word, quote it: "OR".',
+      );
+      expect(parseQuery('"OR"')).toMatchObject({ groups: [['or']], rereadings: [] });
+    },
+  );
+
+  it.each(['', '   ', '-', '""', '-"', '!!! ???', '🐝', '™', 'ـ'])(
     'rejects %j, which has nothing to search for',
     (query) => {
       const error = rejection(query);

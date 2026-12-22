@@ -264,6 +264,17 @@ export const SHOWS = {
   symbolEmoji: sourceShow({ id: 347, title: 'Podcast\u{1f399}\ufe0f' }),
   symbolTrademark: sourceShow({ id: 348, title: 'Magnetic™', itunesAuthor: '🐝Buzzwork🐝' }),
 
+  // One word with and without an apostrophe, in titles and in an author.
+  apostropheTitle: sourceShow({ id: 311, title: "Keeper's Table", popularityScore: 2 }),
+  apostropheCurly: sourceShow({ id: 312, title: 'The Keeper’s Kitchen', explicit: 1 }),
+  apostropheAuthor: sourceShow({
+    id: 313,
+    title: 'Open Table',
+    itunesAuthor: "The Keeper's Guild",
+  }),
+  apostropheNone: sourceShow({ id: 314, title: 'Keepers' }),
+  apostropheElided: sourceShow({ id: 315, title: "Table d'une Keeper" }),
+
   // Number columns that do not hold a usable number.
   textNumbers: sourceShow({
     id: 351,
@@ -442,6 +453,8 @@ export const RECOMMENDATIONS: readonly SourceRecommendation[] = [
 export interface SourceLookalike {
   a: number | string;
   b: number | string;
+  /** Why the source takes `a` for the original. `itunes_id` unless given. */
+  basis?: string;
   confidence: number | string;
   label: string;
 }
@@ -539,9 +552,10 @@ export function lookalikesCsv(
     ...UNUSABLE_LOOKALIKES,
   ],
 ): string {
-  const rows = pairs.map(({ a, b, confidence, label }, i) => [
+  const rows = pairs.map(({ a, b, basis = 'itunes_id', confidence, label }, i) => [
     label,
     confidence,
+    basis,
     a,
     `Feed "${a}",\nsecond line`,
     `${OWNER_DOMAIN_MARK}${2 * i}.example.com`,
@@ -552,6 +566,7 @@ export function lookalikesCsv(
   const header = [
     'label',
     'confidence',
+    'original_basis',
     'feed_a_id',
     'feed_a_title',
     'feed_a_owner_email_domain',

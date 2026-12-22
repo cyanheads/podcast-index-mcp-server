@@ -53,6 +53,25 @@ const CLUSTER = new RegExp(
 );
 const HANGUL = /\p{Script=Hangul}/u;
 
+/** What publishers write for an apostrophe: quotes, accents and primes, and letters such as the Hawaiian okina. */
+const APOSTROPHE = String.raw`['\u{60}\u{b4}\u{2b9}\u{2bb}\u{2bc}\u{2be}\u{2bf}\u{5f3}\u{2018}\u{2019}\u{2032}\u{ff07}]`;
+
+/**
+ * The start of `l'air`, `c'est` or `qu'il`, before a vowel or h. Joined, these would make other
+ * words: `dune` is in 100 titles, and `d'une` in 407.
+ */
+const ELISION = `(?<![${WORD_CHARACTERS}])(?:[cdjlmnst]|qu)${APOSTROPHE}(?=[aeiouyhæœà-åè-ïò-öù-ý])`;
+/** An apostrophe between a letter or digit, with its marks, and a letter. */
+const INNER_APOSTROPHE = new RegExp(
+  String.raw`${APOSTROPHE}(?<=[\p{L}\p{N}]\p{M}*${APOSTROPHE})(?<!${ELISION})(?=\p{L})`,
+  'giu',
+);
+
+/** Text with the apostrophes inside its words taken out, the way many people type them: `It's` as `Its`. */
+export function joinApostrophes(text: string): string {
+  return text.replace(INNER_APOSTROPHE, '');
+}
+
 /** Compatibility forms unified: full-width letters, ligatures and styled letters become plain ones. */
 export function unifyForms(text: string): string {
   return text.replace(TRADEMARKS, ' ').normalize('NFKC');

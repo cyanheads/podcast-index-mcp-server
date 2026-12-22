@@ -14,7 +14,8 @@ const NOT_GIVEN = 'Not given';
 const number = (text: string | undefined) =>
   text === undefined ? undefined : Number(text.replaceAll(',', ''));
 const given = (text: string | undefined) => (text === NOT_GIVEN ? undefined : text);
-const day = (text: string | undefined) => (text === 'not given' ? undefined : text);
+/** A value inside a line, where "not given" is written small. */
+const unlessNotGiven = (text: string | undefined) => (text === 'not given' ? undefined : text);
 /** Categories, which hold no comma. */
 const listed = (text: string | undefined) => (text === 'none' ? [] : text?.split(', '));
 
@@ -126,9 +127,9 @@ function readShow(title: Line, reader: Reader): Fields {
     categories: listed(categories),
     explicit: explicit === 'yes',
     episode_count: number(episodes),
-    newest_episode: day(newest),
-    oldest_episode: day(oldest),
-    added: day(added),
+    newest_episode: unlessNotGiven(newest),
+    oldest_episode: unlessNotGiven(oldest),
+    added: unlessNotGiven(added),
     popularity: number(popularity),
     recommended_by: number(recommended),
     ...(original && {
@@ -207,7 +208,7 @@ export function readLookups(blocks: readonly Block[]): Fields {
             feed_id: number(line.codes[0]),
             title: given(line.bold[0]),
             author: given(author),
-            newest_episode: day(newest),
+            newest_episode: unlessNotGiven(newest),
           };
         }),
       }),
@@ -222,7 +223,7 @@ function readRelatedShow(line: Line): { details: string; show: Fields } {
   const [title = ''] = line.bold;
   const { author, episodes, newest, popularity, recommended, language, categories, details } = read(
     { ...line, text: line.text.slice(title.length) },
-    /^ \(feed \d+\) by (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given) \| Popularity tier (?<popularity>\d+) \| Recommended by (?<recommended>[\d,]+) \| Language: (?<language>.*) \| Categories: (?<categories>.*?)(?: \| (?<details>(?:Shared recommenders|Label:) .*))?$/,
+    /^ \(feed \d+\) by (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given) \| Popularity tier (?<popularity>\d+) \| Recommended by (?<recommended>[\d,]+) \| Language: (?<language>.*) \| Categories: (?<categories>.*?)(?: \| (?<details>(?:Shared recommenders|Added) .*))?$/,
   );
   return {
     details: details ?? '',
@@ -233,7 +234,7 @@ function readRelatedShow(line: Line): { details: string; show: Fields } {
       language: given(language),
       categories: listed(categories),
       episode_count: number(episodes),
-      newest_episode: day(newest),
+      newest_episode: unlessNotGiven(newest),
       popularity: number(popularity),
       recommended_by: number(recommended),
     },
@@ -261,11 +262,17 @@ function readAlsoRecommended(line: Line): Fields {
 
 function readOtherFeed(line: Line): Fields {
   const { details, show } = readRelatedShow(line);
-  const { label, confidence, original } = read(
+  const { added, label, confidence, original } = read(
     { ...line, text: details },
-    /^Label: (?<label>\w+), confidence (?<confidence>[\d.]+), likely original: (?<original>\w+)$/,
+    /^Added (?<added>\S+|not given) \| Label: (?<label>\w+), confidence (?<confidence>[\d.]+), likely original: (?<original>\w+|not given)$/,
   );
-  return { ...show, label, confidence: Number(confidence), likely_original: original };
+  return {
+    ...show,
+    added: unlessNotGiven(added),
+    label,
+    confidence: Number(confidence),
+    likely_original: unlessNotGiven(original),
+  };
 }
 
 export function readRelated(blocks: readonly Block[]): Fields {
@@ -287,15 +294,16 @@ export function readRelated(blocks: readonly Block[]): Fields {
       inputs.push({ input: input.codes[0], found, guidance: about?.text });
       continue;
     }
-    const { language, categories } = read(
+    const { added, language, categories } = read(
       about,
-      /\(feed \d+\) \| Language: (?<language>.*) \| Categories: (?<categories>.*)$/,
+      /\(feed \d+\) \| Added (?<added>\S+|not given) \| Language: (?<language>.*) \| Categories: (?<categories>.*)$/,
     );
     inputs.push({
       input: input.codes[0],
       found,
       feed_id: number(about?.codes[0]),
       title: given(about?.bold[0]),
+      added: unlessNotGiven(added),
       language: given(language),
       categories: listed(categories),
       recommending_shows: list(3, 'Recommended by', plain),

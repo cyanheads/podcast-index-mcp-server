@@ -155,6 +155,18 @@ describe('WebVTT', () => {
     ).toEqual([[1, 3, 'Bo', "Hi here's the thing: no"]]);
   });
 
+  it('reads a label below a voice that has ended, but none within a voice', () => {
+    expect(
+      vtt(
+        '00:01.000 --> 00:02.000\n<v Bo>Hi</v>\nAda Quill: hello\n\n00:02.000 --> 00:03.000\n<v Bo>Dear\nAda Quill: hello',
+      ),
+    ).toEqual([
+      [1, 2, 'Bo', 'Hi'],
+      [1, 2, null, 'Ada Quill: hello'],
+      [2, 3, 'Bo', 'Dear Ada Quill: hello'],
+    ]);
+  });
+
   it('splits a cue that two voices share', () => {
     expect(vtt('00:01.000 --> 00:02.000\n<v Bo>Hi</v> <v Ada>Hello')).toEqual([
       [1, 2, 'Bo', 'Hi'],
@@ -221,6 +233,62 @@ describe('SRT', () => {
     ]);
   });
 
+  it('gives each speaker of a shared caption their own words', () => {
+    expect(srt('Bo: Hi\nall\nAda: Yo', 'Ada: So<br>Bo: Yes', 'and no')).toEqual([
+      [0, 1, 'Bo', 'Hi all'],
+      [0, 2, 'Ada', 'Yo So'],
+      [1, 3, 'Bo', 'Yes and no'],
+    ]);
+  });
+
+  it('credits nobody after a label it cannot place', () => {
+    expect(srt('Bo: a', 'b', 'Theme music: Here we go!', 'c', 'Bo: d')).toEqual([
+      [0, 2, 'Bo', 'a b'],
+      [2, 4, null, 'Theme music: Here we go! c'],
+      [4, 5, 'Bo', 'd'],
+    ]);
+  });
+
+  it('goes on with a sentence that wraps before a word with a colon', () => {
+    expect(
+      srt(
+        'Bo: Hi. Some have a\nfood allergy: nuts,',
+        'milk. They hear',
+        'from us: be calm.',
+        'Bo: Ok.',
+      ),
+    ).toEqual([
+      [0, 4, 'Bo', 'Hi. Some have a food allergy: nuts, milk. They hear from us: be calm. Ok.'],
+    ]);
+    // Nor is it a speaker because it comes back.
+    expect(
+      srt('Bo: Hi. Take one,\nfor example: x.', 'Or this,\nfor example: y.', 'Bo: Ok.'),
+    ).toEqual([[0, 3, 'Bo', 'Hi. Take one, for example: x. Or this, for example: y. Ok.']]);
+    // A sentence has ended, or was broken off, so these may be someone else's words.
+    for (const before of ['Hi.', 'Hi?”', 'Well…', 'I was —', 'Go-']) {
+      expect(srt(`Bo: ${before}\nbell hooks: yes.`, 'Bo: ok.')).toEqual([
+        [0, 1, 'Bo', before],
+        [0, 1, null, 'bell hooks: yes.'],
+        [1, 2, 'Bo', 'ok.'],
+      ]);
+    }
+  });
+
+  it('gives a speaker in lowercase the words that cut into a sentence', () => {
+    expect(srt('Bo: Hi. I love the', 'wren: Yes.', 'Bo: story of that.\nwren: Ok.')).toEqual([
+      [0, 1, 'Bo', 'Hi. I love the'],
+      [1, 2, 'wren', 'Yes.'],
+      [2, 3, 'Bo', 'story of that.'],
+      [2, 3, 'wren', 'Ok.'],
+    ]);
+  });
+
+  it('takes no name that a bracket opens, which holds what someone threw in', () => {
+    expect(
+      srt('Bo: a', 'turn to you\n(Ada Quill: yes), one', 'and you\n[Ada Quill: no]. b', 'Bo: c'),
+    ).toEqual([[0, 4, 'Bo', 'a turn to you (Ada Quill: yes), one and you [Ada Quill: no]. b c']]);
+  });
+
   it.each([
     [
       'blank lines are missing',
@@ -276,6 +344,14 @@ describe('labels', () => {
     'Ада',
     '主持人',
     'Host 2',
+    'Ada Quill, CPA',
+    'Ada Quill, Ph.D.',
+    'Ada Quill, CEO of Hive Inc., she/her',
+    'Ada Quill she/hers',
+    'Ada Quill, she/they',
+    'Ada she/her (Host)',
+    '[Ada]',
+    'Dr. Bartholomew Quill-Montgomery (Professor of Apiology)',
   ])('%s is one when used twice', (name) => {
     expect(srt(`${name}: a`, `${name}: b`)).toEqual([[0, 2, name, 'a b']]);
   });
@@ -295,8 +371,69 @@ describe('labels', () => {
     ['seven words', 'One Two Three Four Five Six Seven: a'],
     ['a time of day', '10:30 a'],
     ['an address', 'https://example.com a'],
+    ['a note', 'Note: a'],
+    ['a part of the show', 'Chapter 3: a'],
+    ['a label that may be prose, without a name beside it', 'bell hooks: a'],
   ])('%s is none, however often it is used', (_name, line) => {
     expect(srt(line, line)).toEqual([[0, 2, null, `${line} ${line}`]]);
+  });
+
+  it.each([
+    'bell hooks',
+    'wren',
+    'moss (half asleep)',
+    'wren, they/them',
+    'wren, host',
+    'Ada Quill, who keeps bees',
+    'The Beekeeper',
+    'Bo "Buzz" Marrow',
+    'Professor Emeritus Bo Marrow of Hive University Press',
+  ])('%s is one when used twice beside a name', (label) => {
+    expect(srt('Bo: a', `${label}: b`, 'Bo: c', `${label}: d`)).toEqual([
+      [0, 1, 'Bo', 'a'],
+      [1, 2, label, 'b'],
+      [2, 3, 'Bo', 'c'],
+      [3, 4, label, 'd'],
+    ]);
+  });
+
+  it.each([
+    'bell hooks',
+    'wren, host',
+    'the IT guy',
+    '[laughs]',
+    '2',
+    'Note',
+    'Chapter 3',
+    'Dr. Bartholomew Quill-Montgomery (Professor of Apiology)',
+    'Professor Emeritus Bo Marrow of Hive University Press',
+  ])('%s ends the turn before it when used once', (label) => {
+    expect(srt('Bo: a', `${label}: b`, 'c', 'Bo: d')).toEqual([
+      [0, 1, 'Bo', 'a'],
+      [1, 3, null, `${label}: b c`],
+      [3, 4, 'Bo', 'd'],
+    ]);
+  });
+
+  it.each([
+    'We won. And',
+    'Why? Because',
+    "So it's both",
+    'And the last plug',
+    'What I mean is',
+    'And if you have the time today',
+    'Well Ada, what we saw at the hive was',
+  ])('%s does not end a turn', (clause) => {
+    expect(srt('Bo: a', `${clause}: b`, 'Bo: c')).toEqual([[0, 3, 'Bo', `a ${clause}: b c`]]);
+  });
+
+  it('stays in the text, credited to nobody, when no words follow it', () => {
+    expect(srt('Bo: a', 'Ada:', 'Bo: b', 'Ada:')).toEqual([
+      [0, 1, 'Bo', 'a'],
+      [1, 2, null, 'Ada:'],
+      [2, 3, 'Bo', 'b'],
+      [3, 4, null, 'Ada:'],
+    ]);
   });
 
   it('can be written with a fullwidth colon', () => {
@@ -385,6 +522,64 @@ describe('HTML', () => {
         '<cite>Ada</cite><time>0:09</time><p>In <cite>The Hive</cite> at <time>dawn</time> x</p><p>y</p>',
       ),
     ).toEqual([[9, null, 'Ada', 'In The Hive at dawn x y']]);
+  });
+
+  it('carries a cite on to later paragraphs until a label or a heading', () => {
+    expect(
+      html(
+        '<cite>Ada</cite><time>0:01</time><p>My point: a</p><p>b</p><p>bell hooks: c</p><p>d</p><cite>Bo</cite><time>0:05</time><p>e</p><h2 id="x"><a href="#x">Bees</a></h2><p>f</p><cite>Ada</cite><p>g</p>',
+      ),
+    ).toEqual([
+      [1, null, 'Ada', 'My point: a b'],
+      [null, null, null, 'bell hooks: c d'],
+      [5, null, 'Bo', 'e'],
+      [null, null, null, 'Bees f'],
+      [null, null, 'Ada', 'g'],
+    ]);
+  });
+
+  it('knows a heading from the paragraphs around it, and from a speaker', () => {
+    expect(html('<h3><cite>Bo</cite></h3><p>a</p><h2>Bees<p>b</p><cite>Bo</cite><p>c</p>')).toEqual(
+      [
+        [null, null, 'Bo', 'a'],
+        [null, null, null, 'Bees b'],
+        [null, null, 'Bo', 'c'],
+      ],
+    );
+    expect(html('<h3>Ada (0:01)</h3><p>a</p><h2>Bees</h2><p>b</p>')).toEqual([
+      [1, null, 'Ada', 'a'],
+      [null, null, null, 'Bees b'],
+    ]);
+  });
+
+  it('takes a heading for a label only when it holds nothing else', () => {
+    // A page that lists its stories, then tells each under its heading.
+    expect(
+      html(
+        '<p>Hives: two are lost.</p><p>A swarm.</p><h3>Hives: two are lost.</h3><p>Bo: a</p><h3>Story two</h3><p>Bo: b</p>',
+      ),
+    ).toEqual([
+      [null, null, null, 'Hives: two are lost. A swarm. Hives: two are lost.'],
+      [null, null, 'Bo', 'a'],
+      [null, null, null, 'Story two'],
+      [null, null, 'Bo', 'b'],
+    ]);
+    expect(html('<h4>Ada:</h4><p>a</p><h4>Bo:</h4><p>b</p><h4>Ada:</h4><p>c</p>')).toEqual([
+      [null, null, 'Ada', 'a'],
+      [null, null, null, 'Bo: b'],
+      [null, null, 'Ada', 'c'],
+    ]);
+  });
+
+  it.each<[name: string, cite: string, speaker: string | null]>([
+    ['without a speaker', '', null],
+    ['below a cite', '<cite>Ada</cite>', 'Ada'],
+  ])('takes no word of a word-by-word file %s for a label', (_name, cite, speaker) => {
+    expect(
+      html(
+        `${cite}<p><span data-t="1">Twitter:</span> <span data-t="2">bad.</span> <span data-t="3">Twitter:</span> <span data-t="4">good.</span></p>`,
+      ),
+    ).toEqual([[1, null, speaker, 'Twitter: bad. Twitter: good.']]);
   });
 
   it('reads the time of each word, so that every word is a cue', () => {
@@ -478,6 +673,104 @@ describe('plain text', () => {
       'a time of day in a sentence',
       'We met at 10:30\nok',
       [[null, null, null, 'We met at 10:30 ok']],
+    ],
+    [
+      'a time in a sentence that begins with a name and a comma',
+      'Ada (0:01)\na\nThanks Bo, see you at 10:30\nb\nOkay Bo, let us look at that (0:10)\nc\nBo (0:20)\nd\nHey Ada, the hive opens at 9:00\ne',
+      [
+        [1, null, 'Ada', 'a Thanks Bo, see you at 10:30 b Okay Bo, let us look at that (0:10) c'],
+        [20, null, 'Bo', 'd'],
+        [null, null, null, 'Hey Ada, the hive opens at 9:00 e'],
+      ],
+    ],
+    [
+      'labels in any casing, with a time on their line',
+      'Ada Quill she/hers (0:08)\na\n\nmoss (half asleep) (0:20)\nb\n\nc\n\nMarrow Quill, they/them (0:30)\nd\n\nbell hooks (0:40)\ne',
+      [
+        [8, null, 'Ada Quill she/hers', 'a'],
+        [20, null, 'moss (half asleep)', 'b c'],
+        [30, null, 'Marrow Quill, they/them', 'd'],
+        [40, null, 'bell hooks', 'e'],
+      ],
+    ],
+    [
+      'lowercase labels with times when they recur, and no name does',
+      'wren (0:01)\na\nbell hooks (0:02)\nb\nwren (0:03)\nc',
+      [
+        [1, null, 'wren', 'a'],
+        [2, null, null, 'bell hooks (0:02) b'],
+        [3, null, 'wren', 'c'],
+      ],
+    ],
+    [
+      'names with a suffix before a time',
+      'Ada Quill, CPA: [0:14] a\n\nBo Marrow, CEO of Hive Inc.: [0:20] b',
+      [
+        [14, null, 'Ada Quill, CPA', 'a'],
+        [20, null, 'Bo Marrow, CEO of Hive Inc.', 'b'],
+      ],
+    ],
+    [
+      'a range beside a name',
+      'Ada (0:02 - 0:05)\na\n\nBo [0:05 --> 0:09]: b',
+      [
+        [2, 5, 'Ada', 'a'],
+        [5, 9, 'Bo', 'b'],
+      ],
+    ],
+    [
+      'a time among the first words of a turn',
+      'Ada: And [0:30] so\n\nAda: I say [1:00] yes\n\nBo: Good. Good to see [1:30] you\n\nBo: ok',
+      [
+        [null, null, 'Ada', 'And [0:30] so I say [1:00] yes'],
+        [null, null, 'Bo', 'Good. Good to see [1:30] you ok'],
+      ],
+    ],
+    [
+      'a time among the first words of a line without a label',
+      'Ada: a\nAnd [0:30] so\nAda: b',
+      [
+        [null, null, 'Ada', 'a'],
+        [30, null, null, 'And [0:30] so'],
+        [null, null, 'Ada', 'b'],
+      ],
+    ],
+    [
+      'the first line below a name as that speaker’s, whatever it holds',
+      'Ada (0:01)\nTwitter: a\n\nBo (0:05)\nQuick question: b',
+      [
+        [1, null, 'Ada', 'Twitter: a'],
+        [5, null, 'Bo', 'Quick question: b'],
+      ],
+    ],
+    [
+      'a name with nothing under it but another label as no turn',
+      'Ada: a\nBo: b\nAda:\nbell hooks: c\nBo: d\nTheme music:\ne',
+      [
+        [null, null, 'Ada', 'a'],
+        [null, null, 'Bo', 'b'],
+        [null, null, null, 'Ada: bell hooks: c'],
+        [null, null, 'Bo', 'd'],
+        [null, null, null, 'Theme music: e'],
+      ],
+    ],
+    [
+      'parts of the show, and a list of them, as nobody’s words',
+      'Welcome (0:00)\nMeeting the queen (4:20)\n\nAda (0:02)\na\n\nChapter 3 (4:20)\nb',
+      [
+        [0, null, null, 'Welcome (0:00)'],
+        [260, null, null, 'Meeting the queen (4:20)'],
+        [2, null, 'Ada', 'a'],
+        [260, null, null, 'Chapter 3 (4:20) b'],
+      ],
+    ],
+    [
+      'an unplaced label without brackets as the end of a turn, and its time as text',
+      'Ada 0:01\na\nbell hooks 0:20\nb',
+      [
+        [1, null, 'Ada', 'a'],
+        [null, null, null, 'bell hooks 0:20 b'],
+      ],
     ],
     [
       'names alone',
@@ -618,6 +911,19 @@ describe('cost', () => {
       (size) => 'Ab Cd (Ef) (0:0 (0:00 ( \n'.repeat(size),
       50,
     ],
+    ['turns of the same two labels', (size) => 'Ab Cd: x\nab cd: y\n'.repeat(size), 50],
+    ['labels with times', (size) => 'Ab Cd (0:01)\nx\nab cd (0:02)\ny\n'.repeat(size), 50],
+    ['a label that never ends', (size) => `Ab${' cd,'.repeat(size)}`, 1_000],
+    ['a label of many words', (size) => `Ab${' Cd,'.repeat(size)}: x`, 1_000],
+    ['a label of brackets', (size) => `Ab${' ('.repeat(size)}: x`, 1_000],
+    ['a label of periods', (size) => `Ab ${'a.'.repeat(size)}: x`, 1_000],
+    ['captions of labels', (size) => `WEBVTT\n\n${cue}${'Ab Cd: x\n'.repeat(size)}`, 50],
+    [
+      'captions that wrap before a colon',
+      (size) => `WEBVTT\n\n${cue}Ab: x.\n${'ab cd,\nab: x\n'.repeat(size)}`,
+      50,
+    ],
+    ['headings never closed', (size) => '<h2>A<p>b'.repeat(size), 100],
     ['cites never closed', (size) => '<cite>A'.repeat(size), 100],
     ['blank lines', (size) => `x${'\n'.repeat(size)}y`, 2_000],
     ['spaces', (size) => `x${' '.repeat(size)}y`, 2_000],

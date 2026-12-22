@@ -9,21 +9,21 @@ import { collapseWhitespace } from '@/services/text/normalize.js';
 import { parseClock, parseSeconds } from './dates.js';
 import { isRecord, oneLine } from './decode.js';
 import { HTML_ELEMENTS, type HtmlEvents, scanHtml } from './notes-markdown.js';
+import {
+  CLOCK_RANGE,
+  type Cue,
+  type CueTimes,
+  captionLabelOf,
+  clockTimes,
+  labelOf,
+  prefixOf,
+  resolveSpeakers,
+  timesOf,
+} from './transcript-speakers.js';
 import type { Passage, PassageCue, TranscriptFormat, TranscriptParseResult } from './types.js';
 
 const MAX_PASSAGE_S = 60;
 const MAX_PASSAGE_CHARS = 1200;
-const MAX_LABEL_CHARS = 48;
-
-/** One caption, segment, word, paragraph or line, as its file separates them. */
-interface Cue {
-  endS?: number | undefined;
-  /** An empty string where the file says the speaker is unknown; `undefined` where it says nothing. */
-  speaker?: string | undefined;
-  startS?: number | undefined;
-  /** One line, with its markup removed and its entities decoded. */
-  text: string;
-}
 
 /**
  * Parses a decoded transcript body. `empty` means a file without a word in it,
@@ -52,7 +52,8 @@ const READERS: Readonly<Record<TranscriptFormat, (body: string) => Cue[] | undef
   html: readHtml,
   json: readJson,
   srt: (body) => resolveSpeakers(readCaptions(body, false)),
-  text: (body) => resolveSpeakers(readLines([...linesOf(body)].map(oneLine))),
+  text: (body) =>
+    resolveSpeakers(readLines([...linesOf(body)].map((line) => ({ text: oneLine(line) })))),
   vtt: (body) => resolveSpeakers(readCaptions(body, true)),
 };
 
@@ -85,7 +86,9 @@ function* linesOf(text: string): Generator<string> {
 
 function readCaptions(body: string, isVtt: boolean): Cue[] {
   const cues: Cue[] = [];
-  let timing: Pick<Cue, 'endS' | 'startS'> | undefined;
+  /** Without it, a line that ends in no stop says nothing about the next. */
+  const isPunctuated = /[.?!]$/m.test(body);
+  let timing: CueTimes | undefined;
   let lines: string[] = [];
   /** Whether the line before was blank, and whether the last of `lines` followed a blank one. */
   let isAfterBlank = true;
@@ -104,7 +107,7 @@ function readCaptions(body: string, isVtt: boolean): Cue[] {
       // The line right above a timing is the cue's number or name, not the last cue's text.
       const above = isAfterBlank ? undefined : lines.at(-1);
       if (above && (isLastAfterBlank || /^\s*\d+\s*$/.test(above))) lines.pop();
-      if (timing) pushVoices(cues, timing, lines.join(' '));
+      if (timing) pushVoices(cues, timing, lines.join('\n'), isPunctuated);
       timing = next;
       lines = [];
       isSkipping = false;
@@ -117,12 +120,12 @@ function readCaptions(body: string, isVtt: boolean): Cue[] {
     }
     isAfterBlank = false;
   }
-  if (timing) pushVoices(cues, timing, lines.join(' '));
+  if (timing) pushVoices(cues, timing, lines.join('\n'), isPunctuated);
   return cues;
 }
 
 /** The times of a `start --> end` line; `undefined` for any other line. */
-function parseTiming(line: string): Pick<Cue, 'endS' | 'startS'> | undefined {
+function parseTiming(line: string): CueTimes | undefined {
   const arrow = line.indexOf('-->');
   if (arrow < 0) return;
   const startS = parseClock(line.slice(0, arrow));
@@ -130,32 +133,35 @@ function parseTiming(line: string): Pick<Cue, 'endS' | 'startS'> | undefined {
   return timesOf(startS, parseClock(/^\s*(\S{1,24})/.exec(line.slice(arrow + 3))?.[1] ?? ''));
 }
 
-/** An end before the start is a mistake, so it is left out. */
-function timesOf(startS: number | undefined, endS: number | undefined) {
-  return {
-    endS: startS !== undefined && endS !== undefined && endS < startS ? undefined : endS,
-    startS,
-  };
-}
-
-/** WebVTT's `<v Name>`, or `<v.loud Name>`. */
-const VOICE = /<v(?:\.[^\s<>]*)?(?:\s([^<>]*))?>/gi;
+/** WebVTT's `<v Name>`, or `<v.loud Name>`, and the end of one. */
+const VOICE = /<v(?:\.[^\s<>]*)?(?:\s([^<>]*))?>|<\/v>(?=\s)/gi;
 /** WebVTT and SRT styling. Anything else in angle brackets, such as `<inaudible>`, is text. */
 const CAPTION_MARKUP =
   /<\/?(?:v|c|i|b|u|s|em|strong|font|lang|ruby|rt|span)(?:[\s.][^<>]*)?>|<\d[\d:.]*>|\{\\[^{}]*\}/gi;
 
-/** Adds a caption, as one cue for each voice in it. */
-function pushVoices(cues: Cue[], timing: Pick<Cue, 'endS' | 'startS'>, caption: string): void {
+/** Adds a caption, as one cue for each voice in it and for each line that a label opens. */
+function pushVoices(cues: Cue[], timing: CueTimes, caption: string, isPunctuated: boolean): void {
   let speaker: string | undefined;
   let from = 0;
   const push = (end: number) => {
-    const raw = caption.slice(from, end).replace(/<br[\s/]*>/gi, ' ');
-    const text = oneLine(raw.replace(CAPTION_MARKUP, ''));
-    if (text) cues.push({ ...timing, speaker, text });
+    const raw = caption.slice(from, end).replace(/<br[\s/]*>/gi, '\n');
+    let cue: Cue | undefined;
+    for (const line of linesOf(raw.replace(CAPTION_MARKUP, ''))) {
+      const text = oneLine(line);
+      if (!text) continue;
+      const before = isPunctuated ? cues.at(-1)?.text : undefined;
+      const label = speaker === undefined ? captionLabelOf(text, before) : undefined;
+      if (cue && !label) {
+        cue.text += ` ${text}`;
+      } else {
+        cue = { ...timing, label, speaker, text };
+        cues.push(cue);
+      }
+    }
   };
   for (const voice of caption.matchAll(VOICE)) {
     push(voice.index);
-    speaker = oneLine(voice[1] ?? '');
+    speaker = voice[0].startsWith('</') ? undefined : oneLine(voice[1] ?? '');
     from = voice.index + voice[0].length;
   }
   push(caption.length);
@@ -210,14 +216,20 @@ function readHtml(body: string): Cue[] {
   return resolveSpeakers(reader.finish());
 }
 
+const HEADING = /^h[1-6]$/;
+
 /** Collects the namespace's `<cite>` and `<time>` layout, and the word times some hosts put in `data-t`. */
 class HtmlTranscript implements HtmlEvents {
   readonly #cues: Cue[] = [];
+  #isHeading = false;
   /** Whether the file marks speakers or times with elements. */
   #isMarked = false;
+  /** Whether the line is one word of a file that marks them all. */
+  #isWord = false;
   /** The `<cite>` or `<time>` being read. */
   #mark: { name: string; text: string } | undefined;
   #hasText = false;
+  /** Who the last `<cite>` names, until a line takes it. */
   #speaker: string | undefined;
   #startS: number | undefined;
   #text = '';
@@ -231,13 +243,20 @@ class HtmlTranscript implements HtmlEvents {
     } else if (wordTime !== undefined) {
       this.#endLine();
       this.#isMarked = true;
+      this.#isWord = true;
       this.#startS = parseSeconds(wordTime);
-    } else if (LINE_ELEMENTS.has(name)) this.#endLine();
+    } else if (LINE_ELEMENTS.has(name)) {
+      this.#endLine();
+      this.#isHeading ||= HEADING.test(name);
+    }
   }
 
   close(name: string): void {
     if (this.#mark?.name === name) this.#endMark();
-    else if (LINE_ELEMENTS.has(name)) this.#endLine();
+    else if (LINE_ELEMENTS.has(name)) {
+      this.#endLine();
+      if (HEADING.test(name)) this.#isHeading = false;
+    }
   }
 
   text(text: string): void {
@@ -248,7 +267,7 @@ class HtmlTranscript implements HtmlEvents {
   finish(): Cue[] {
     this.#endLine();
     // With nothing but paragraphs, times and names are written the way plain text has them.
-    return this.#isMarked ? this.#cues : readLines(this.#cues.map(({ text }) => text));
+    return this.#isMarked ? this.#cues : readLines(this.#cues);
   }
 
   #addText(text: string): void {
@@ -262,6 +281,7 @@ class HtmlTranscript implements HtmlEvents {
     this.#mark = undefined;
     if (mark.name === 'cite') {
       this.#speaker = collapseWhitespace(mark.text).replace(/ ?:$/, '');
+      this.#isHeading = false;
       this.#isMarked = true;
       return;
     }
@@ -278,136 +298,51 @@ class HtmlTranscript implements HtmlEvents {
   #endLine(): void {
     this.#endMark();
     if (this.#hasText) {
-      this.#cues.push({
-        speaker: this.#speaker,
-        startS: this.#startS,
-        text: collapseWhitespace(this.#text),
-      });
+      const text = collapseWhitespace(this.#text);
+      // A heading is said by nobody, and leaves a speaker already named to the words below it.
+      const speaker = this.#isHeading ? '' : this.#speaker;
+      const label = speaker === undefined && !this.#isWord ? prefixOf(text) : undefined;
+      this.#cues.push({ label, speaker, startS: this.#startS, text });
+      if (!this.#isHeading) this.#speaker = undefined;
       this.#startS = undefined;
     }
     this.#text = '';
     this.#hasText = false;
+    this.#isWord = false;
   }
 }
 
 // Plain text
 
-const CLOCK = String.raw`\d{1,3}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?`;
-const CLOCK_RANGE = `(${CLOCK})(?: ?(?:-->|[-–—]) ?(${CLOCK}))?`;
 /** `[00:04] text`, or a time alone on its line. */
 const TIME_FIRST = new RegExp(`^(?:[[(] ?${CLOCK_RANGE} ?[\\])](?:$|[ :-]+)|${CLOCK_RANGE}$)(.*)$`);
 /** `00:04 text`. A sentence can begin with a time of day, so one such line proves nothing. */
 const BARE_TIME_FIRST = new RegExp(`^${CLOCK_RANGE}[ :-]+(?=\\D)(.*)$`);
-/** `Name (00:02.541)`, which text may follow, or `Name 0:00`. */
-const NAME_AND_TIME = new RegExp(
-  `^(.{1,${MAX_LABEL_CHARS}}?):? ?(?:[[(](${CLOCK})[\\])]:?(?:$| )| (${CLOCK})$)(.*)$`,
-);
 
 /** @param lines Each on one line already; blank ones are ignored. */
-function readLines(lines: readonly string[]): Cue[] {
-  const hasBareTimes = lines.filter((line) => BARE_TIME_FIRST.test(line)).length > 1;
+function readLines(lines: readonly Pick<Cue, 'speaker' | 'text'>[]): Cue[] {
+  const hasBareTimes = lines.filter(({ text }) => BARE_TIME_FIRST.test(text)).length > 1;
   const cues: Cue[] = [];
-  /** What the lines since the last text say about the next. */
-  let ahead: Omit<Cue, 'text'> = {};
+  /** The times that stand before the next text. */
+  let ahead: CueTimes = {};
 
-  for (const line of lines) {
+  for (const { speaker, text: line } of lines) {
     let text = line;
-    const time = TIME_FIRST.exec(text);
-    const bareTime = hasBareTimes && !time ? BARE_TIME_FIRST.exec(text) : null;
+    const time = TIME_FIRST.exec(line);
+    const bareTime = hasBareTimes && !time ? BARE_TIME_FIRST.exec(line) : null;
     if (time) {
-      ahead = { ...ahead, ...timesOf(clock(time[1] ?? time[3]), clock(time[2] ?? time[4])) };
+      ahead = clockTimes(time[1] ?? time[3], time[2] ?? time[4]);
       text = time[5] ?? '';
     } else if (bareTime) {
-      ahead = { ...ahead, ...timesOf(clock(bareTime[1]), clock(bareTime[2])) };
+      ahead = clockTimes(bareTime[1], bareTime[2]);
       text = bareTime[3] ?? '';
     }
-    const named = NAME_AND_TIME.exec(text);
-    if (named?.[1] && isName(named[1])) {
-      ahead = { speaker: named[1], startS: clock(named[2] ?? named[3]) };
-      text = named[4] ?? '';
-    }
     if (!text) continue;
-    cues.push({ ...ahead, text });
+    const label = labelOf(text);
+    // A heading that says more than a name is a title, `Hives: two are lost`.
+    const isTitle = speaker !== undefined && label?.end !== text.length;
+    cues.push({ ...ahead, label: isTitle ? undefined : label, speaker, text });
     ahead = {};
-  }
-  return cues;
-}
-
-function clock(text: string | undefined): number | undefined {
-  return text === undefined ? undefined : parseClock(text);
-}
-
-// Speakers
-
-/** The labels transcription software gives a voice it has no name for. One use is enough. */
-const UNNAMED_SPEAKER = /^(?:unknown|(?:unknown )?speaker(?:[ _-]?[\p{L}\d]{1,3})?)$/iu;
-
-/** Periods that belong to a name. */
-const NAME_PERIODS =
-  /(?<!\S)(?:\p{Lu}|Capt|Col|Dr|Fr|Gen|Gov|Hon|Lt|Mr|Mrs|Ms|Prof|Rep|Rev|Sen|Sgt|Sr|St)\.|(?<= Jr| Sr)\./gu;
-const NAME_PARTICLES: ReadonlySet<string> = new Set(
-  'al and bin bint da das de del della den der di do dos du e el et ibn la le of the und van von y'.split(
-    ' ',
-  ),
-);
-
-/**
- * Whether a label could be a name or a title: up to six words, none a lowercase
- * one, and no sentence punctuation. "The" opens a section heading, which show
- * notes read aloud repeat (`The Divine Council Perspective: ...`).
- */
-function isName(label: string): boolean {
-  if (UNNAMED_SPEAKER.test(label)) return true;
-  const name = label.replace(/ ?(?:\([^()]*\)|\[[^[\]]*\])$/, '').replace(NAME_PERIODS, '');
-  if (!/\p{L}/u.test(name) || /^The |[.?!,;"“”…]/.test(name)) return false;
-  const words = name.split(' ');
-  return (
-    words.length <= 6 &&
-    words.every(
-      (word) => /^[^\p{L}]*(?:[\p{Lu}\p{Lt}\p{Lo}]|$)/u.test(word) || NAME_PARTICLES.has(word),
-    )
-  );
-}
-
-/** A `Name:` at the start of a cue. */
-const PREFIX = new RegExp(`^([^:：]{1,${MAX_LABEL_CHARS}}?) ?(?::(?: |$)|： ?)`);
-
-/**
- * Settles who speaks each cue. A `Name:` prefix is a label when it starts at
- * least two cues or is one like `Speaker 1`, and moves from the text to
- * `speaker`. Files print a name once per turn, so it holds for the cues after
- * it. A name used only once stays in the text and ends the turn before it,
- * since the words may be someone else's.
- */
-function resolveSpeakers(cues: Cue[]): Cue[] {
-  // One character past the longest prefix, so the end of the slice is never taken for the end of the text.
-  const prefixes = cues.map(({ speaker, text }) =>
-    speaker === undefined ? PREFIX.exec(text.slice(0, MAX_LABEL_CHARS + 3)) : null,
-  );
-  const uses = new Map<string, number>();
-  for (const prefix of prefixes) {
-    if (prefix?.[1]) uses.set(prefix[1], (uses.get(prefix[1]) ?? 0) + 1);
-  }
-
-  let current: string | undefined;
-  for (const [index, cue] of cues.entries()) {
-    const prefix = prefixes[index];
-    const label = prefix?.[1];
-    if (cue.speaker !== undefined) {
-      current = cue.speaker || undefined;
-    } else if (prefix && label && isName(label)) {
-      const isLabel = UNNAMED_SPEAKER.test(label) || (uses.get(label) ?? 0) > 1;
-      current = isLabel ? label : undefined;
-      if (isLabel) cue.text = cue.text.slice(prefix[0].length);
-    }
-    cue.speaker = current;
-
-    // A name alone on its line hands its time to the words below.
-    const next = cues[index + 1];
-    if (cue.text === '' && next && next.startS === undefined) {
-      next.startS = cue.startS;
-      next.endS = cue.endS;
-    }
   }
   return cues;
 }

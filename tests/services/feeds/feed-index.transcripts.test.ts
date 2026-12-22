@@ -270,7 +270,11 @@ describe('a phrase', () => {
     // Bo says "high" and then Ana "honey".
     expect(search(TALK, '"high honey"')).toMatchObject({
       matches: [],
-      noMatch: [{ passages: 0, word: 'high honey' }],
+      noMatch: [
+        { passages: 0, word: 'high honey' },
+        { passages: 2, word: 'high' },
+        { passages: 1, word: 'honey' },
+      ],
       totalMatches: 0,
     });
   });
@@ -318,6 +322,28 @@ describe('no match', () => {
       { passages: 1, word: 'high pressure' },
       { passages: 0, word: 'honey' },
     ]);
+  });
+
+  it('counts the words of a phrase that is nowhere, each once in all', () => {
+    expect(search(TALK, 'honey "calm Honey drone" "high pressure" "drone high"').noMatch).toEqual([
+      { passages: 1, word: 'honey' },
+      { passages: 0, word: 'calm honey drone' },
+      { passages: 1, word: 'calm' },
+      { passages: 0, word: 'drone' },
+      { passages: 1, word: 'high pressure' },
+      { passages: 0, word: 'drone high' },
+      { passages: 2, word: 'high' },
+    ]);
+  });
+
+  it('takes a word of a script without spaces for one word, wherever its passage was cut', () => {
+    const japanese = vtt([0, 50, '今日は東'], [50, 100, '京のNHK']);
+    expect(search(japanese, '"NHK 東京"').noMatch).toEqual([
+      { passages: 0, word: 'nhk 東京' },
+      { passages: 1, word: 'nhk' },
+      { passages: 1, word: '東京' },
+    ]);
+    expect(search(japanese, '大阪').noMatch).toEqual([{ passages: 0, word: '大阪' }]);
   });
 
   it('has nothing to count when the query only excludes', () => {

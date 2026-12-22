@@ -43,6 +43,7 @@ describe('a list', () => {
       episodesWithChapters: 2,
       episodesWithTranscript: 1,
       matches: 4,
+      newestMs: WEDNESDAY,
       oldestMs: MONDAY,
       undatedLeftOut: 0,
     });
@@ -178,6 +179,22 @@ describe('a query', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0]).toMatchObject({ excerpt: 'Queens, and pacific pressure.', id: 'winter' });
     expect(rows[0]).not.toHaveProperty('matchedIn');
+  });
+
+  it('finds a title or a name whose apostrophe was left out, and notes only as written', () => {
+    const xml = rss(`<item><guid>title</guid><title>It’s Been a Day</title></item>
+<item><guid>name</guid><title>An interview</title><podcast:person>Dana O'Brell</podcast:person></item>
+<item><guid>notes</guid><title>The rest</title><description>It's been a day, says O'Brell.</description></item>`);
+    const where = (query: string) =>
+      list(xml, { query }).rows.map(({ id, matchedIn }) => [id, matchedIn]);
+    expect(where('its been a day')).toEqual([['title', ['title']]]);
+    expect(where('"ITS been a day"')).toEqual([['title', ['title']]]);
+    expect(where('obrell interview')).toEqual([['name', ['title', 'people']]]);
+    expect(where("it's been a day")).toEqual([
+      ['title', ['title']],
+      ['notes', ['notes']],
+    ]);
+    expect(where('day OR interview OR rest -obrell').map(([id]) => id)).toEqual(['title', 'notes']);
   });
 });
 

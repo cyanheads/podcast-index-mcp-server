@@ -45,7 +45,8 @@ import {
 
 const NAME = 'podcast_search_transcripts';
 const MAX_EPISODES = 25;
-const MAX_MATCHES = 40;
+/** Passages of a non-Latin script take 2 KB on each surface, so this many of 25 episodes are 1 MB. */
+const MAX_MATCHES = 20;
 
 const resultSchema = z
   .object({
@@ -100,7 +101,9 @@ const resultSchema = z
           .describe('One term.'),
       )
       .optional()
-      .describe('When searched without a match: where each word of the query stands alone.'),
+      .describe(
+        'When searched without a match: each word or phrase of the query on its own. A phrase in no passage is followed by its words.',
+      ),
     guidance: z.string().optional().describe('When not searched: why, and what to try instead.'),
   })
   .describe('What one reference names.');
@@ -164,29 +167,46 @@ function toResult(entry: AnsweredEpisode<TranscriptSearch>, language: string | u
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(', ');
 
 /**
- * Why passages were searched and none matched: which words are there at all, and the search
- * to make next. A bare zero would read as "it was never said".
+ * Why passages were searched and none matched: which words and phrases are there at all, and
+ * the search to make next. A bare zero would read as "it was never said".
  */
 function zeroNotice(results: readonly Result[], hasExclusion: boolean): string | undefined {
   const searched = results.filter(({ status }) => status === 'searched');
   const empty = searched.filter(({ total_matches: total }) => total === 0);
   if (empty.length === 0) return;
-  const passagesOf = new Map<string, number>();
-  for (const { passages, word } of empty.flatMap(({ no_match: noMatch }) => noMatch ?? [])) {
-    passagesOf.set(word, (passagesOf.get(word) ?? 0) + passages);
-  }
-  const words = [...passagesOf].map(([word, passages]) => ({ passages, word }));
-  const absent = words.filter(({ passages }) => passages === 0).map(({ word }) => word);
-  const present = words
+  const counts = Map.groupBy(
+    empty.flatMap(({ no_match: noMatch }) => noMatch ?? []),
+    ({ word }) => word,
+  );
+  /** A transcript that holds a phrase does not count its words, so theirs may be no total. */
+  const terms = [...counts]
+    .filter(([, counted]) => counted.length === empty.length)
+    .map(([word, counted]) => ({
+      passages: counted.reduce((sum, { passages }) => sum + passages, 0),
+      word,
+    }));
+  const present = terms
     .filter(({ passages }) => passages > 0)
     .toSorted((a, b) => a.passages - b.passages);
   const [rarest] = present;
+  const missing = terms.filter(({ passages }) => passages === 0).map(({ word }) => word);
+  const phrases = missing.filter((term) => term.includes(' '));
+  const absent = missing.filter((term) => !term.includes(' '));
+  /** Phrases all of whose words were said, though not together. */
+  const apart = phrases.filter((phrase) =>
+    phrase.split(' ').every((part) => present.some(({ word }) => word === part)),
+  );
   const where =
     searched.length === 1
       ? 'No passage of the transcript'
       : `In ${empty.length} of the ${searched.length} transcripts searched, no passage`;
   return [
     `${where} matches the whole query. That does not mean it was never said.`,
+    ...(phrases.length > 0
+      ? [
+          `The ${phrases.length === 1 ? 'phrase' : 'phrases'} ${quoted(phrases)} ${phrases.length === 1 ? 'is' : 'are'} in none.`,
+        ]
+      : []),
     ...(present.length > 0
       ? [
           `Alone, ${present.map(({ passages, word }) => `"${word}" is in ${plural(passages, 'passage')}`).join(' and ')}.`,
@@ -197,7 +217,11 @@ function zeroNotice(results: readonly Result[], hasExclusion: boolean): string |
           `${quoted(absent)} ${absent.length === 1 ? 'is' : 'are'} in none: transcripts misspell names, so try another spelling or a word said near it.`,
         ]
       : []),
-    ...(rarest && words.length > 1 ? [`Search again for "${rarest.word}" alone.`] : []),
+    ...(rarest && terms.length > 1
+      ? [
+          `Search again for "${rarest.word}" alone${apart.length > 0 ? `, or for ${quoted(apart)} without the quotes` : ''}.`,
+        ]
+      : []),
     ...(hasExclusion ? ['Passages with an excluded word were left out: try without them.'] : []),
   ].join(' ');
 }
@@ -257,7 +281,7 @@ export const podcastSearchTranscripts = tool(NAME, {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The query has no searchable character, over 32 terms, or over 1,000 characters.',
+      when: 'The query has no word to search for, over 32 terms, or over 1,000 characters.',
       recovery:
         'Send up to 32 plain words or "quoted phrases", with OR between alternatives and -word to exclude.',
       thrownBy: 'service',

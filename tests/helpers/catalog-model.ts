@@ -61,6 +61,19 @@ export function wordsOf(text: string | null): string {
   return ` ${(plain.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).join(' ')} `;
 }
 
+/**
+ * A title or author as published, and as somebody types it who leaves its apostrophes out. An
+ * elision such as `d'une` stays: nobody writes `dune` for it.
+ */
+function spellingsOf(name: string | null): string[] {
+  const joined = (name ?? '').replace(
+    /([\p{L}\p{N}]+)['’](?=(\p{L}))/gu,
+    (written, before: string, next: string) =>
+      /^(?:[cdjlmnst]|qu)$/i.test(before) && /[aeiouyh]/i.test(next) ? written : before,
+  );
+  return [wordsOf(name), wordsOf(joined)];
+}
+
 const oneLine = (text: string | null) => (text ?? '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
 const address = (text: string | null) => (text ?? '').replace(/\p{Cc}+/gu, '').trim();
 
@@ -105,6 +118,16 @@ const tierOf = ({ show }: ModelRow) => Math.min(show.popularity, 9);
 const byConfidence = (a: { confidence: number }, b: { confidence: number }) =>
   b.confidence - a.confidence;
 
+/** A pair between shows the source holds. */
+interface ModelPair {
+  a: number;
+  b: number;
+  confidence: number;
+  /** False when `a` was named for being listed first, and the dates say it was not. */
+  isDirected: boolean;
+  label: LookalikeLabel;
+}
+
 export interface ModelSources {
   lookalikes?: readonly SourceLookalike[];
   recommendations?: readonly SourceRecommendation[];
@@ -114,7 +137,7 @@ export interface ModelSources {
 export class CatalogModel {
   /** Every show in the default order. */
   readonly rows: readonly ModelRow[];
-  readonly #lookalikes: { a: number; b: number; confidence: number; label: LookalikeLabel }[];
+  readonly #lookalikes: readonly ModelPair[];
   /** Position in the default order, by feed ID. */
   readonly #rank: ReadonlyMap<number, number>;
   readonly #recommendations: { source: ModelRow; target: ModelRow }[];
@@ -144,12 +167,19 @@ export class CatalogModel {
     );
     this.#rank = new Map(this.rows.map(({ source }, index) => [source.id, index]));
     this.#lookalikes = lookalikes
-      .filter(({ a, b }) => rows.has(a as number) && rows.has(b as number))
-      .map((pair) => pair as { a: number; b: number; confidence: number; label: LookalikeLabel })
+      .flatMap((pair): ModelPair[] => {
+        const { a, b, confidence, label } = pair as ModelPair;
+        const [first, second] = [rows.get(a)?.added, rows.get(b)?.added];
+        if (first === undefined || second === undefined) return [];
+        const isRefuted = pair.basis === 'first_stored' && second !== 0 && first > second;
+        return [{ a, b, confidence, isDirected: !isRefuted, label }];
+      })
       .toSorted(byConfidence);
     for (const { source, show } of rows.values()) {
       const [pair] = this.#byRank(
-        this.#lookalikes.filter(({ b, label }) => b === source.id && label === 'copy'),
+        this.#lookalikes.filter(
+          ({ b, isDirected, label }) => b === source.id && label === 'copy' && isDirected,
+        ),
         ({ a }) => a,
       ).toSorted(byConfidence);
       if (!pair) continue;
@@ -172,14 +202,14 @@ export class CatalogModel {
   search({ keeps = () => true, searchIn = 'all', sort = 'best', terms = {} }: ModelSearch) {
     const { all = [], none = [], title } = terms;
     const fieldsOf = ({ source }: ModelRow, among: SearchField | 'names') => {
-      const { description, itunesAuthor, title: name } = source;
-      const fields = {
-        all: [name, itunesAuthor, description],
-        author: [itunesAuthor],
-        names: [name, itunesAuthor],
-        title: [name],
+      const names = spellingsOf(source.title);
+      const authors = spellingsOf(source.itunesAuthor);
+      return {
+        all: [...names, ...authors, wordsOf(source.description)],
+        author: authors,
+        names: [...names, ...authors],
+        title: names,
       }[among];
-      return fields.map(wordsOf);
     };
     const has = (fields: readonly string[], term: string) =>
       fields.some((field) => field.includes(` ${term} `));
@@ -241,11 +271,19 @@ export class CatalogModel {
   }
 
   otherFeeds(feedId: number): OtherFeed[] {
-    const pairs = this.#lookalikes.flatMap(({ a, b, confidence, label }) => {
+    const pairs = this.#lookalikes.flatMap(({ a, b, confidence, isDirected, label }) => {
       if (a !== feedId && b !== feedId) return [];
       const other = a === feedId ? b : a;
-      const likely_original = a === feedId ? ('this_show' as const) : ('other_feed' as const);
-      return [{ ...this.related(other), label, confidence, likely_original }];
+      const original = a === feedId ? ('this_show' as const) : ('other_feed' as const);
+      return [
+        {
+          ...this.related(other),
+          ...given({ added: this.row(other).show.added }),
+          label,
+          confidence,
+          ...(isDirected && { likely_original: original }),
+        },
+      ];
     });
     return this.#byRank(pairs, (pair) => pair.feed_id).toSorted(byConfidence);
   }

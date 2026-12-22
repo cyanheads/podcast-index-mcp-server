@@ -11,7 +11,9 @@ import {
   collapseWhitespace,
   displayTerm,
   type FoldedText,
+  foldKey,
   foldText,
+  joinApostrophes,
 } from '@/services/text/normalize.js';
 import { findTerm, matchesText, type ParsedQuery } from '@/services/text/query-parser.js';
 import { parseChapters } from './chapters.js';
@@ -419,14 +421,17 @@ const hasChapters = ({ chapters, chaptersUrl }: ParsedEpisode) =>
 const creditsOf = (feed: ParsedFeed, { people }: ParsedEpisode): readonly Credit[] =>
   people.length > 0 ? people : feed.people;
 
-function oldestOf(episodes: readonly ParsedEpisode[]): number | undefined {
-  let oldestMs: number | undefined;
+/** The first and the last date in a feed. Neither when no episode has one. */
+function dateRangeOf(
+  episodes: readonly ParsedEpisode[],
+): Pick<FeedCounts, 'newestMs' | 'oldestMs'> {
+  const range: { newestMs?: number; oldestMs?: number } = {};
   for (const { publishedMs } of episodes) {
-    if (publishedMs !== undefined && publishedMs < (oldestMs ?? Number.POSITIVE_INFINITY)) {
-      oldestMs = publishedMs;
-    }
+    if (publishedMs === undefined) continue;
+    range.newestMs = Math.max(range.newestMs ?? publishedMs, publishedMs);
+    range.oldestMs = Math.min(range.oldestMs ?? publishedMs, publishedMs);
   }
-  return oldestMs;
+  return range;
 }
 
 function findEpisodes(feed: ParsedFeed, ids: readonly string[]): FeedEpisodes {
@@ -436,7 +441,7 @@ function findEpisodes(feed: ParsedFeed, ids: readonly string[]): FeedEpisodes {
   for (const episode of feed.episodes) {
     if (found.has(episode.id)) found.set(episode.id, episode);
   }
-  const oldestMs = oldestOf(feed.episodes);
+  const { oldestMs } = dateRangeOf(feed.episodes);
   return {
     episodes: wanted.map((id) => {
       const episode = found.get(id);
@@ -505,11 +510,20 @@ function toSummary(episode: ParsedEpisode): FeedRow {
 
 // Listing and searching episodes
 
-/** An episode's searchable text. Each name is a field of its own, so no phrase runs from one to the next. */
+/**
+ * An episode's searchable text. Each name is a field of its own, so no phrase runs from one to
+ * the next, and so is the second spelling that {@link spellingsOf} gives a name or a title.
+ */
 interface EpisodeText {
   names: readonly FoldedText[];
   notes: FoldedText;
-  title: FoldedText;
+  titles: readonly FoldedText[];
+}
+
+/** A title or name as written and, as the catalog's index has it too, without its apostrophes. */
+function spellingsOf(name: string): FoldedText[] {
+  const joined = joinApostrophes(name);
+  return joined === name ? [foldText(name)] : [foldText(name), foldText(joined)];
 }
 
 function listEpisodes(
@@ -519,11 +533,11 @@ function listEpisodes(
 ): FeedList {
   const { episodes } = feed;
   const isBounded = filter.sinceMs !== undefined || filter.untilMs !== undefined;
-  const showNames = query ? feed.people.map(({ name }) => foldText(name)) : [];
+  const showNames = query ? feed.people.flatMap(({ name }) => spellingsOf(name)) : [];
   const textOf = ({ notes = '', people, title = '' }: ParsedEpisode): EpisodeText => ({
-    names: people.length > 0 ? people.map(({ name }) => foldText(name)) : showNames,
+    names: people.length > 0 ? people.flatMap(({ name }) => spellingsOf(name)) : showNames,
     notes: foldText(notes),
-    title: foldText(title),
+    titles: spellingsOf(title),
   });
 
   const matches: ParsedEpisode[] = [];
@@ -533,14 +547,13 @@ function listEpisodes(
     if (!passesFilter(episode, filter)) continue;
     if (query) {
       const text = textOf(episode);
-      if (!matchesText(query, [text.title, text.notes, ...text.names])) continue;
+      if (!matchesText(query, [...text.titles, text.notes, ...text.names])) continue;
     }
     if (isBounded && episode.publishedMs === undefined) undatedLeftOut++;
     else matches.push(episode);
   }
   matches.sort(byPublished(order));
 
-  const oldestMs = oldestOf(episodes);
   return {
     counts: {
       episodesInFeed: episodes.length,
@@ -548,7 +561,7 @@ function listEpisodes(
       episodesWithTranscript: episodes.filter(({ transcripts }) => transcripts.length > 0).length,
       matches: matches.length,
       undatedLeftOut,
-      ...(oldestMs !== undefined && { oldestMs }),
+      ...dateRangeOf(episodes),
     },
     rows: matches.slice(skip, skip + count).map((episode, index) => {
       if (index % CHECKPOINT_EVERY === 0) checkpoint();
@@ -588,7 +601,7 @@ function explain(
   text: EpisodeText,
 ): Pick<ListedEpisode, 'excerpt' | 'matchedIn'> {
   const terms = groups.flat();
-  const fields = { notes: [text.notes], people: text.names, title: [text.title] };
+  const fields = { notes: [text.notes], people: text.names, title: text.titles };
   const matchedIn = (['title', 'people', 'notes'] as const satisfies MatchField[]).filter((name) =>
     fields[name].some((field) => terms.some((term) => holds(field, term))),
   );
@@ -700,16 +713,14 @@ function searchPassages(
   const phrases = terms.filter((term) => term.includes(' '));
   const folded = passages.map(({ text }) => foldText(text));
 
-  /** This passage and the next as one text, when one speaker says both and a phrase runs across them. */
-  const joined = (index: number): { crossing: string[]; text: FoldedText } | undefined => {
+  /** This passage and the next as one text, when one speaker says both and one of these terms runs across them. */
+  const joined = (index: number, running: readonly string[]): FoldedText | undefined => {
     const [here, next] = [folded[index], folded[index + 1]];
-    if (phrases.length === 0 || !here || !next) return;
+    if (running.length === 0 || !here || !next) return;
     if ((passages[index]?.speaker || '') !== (passages[index + 1]?.speaker || '')) return;
     const text: FoldedText = { offsets: [], text: here.text + next.text.slice(1) };
-    const crossing = phrases.filter(
-      (phrase) => holds(text, phrase) && !holds(here, phrase) && !holds(next, phrase),
-    );
-    return crossing.length > 0 ? { crossing, text } : undefined;
+    const crosses = (term: string) => holds(text, term) && !holds(here, term) && !holds(next, term);
+    return running.some(crosses) ? text : undefined;
   };
 
   const matches: PassageMatch[] = [];
@@ -718,8 +729,8 @@ function searchPassages(
   for (const [index, passage] of passages.entries()) {
     if (index % CHECKPOINT_EVERY === 0) checkpoint();
     const isWhole = matchesText(query, [folded[index] as FoldedText]);
-    const across = isWhole ? undefined : joined(index);
-    if (!isWhole && !(across && matchesText(query, [across.text]))) continue;
+    const across = isWhole ? undefined : joined(index, phrases);
+    if (!isWhole && !(across && matchesText(query, [across]))) continue;
     totalMatches++;
     if (matches.length < count) {
       matches.push(
@@ -728,16 +739,12 @@ function searchPassages(
     } else nextPassage ??= index;
   }
 
-  const crossings = totalMatches > 0 ? [] : folded.map((_, index) => joined(index)?.crossing);
-  const noMatch =
-    totalMatches > 0
-      ? []
-      : terms.map((term) => ({
-          passages: folded.filter(
-            (field, index) => holds(field, term) || crossings[index]?.includes(term),
-          ).length,
-          word: displayTerm(term),
-        }));
+  const passagesWith = (term: string) => {
+    checkpoint();
+    const running = term.includes(' ') ? [term] : [];
+    return folded.filter((field, index) => holds(field, term) || joined(index, running)).length;
+  };
+  const noMatch = totalMatches > 0 ? [] : countTerms(terms, passagesWith);
   return {
     matches,
     totalMatches,
@@ -745,6 +752,25 @@ function searchPassages(
     ...(nextPassage !== undefined && { nextPassage }),
     ...(noMatch.length > 0 && { noMatch }),
   };
+}
+
+/** Each term with the passages that hold it, a phrase that none holds followed by its words. */
+function countTerms(
+  terms: readonly string[],
+  passagesWith: (term: string) => number,
+): NonNullable<PassageSearch['noMatch']> {
+  const counts = new Map<string, number>();
+  const count = (term: string): number => {
+    const passages = counts.get(term) ?? passagesWith(term);
+    counts.set(term, passages);
+    return passages;
+  };
+  for (const term of terms) {
+    if (count(term) > 0) continue;
+    /** A word of an unspaced script is one word, although each of its characters is a token. */
+    for (const word of displayTerm(term).split(' ')) count(foldKey(word));
+  }
+  return Array.from(counts, ([term, passages]) => ({ passages, word: displayTerm(term) }));
 }
 
 function joinPassages(first: Passage, second: Passage | undefined): Passage {

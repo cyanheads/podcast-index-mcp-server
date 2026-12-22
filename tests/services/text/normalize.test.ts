@@ -11,6 +11,7 @@ import {
   foldText,
   hash48,
   isSearchable,
+  joinApostrophes,
   normalizeText,
 } from '@/services/text/normalize.js';
 import { findTerm } from '@/services/text/query-parser.js';
@@ -158,6 +159,55 @@ describe('collapseWhitespace', () => {
     expect(collapseWhitespace(' \n a\t\tb\u00a0 c\r\n')).toBe('a b c');
     expect(collapseWhitespace('\u0000a\u001b \u0007b')).toBe('a b');
   });
+});
+
+describe('joinApostrophes', () => {
+  it.each([
+    ['the one on a keyboard', "It's", 'Its'],
+    ['a typographic one', 'It’s', 'Its'],
+    ['an opening quote', 'It‘s', 'Its'],
+    ['a grave accent', 'It`s', 'Its'],
+    ['an acute accent', 'It´s', 'Its'],
+    ['a prime', 'It′s', 'Its'],
+    ['a full-width one', 'It＇s', 'Its'],
+    ['a modifier letter', 'Itʼs', 'Its'],
+    ['a modifier prime', 'Itʹs', 'Its'],
+    ['a Hawaiian okina', 'Hawaiʻi', 'Hawaii'],
+    ['an Arabic hamza', 'Qurʾan', 'Quran'],
+    ['an Arabic ayn', 'Kaʿba', 'Kaba'],
+    ['a Hebrew geresh', 'ג׳ורג׳', 'גורג׳'],
+  ])('takes out %s', (_name, text, expected) => {
+    expect(joinApostrophes(text)).toBe(expected);
+  });
+
+  it.each([
+    ['after a digit', "The 90's Hour", 'The 90s Hour'],
+    ['after a letter with an accent', "Café's Jose\u0301's", 'Cafés Jose\u0301s'],
+    ['in Ukrainian', "П'ять хвилин", 'Пять хвилин'],
+    ['several in one word', "Rock'n'Roll", 'RocknRoll'],
+    ['in a name', "Dana O'Brell", 'Dana OBrell'],
+    ['after a letter that elides, before a consonant', "C'mon, N'Sync", 'Cmon, NSync'],
+    ['at the end of a longer word that elides', "Aujourd'hui dell'arte", 'Aujourdhui dellarte'],
+  ])('takes one out %s', (_name, text, expected) => {
+    expect(joinApostrophes(text)).toBe(expected);
+  });
+
+  it.each([
+    ['French', "D'une île à l'autre, c'est l'été qu'on n'y a pas"],
+    ['French with accents and ligatures', 'L’École d’État, l’œuvre, l’Âge'],
+    ['French with a silent h', "L'Heure d'histoire"],
+    ['Italian', "L'arte c'è, d'Italia"],
+    ['a name written the same way', "D'Angelo"],
+  ])('leaves an elision as it is: %s', (_name, text) => {
+    expect(joinApostrophes(text)).toBe(text);
+  });
+
+  it.each(["'Tis the Dogs'", "Rockin' Out", "'90s", '5 ’ 6', "👑's", 'Its', ''])(
+    'leaves %j, where none is inside a word',
+    (text) => {
+      expect(joinApostrophes(text)).toBe(text);
+    },
+  );
 });
 
 describe('hash48', () => {

@@ -81,10 +81,16 @@ const feedSchema = z
     episodes_in_feed: wholeNumberSchema()
       .optional()
       .describe('Episodes the feed lists now. A publisher may list only recent ones.'),
+    newest_in_feed: z
+      .string()
+      .optional()
+      .describe(
+        'UTC date of the newest episode the feed lists, YYYY-MM-DD, whatever the filters. Absent when none has a date.',
+      ),
     oldest_in_feed: z
       .string()
       .optional()
-      .describe('UTC date of the oldest episode listed, YYYY-MM-DD.'),
+      .describe('UTC date of the oldest episode the feed lists, YYYY-MM-DD.'),
     episodes_with_transcript: wholeNumberSchema()
       .optional()
       .describe('Derived: how many of all its episodes link a transcript, whatever the filters.'),
@@ -118,6 +124,7 @@ function toFeedRow(show: Show, report: FeedReport): Omit<z.infer<typeof feedSche
     status: report.status,
     ...(wasRead(report) && {
       episodes_in_feed: report.episodesInFeed,
+      ...(report.newestMs !== undefined && { newest_in_feed: isoDay(report.newestMs) }),
       ...(report.oldestMs !== undefined && { oldest_in_feed: isoDay(report.oldestMs) }),
       episodes_with_transcript: report.episodesWithTranscript,
       episodes_with_chapters: report.episodesWithChapters,
@@ -181,6 +188,7 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
         'With transcript',
         'With chapters',
         'Matches',
+        'Newest',
         'Oldest',
         'Read at',
       ],
@@ -194,6 +202,7 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
         count(feed.episodes_with_transcript),
         count(feed.episodes_with_chapters),
         count(feed.matches),
+        feed.newest_in_feed ?? 'Not given',
         feed.oldest_in_feed ?? 'Not given',
         feed.read_at ?? 'Not given',
       ]),
@@ -219,12 +228,14 @@ export const podcastListEpisodes = tool(NAME, {
     since: z
       .string()
       .optional()
-      .describe('Published on or after this date: YYYY-MM-DD, YYYY-MM or YYYY.'),
+      .describe(
+        'Published on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC.',
+      ),
     until: z
       .string()
       .optional()
       .describe(
-        'Published on or before this date, in the same forms; a month or year means its last day. With since or until, episodes without a date are left out.',
+        'Published on or before this UTC date, in the same forms; a month or year means its last day. With since or until, episodes without a date are left out.',
       ),
     season: wholeNumberSchema(0).optional().describe('Only this season.'),
     type: z
@@ -242,7 +253,7 @@ export const podcastListEpisodes = tool(NAME, {
       default: 25,
       cap: MAX_LIMIT,
       noun: 'Episodes per page, across all shows',
-      note: 'The feeds list is complete at any limit, so 1 is enough when only its counts are wanted.',
+      note: 'The feeds list is complete at any limit, so 1 is enough when only its counts and dates are wanted.',
     }),
     offset: offsetSchema(
       'Episodes to skip. Pass next_offset with the same shows, query, filters and order.',
@@ -293,7 +304,7 @@ export const podcastListEpisodes = tool(NAME, {
     {
       reason: 'invalid_query',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'The query has no searchable character, over 32 terms, or over 1,000 characters.',
+      when: 'The query has no word to search for, over 32 terms, or over 1,000 characters.',
       recovery:
         'Send up to 32 plain words or "quoted phrases", with OR between alternatives and -word to exclude.',
       thrownBy: 'service',

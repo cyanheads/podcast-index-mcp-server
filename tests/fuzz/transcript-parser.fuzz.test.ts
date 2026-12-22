@@ -1,6 +1,7 @@
 /**
  * @fileoverview Random transcripts: every word comes back in order with its own speaker and
- * time from each format, and passages keep their limits whatever the file holds.
+ * time from each format, no label credits words to someone else, and passages keep their
+ * limits whatever the file holds.
  * @module tests/fuzz/transcript-parser.fuzz.test
  */
 
@@ -130,6 +131,81 @@ function later(turns: Said[]): (turn: Said) => Said {
   const end = turns.at(-1)?.startS ?? 0;
   return (turn) => ({ ...turn, startS: turn.startS + end });
 }
+
+/** A label, and the lines said under it, whose words are all different. */
+interface Turn {
+  label: string;
+  lines: string[];
+}
+
+const labels = [
+  ...['Ada Quill', 'Bo', 'Speaker 1', 'bell hooks', 'moss (half asleep)', 'wren, they/them'],
+  ...['Cy Marrow, CPA', 'Di Marrow, Ph.D.', 'Eve Thistle she/hers', 'The Beekeeper', '2'],
+  ...[
+    'Theme music',
+    'Note',
+    'Chapter 3',
+    'Dr. Bartholomew Quill-Montgomery (Professor of Apiology)',
+  ],
+];
+const turns = fc
+  .array(
+    fc.record({
+      label: fc.constantFrom(...labels),
+      lines: fc.array(fc.integer({ min: 1, max: 3 }), { maxLength: 3, minLength: 1 }),
+    }),
+    { maxLength: 14, minLength: 1 },
+  )
+  .map((shapes) => {
+    let said = 0;
+    return shapes.map(
+      ({ label, lines }): Turn => ({
+        label,
+        lines: lines.map((size) => Array.from({ length: size }, () => `w${said++}`).join(' ')),
+      }),
+    );
+  });
+
+const labelled = (mark: (i: number) => string, separator: string) => (all: Turn[]) =>
+  all.map(({ label, lines }, i) => `${label}${mark(i)}${lines.join('\n')}`).join(separator);
+
+const LABELLED: Record<string, (turns: Turn[]) => string> = {
+  'one caption of colons': (all) =>
+    `1\n00:00:01,000 --> 00:00:02,000\n${labelled(() => ': ', '\n')(all)}`,
+  'paragraphs below a cite': (all) =>
+    `<cite>Host</cite><p>w</p>${all
+      .map(({ label, lines }) => `<p>${label}: ${lines.join('</p><p>')}</p>`)
+      .join('')}`,
+  'text with colons': labelled(() => ':\n', '\n\n'),
+  'text with colons and times': labelled((i) => `: [0:${10 + i}] `, '\n\n'),
+  'text with times': labelled((i) => ` (0:${10 + i})\n`, '\n\n'),
+  'text with times but no brackets': labelled((i) => ` 0:${10 + i}\n`, '\n\n'),
+};
+
+it.each(Object.keys(LABELLED))('no words are lost or credited to someone else in %s', (layout) => {
+  fc.assert(
+    fc.property(turns, (all) => {
+      const result = parseTranscript(LABELLED[layout]?.(all) ?? '');
+      if (!result.ok) throw new Error(result.reason);
+      expectSoundPassages(result.passages);
+      const credits = new Map(
+        result.passages.flatMap(({ speaker, text }) =>
+          (text.match(/\bw\d+/g) ?? []).map((word) => [word, speaker] as const),
+        ),
+      );
+      const words = all.flatMap(({ label, lines }) =>
+        lines.flatMap((line) => line.split(' ').map((word) => ({ label, word }))),
+      );
+      expect([...credits.keys()]).toEqual(words.map(({ word }) => word));
+      for (const { label, word } of words) expect([label, undefined]).toContain(credits.get(word));
+
+      // A label is either a speaker or still in the text.
+      const shown = result.passages.map(({ speaker, text }) => `${speaker}\n${text}`).join('\n');
+      for (const { label } of all) expect(shown).toContain(label);
+    }),
+    { numRuns: 300, seed },
+  );
+});
 
 it('no word of a long text is lost or moved where it is split', () => {
   const piece = fc.constantFrom(

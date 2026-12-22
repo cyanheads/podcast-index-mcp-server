@@ -168,7 +168,7 @@ describe('a slot', () => {
     const late = readDetails(service, [show(2, slow)]);
     await host.arrived(1, slow);
     timers.passLimit();
-    await expect(late).resolves.toEqual([[2, 'timed_out']]);
+    await expect(late).resolves.toEqual([[2, 'unreachable']]);
 
     feedWorkers.hold('load');
     const deadly = readDetails(service, [show(3, host.serve(url('deadly'), feedXml('Deadly')))]);

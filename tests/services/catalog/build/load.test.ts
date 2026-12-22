@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { loadStore, readLookalikes, readRecommendations } from '@/services/catalog/build/load.js';
+import { titleHash } from '@/services/catalog/schema.js';
 import { openSqlite, type SqliteDatabase } from '@/services/catalog/sqlite.js';
 import { foldKey } from '@/services/text/normalize.js';
 import { parseQuery, toFts5 } from '@/services/text/query-parser.js';
@@ -440,6 +441,49 @@ describe('lookalike pairs', () => {
     );
   });
 
+  it('lose their original when it was named for being listed first and the dates say it was not', async () => {
+    const added = { early: 1_600_000_000, late: 1_600_000_001 };
+    const pairs = [
+      { basis: 'first_stored', a: added.late, b: added.early, original: 0 },
+      { basis: 'first_stored', a: added.early, b: added.late, original: 1 },
+      { basis: 'first_stored', a: added.early, b: added.early, original: 1 },
+      // A date within a day of the epoch is how the source writes "none".
+      { basis: 'first_stored', a: 0, b: added.early, original: 1 },
+      { basis: 'first_stored', a: added.late, b: 86_400, original: 1 },
+      // Named for its Apple ID, or for a reason this version has not heard of.
+      { basis: 'itunes_id', a: added.late, b: added.early, original: 1 },
+      { basis: 'brand_new_basis', a: added.late, b: added.early, original: 1 },
+      { basis: '', a: added.late, b: added.early, original: 1 },
+    ];
+    const path = join(directory, 'pairs.sqlite');
+    const ids = (i: number) => ({ a: 2 * i + 1, b: 2 * i + 2 });
+    await buildStore(path, {
+      shows: pairs.flatMap(({ a, b }, i) => [
+        sourceShow({ id: ids(i).a, createdOn: a }),
+        sourceShow({ id: ids(i).b, createdOn: b }),
+      ]),
+      lookalikes: pairs.map(({ basis }, i) => ({
+        ...ids(i),
+        basis,
+        confidence: 0.75,
+        label: 'copy',
+      })),
+    });
+    const store = openSqlite(path, { readonly: true });
+    const rows = store
+      .prepare('SELECT a, b, label, confidence, a_is_original FROM lookalike ORDER BY a')
+      .all<object>();
+    store.close();
+    expect(rows.map((row) => ({ ...row }))).toEqual(
+      pairs.map(({ original }, i) => ({
+        ...ids(i),
+        label: 'copy',
+        confidence: 0.75,
+        a_is_original: original,
+      })),
+    );
+  });
+
   it('are reported when the file holds rows a build cannot use', () => {
     expect(built.lines).toEqual([
       'Left out 4 rows of lookalike_feeds_all.csv this version cannot read.',
@@ -571,12 +615,65 @@ describe('the text index', () => {
       words.set(key, [...(words.get(key) ?? []), term]);
     }
     reader.close();
+    /** Up to the second spelling of a name with an apostrophe, which has a test of its own. */
+    const published = (key: string) => words.get(key)?.join(' ').split(' \ue000 ')[0] ?? '';
     for (const show of SOURCE_SHOWS) {
       const { pos } = stored(show);
-      expect(words.get(`${pos} title`)?.join(' ') ?? '').toBe(foldKey(show.title ?? ''));
-      expect(words.get(`${pos} author`)?.join(' ') ?? '').toBe(foldKey(show.itunesAuthor ?? ''));
+      expect(published(`${pos} title`)).toBe(foldKey(show.title ?? ''));
+      expect(published(`${pos} author`)).toBe(foldKey(show.itunesAuthor ?? ''));
     }
     expect(words.get(`${stored(SHOWS.latin).pos} title`)).toEqual(['cafe', 'creme', 'croissants']);
+  });
+
+  it('holds a title and an author again without their apostrophes, apart from the first spelling', async () => {
+    const path = join(directory, 'apostrophes.sqlite');
+    await buildStore(path, {
+      shows: [
+        sourceShow({
+          id: 1,
+          title: 'It’s Café Time',
+          itunesAuthor: "Dana O'Brell",
+          description: "It's here.",
+        }),
+        sourceShow({ id: 2, title: "L'Heure d'une ruche", itunesAuthor: "Bees'" }),
+      ],
+    });
+    const store = openSqlite(path, { readonly: true });
+    store.exec("CREATE VIRTUAL TABLE temp.word USING fts5vocab('main', 'search', 'instance')");
+    const wordsOf = (feedId: number, column: string) =>
+      store
+        .prepare(
+          'SELECT term FROM temp.word JOIN show ON pos = doc WHERE feed_id = ? AND col = ? ORDER BY offset',
+        )
+        .all<{ term: string }>(feedId, column)
+        .map(({ term }) => term);
+    const words = {
+      title: wordsOf(1, 'title'),
+      author: wordsOf(1, 'author'),
+      description: wordsOf(1, 'description'),
+      elided: wordsOf(2, 'title'),
+      trailing: wordsOf(2, 'author'),
+    };
+    const show = store
+      .prepare('SELECT title, author, title_hash FROM show WHERE feed_id = 1')
+      .get<object>();
+    store.close();
+
+    // Between the two spellings stands a token no query can hold.
+    expect(words).toEqual({
+      title: ['it', 's', 'cafe', 'time', '\ue000', 'its', 'cafe', 'time'],
+      author: ['dana', 'o', 'brell', '\ue000', 'dana', 'obrell'],
+      description: ['it', 's', 'here'],
+      elided: ['l', 'heure', 'd', 'une', 'ruche'],
+      trailing: ['bees'],
+    });
+    expect(foldKey('\ue000')).toBe('');
+    // What is shown, and what makes an exact title, is the title as published.
+    expect(show).toEqual({
+      title: 'It’s Café Time',
+      author: "Dana O'Brell",
+      title_hash: titleHash('It s Cafe Time'),
+    });
   });
 
   it('has the filter tags of every show', () => {
@@ -747,23 +844,23 @@ describe('the daily files', () => {
 
   it('lookalikes are read by column name, whatever else the file holds and in whatever order', async () => {
     const path = file(
-      'extra,feed_b_id,confidence,feed_a_id,label\n"a, ""b""\nc",2,0.5,1,copy\n\nx,4,1,3,unclear\n',
+      'extra,feed_b_id,confidence,original_basis,feed_a_id,label\n"a, ""b""\nc",2,0.5,first_stored,1,copy\n\nx,4,1,brand new,3,unclear\n',
     );
     const lines: string[] = [];
     await expect(readLookalikes(path, (line) => lines.push(line))).resolves.toEqual([
-      { a: 1, b: 2, confidence: 0.5, label: 'copy' },
-      { a: 3, b: 4, confidence: 1, label: 'unclear' },
+      { a: 1, b: 2, basis: 'first_stored', confidence: 0.5, label: 'copy' },
+      { a: 3, b: 4, basis: 'brand new', confidence: 1, label: 'unclear' },
     ]);
     expect(lines).toEqual([]);
   });
 
   it('a pair without a confidence is left out and counted, not stored as 0', async () => {
     const path = file(
-      'feed_a_id,feed_b_id,label,confidence\n1,2,copy,\n3,4,copy, \n5,6,copy,0.9\n',
+      'feed_a_id,feed_b_id,label,confidence,original_basis\n1,2,copy,,itunes_id\n3,4,copy, ,itunes_id\n5,6,copy,0.9,itunes_id\n',
     );
     const lines: string[] = [];
     await expect(readLookalikes(path, (line) => lines.push(line))).resolves.toEqual([
-      { a: 5, b: 6, confidence: 0.9, label: 'copy' },
+      { a: 5, b: 6, basis: 'itunes_id', confidence: 0.9, label: 'copy' },
     ]);
     expect(lines).toEqual(['Left out 2 rows of lookalike_feeds_all.csv this version cannot read.']);
   });
@@ -771,11 +868,15 @@ describe('the daily files', () => {
   it.each([
     ['is an error page', '<html>\n<body>Down for maintenance</body>\n</html>'],
     ['is empty', ''],
-    ['holds only its header', 'feed_a_id,feed_b_id,label,confidence\n'],
-    ['lacks a column', 'feed_a_id,feed_b_id,label\n1,2,copy\n'],
+    ['holds only its header', 'feed_a_id,feed_b_id,label,confidence,original_basis\n'],
+    ['lacks the confidence', 'feed_a_id,feed_b_id,label,original_basis\n1,2,copy,itunes_id\n'],
+    [
+      'lacks the reason for its choice of original',
+      'feed_a_id,feed_b_id,label,confidence\n1,2,copy,1\n',
+    ],
     [
       'has only labels this version does not know',
-      'feed_a_id,feed_b_id,label,confidence\n1,2,twin,1\n',
+      'feed_a_id,feed_b_id,label,confidence,original_basis\n1,2,twin,1,itunes_id\n',
     ],
   ])('lookalikes stop the build when the file %s', async (_name, content) => {
     const error = await failureOf(readLookalikes(file(content), () => {}));

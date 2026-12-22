@@ -26,6 +26,7 @@ import {
   type RelatedShow,
   relatedShowLine,
   relatedShowSchema,
+  showSchema,
 } from '../show-output.js';
 
 const NAME = 'podcast_get_related_shows';
@@ -94,6 +95,7 @@ export const podcastGetRelatedShows = tool(NAME, {
             found: z.boolean().describe('Whether the catalog holds a show for it.'),
             feed_id: relatedShowSchema.shape.feed_id.optional(),
             title: relatedShowSchema.shape.title,
+            added: showSchema.shape.added,
             categories: relatedShowSchema.shape.categories.optional(),
             language: relatedShowSchema.shape.language,
             recommending_shows: listOf(relatedShowSchema, 'Most popular first.')
@@ -105,14 +107,16 @@ export const podcastGetRelatedShows = tool(NAME, {
             other_feeds: listOf(
               relatedShowSchema
                 .extend({
+                  added: showSchema.shape.added,
                   label: z
                     .enum(LOOKALIKE_LABELS)
                     .describe('The source’s label for the pair of feeds.'),
                   confidence: z.number().describe('The source’s confidence in the label, 0 to 1.'),
                   likely_original: z
                     .enum(['this_show', 'other_feed'])
+                    .optional()
                     .describe(
-                      'Which of the two the source takes for the original: the input (this_show) or the feed in this row (other_feed).',
+                      'Which of the two the source takes for the original: the input (this_show) or the feed in this row (other_feed). Absent when it chose the one it says was listed first, but the catalog’s own dates say that was the other.',
                     ),
                 })
                 .describe('One feed.'),
@@ -231,6 +235,9 @@ export const podcastGetRelatedShows = tool(NAME, {
       otherFeeds.some(({ shows }) => shows.length > 0)
         ? 'The labels in other_feeds are Podcast Index’s automated ones: likely classifications for you to verify, not determinations. To check one, compare the two feeds’ episodes with podcast_list_episodes.'
         : undefined,
+      otherFeeds.some(({ shows }) => shows.some((other) => other.likely_original === undefined))
+        ? 'Where likely_original is missing, Podcast Index named one feed for being listed first, but the catalog’s dates have the other one first, sometimes by less than a day.'
+        : undefined,
       deferredNotice(deferred, 'shows', `${MAX_SHOWS} references were used`),
     ]);
     if (notice) ctx.enrich.notice(notice);
@@ -263,7 +270,7 @@ export const podcastGetRelatedShows = tool(NAME, {
           ...(show.feed_id === undefined
             ? []
             : [
-                `**${nameText(show.title)}** (feed ${code(show.feed_id)}) | Language: ${nameText(show.language)} | ${categoryText(show.categories ?? [])}`,
+                `**${nameText(show.title)}** (feed ${code(show.feed_id)}) | Added ${show.added ?? 'not given'} | Language: ${nameText(show.language)} | ${categoryText(show.categories ?? [])}`,
               ]),
         ].join('\n'),
         ...(show.recommending_shows
@@ -273,7 +280,8 @@ export const podcastGetRelatedShows = tool(NAME, {
         ...(show.other_feeds
           ? [
               listSection('### Other feeds of this show', show.other_feeds, (other) => [
-                `Label: ${other.label}, confidence ${other.confidence}, likely original: ${other.likely_original}`,
+                `Added ${other.added ?? 'not given'}`,
+                `Label: ${other.label}, confidence ${other.confidence}, likely original: ${other.likely_original ?? 'not given'}`,
               ]),
             ]
           : []),

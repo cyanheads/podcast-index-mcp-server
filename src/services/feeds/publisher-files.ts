@@ -155,9 +155,9 @@ export class PublisherFiles {
       const reading = await this.#read(file, question as FileQuestion, call);
       return reading as FileReading<Operation>;
     } catch (error) {
-      if (error instanceof WorkerDeadlineError || isTimeout(call.signal.reason)) {
-        return { ok: false, reason: 'timed_out' };
-      }
+      if (isTimeout(call.signal.reason)) return { ok: false, reason: 'timed_out' };
+      /** The call has time left, so the question held the worker for its whole limit, and would again. */
+      if (error instanceof WorkerDeadlineError) return { ok: false, reason: 'too_large' };
       throw error;
     }
   }
@@ -417,12 +417,9 @@ export class PublisherFiles {
     try {
       result = await this.#send<LoadResult | undefined>(request, cancel.signal, transfer);
     } catch (error) {
-      if (error instanceof WorkerDeadlineError) {
-        return { isTransient: false, ok: false, reason: 'timed_out' };
-      }
-      if (!(error instanceof WorkerExitError)) throw error;
-      /** Running out of memory is what a document can do to it. */
-      logWorkerDeath(error, file, context);
+      if (error instanceof WorkerExitError) logWorkerDeath(error, file, context);
+      else if (!(error instanceof WorkerDeadlineError) || cancel.signal.aborted) throw error;
+      /** The document took all of its memory or of its time, and would again. */
       return { isTransient: false, ok: false, reason: 'too_large' };
     }
     if (result?.ok) {
@@ -462,8 +459,10 @@ function toReading(
   return { answer, isStale, ok: true, readAtMs };
 }
 
+/** A request that failed on its own account, while its read was still wanted. */
 function toFailure(error: unknown): AttemptFailure {
-  if (isTimeout(error)) return { isTransient: false, ok: false, reason: 'timed_out' };
+  /** A host that was silent for the whole limit is not given a second one. */
+  if (isTimeout(error)) return { isTransient: false, ok: false, reason: 'unreachable' };
   if (!(error instanceof McpError)) throw error;
   const status = typeof error.data?.status === 'number' ? error.data.status : undefined;
   if (status !== undefined) {
@@ -471,13 +470,9 @@ function toFailure(error: unknown): AttemptFailure {
     const isTransient = status >= 500 && error.data?.retryAfter === undefined;
     return { isTransient, ok: false, reason: 'unreachable', status };
   }
-  return error.code === JsonRpcErrorCode.Timeout
-    ? { isTransient: false, ok: false, reason: 'timed_out' }
-    : {
-        isTransient: error.code === JsonRpcErrorCode.ServiceUnavailable,
-        ok: false,
-        reason: 'unreachable',
-      };
+  /** No connection, which may do better, or the framework's own timeout, which is the limit above. */
+  const isTransient = error.code === JsonRpcErrorCode.ServiceUnavailable;
+  return { isTransient, ok: false, reason: 'unreachable' };
 }
 
 /** The body after decompression, or `undefined` once it passes `maxBytes`. */

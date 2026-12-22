@@ -60,7 +60,7 @@ describe('the service as the server starts it', () => {
     const reading = readDetails(service, [show(1, 'https://stalled.example/feed')]);
     await lookedUp;
     expect(timers.passLimit()).toBe(1);
-    await expect(reading).resolves.toEqual([[1, 'timed_out']]);
+    await expect(reading).resolves.toEqual([[1, 'unreachable']]);
     expect(timers.pauses).toEqual([]);
     expect(host.count).toBe(0);
   });

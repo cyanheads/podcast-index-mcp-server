@@ -161,7 +161,7 @@ describe('a call that fails', () => {
       askInVain(podcastGetTranscript, input),
     );
     expect(failure).toMatchObject({ reason: 'transcript_unavailable', retryable: true });
-    expect(failure.message).toContain('undeclared type (timed_out)');
+    expect(failure.message).toContain('undeclared type (unreachable)');
     expect(failure.hint).toMatch(/\bcall again in a minute\b/i);
   });
 

@@ -93,6 +93,7 @@ describe('a call that fails', () => {
 
   it.each([
     ['without a letter or digit', '!! ?'],
+    ['of operators alone', 'OR'],
     ['of 33 terms', Array.from({ length: 33 }, (_, i) => `word${i}`).join(' ')],
     ['of 1,001 characters', 'a'.repeat(1_001)],
   ])('has a query %s', async (_name, query) => {
@@ -155,6 +156,20 @@ describe('a call that fails', () => {
     expect(failure.hint).toContain('podcast_get_related_shows');
   });
 
+  it('blames the host that is silent for ten seconds, not the size of the call', async () => {
+    const served = serveShows({ 7001: small('One') });
+    const failure = await outlastRequest(served, feedUrl(7001), () =>
+      askInVain(podcastListEpisodes, { shows: ['7001'] }),
+    );
+    expect(failure).toMatchObject({ reason: 'feed_unavailable', retryable: true });
+    expect(failure.message).toContain(
+      'feed 7001 (its host did not answer in full within 10 seconds, or',
+    );
+    expect(failure.message).not.toMatch(/no time/);
+    expect(failure.hint).toMatch(/^Call again in a minute\. If it repeats, podcast_get_related/);
+    expect(served.host.requests(feedUrl(7001))).toHaveLength(1);
+  });
+
   it('has thirty seconds in all', async () => {
     const served = serveShows({ 7001: small('One') });
     const failure = await outlastCall(served, feedUrl(7001), () =>
@@ -198,7 +213,7 @@ describe('several shows', () => {
     expect(structured.feeds.map(({ input, status }) => [input, status])).toEqual([
       ['7001', 'ok'],
       ['7002', 'unreachable'],
-      ['7003', 'timed_out'],
+      ['7003', 'unreachable'],
       ['7004', 'too_large'],
       ['7005', 'truncated'],
       ['7006', 'not_a_feed'],
@@ -271,6 +286,26 @@ describe('several shows', () => {
     expect(structured.episodes).toHaveLength(2);
     // The repeated `7001` was dropped as text, before anything was looked up.
     expect(notice).toMatch(/^2 references name a show that an earlier one names/);
+  });
+
+  it('each say when they last published, in a call that asks for one row', async () => {
+    serveShows({
+      // In no order, and with an episode that has no date.
+      7001: rss(item('b', { day: '2024-01-02' }) + item('c') + item('a', { day: '2024-02-03' })),
+      7002: rss(item('a', { day: '2019-05-06' })),
+      7003: rss(item('a')),
+      7004: { status: 503 },
+    });
+    const { blocks, structured } = await ask(podcastListEpisodes, {
+      limit: 1,
+      shows: ['7001', '7002', '7003', '7004'],
+    });
+    expect(structured.episodes).toHaveLength(1);
+    const newest = ['2024-02-03', '2019-05-06', undefined, undefined];
+    expect(structured.feeds.map((row) => row.newest_in_feed)).toEqual(newest);
+    expect(tableRows(blocks).map((row) => row.Newest?.text)).toEqual(
+      newest.map((day) => day ?? 'Not given'),
+    );
   });
 
   it('past the 25th are left for a call that sends them as they came back', async () => {
@@ -515,6 +550,7 @@ describe('filters', () => {
       episodes_with_chapters: 0,
       episodes_with_transcript: 1,
       matches: expected.length,
+      newest_in_feed: '2024-02-01',
       oldest_in_feed: '2023-12-31',
     });
   });
@@ -605,7 +641,12 @@ describe('an answer without episodes', () => {
       matches: 0,
       status: 'ok',
     });
+    expect(one.structured.feeds[0]).not.toHaveProperty('newest_in_feed');
     expect(one.structured.feeds[0]).not.toHaveProperty('oldest_in_feed');
+    expect(tableRows(one.blocks)[0]).toMatchObject({
+      Newest: { text: 'Not given' },
+      Oldest: { text: 'Not given' },
+    });
     expect(one.notice).toMatch(/^The feed lists no episodes at all\.$/);
     const two = await ask(podcastListEpisodes, { query: 'x', shows: ['7001', '7002'] });
     expect(two.notice).toMatch(/^The 2 feeds read list no episodes at all\.$/);
@@ -677,6 +718,7 @@ describe('both surfaces', () => {
       Feed: { links: [{ label: 'Feed', url: feedUrl(7002) }] },
       'Feed ID': { codes: ['7002'] },
       Matches: { text: String(HOSTILE.length) },
+      Newest: { text: '2024-01-24' },
       Oldest: { text: '2024-01-10' },
       'Read at': { text: '2024-03-05T12:00:00Z' },
       Show: { text: HOSTILE[0] },

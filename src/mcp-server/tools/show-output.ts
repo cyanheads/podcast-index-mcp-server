@@ -73,7 +73,7 @@ export const showSchema = z
       })
       .optional()
       .describe(
-        'Podcast Index’s automated label: this feed probably re-hosts that show’s episodes. A likely classification to verify. The most confident pair when there are several.',
+        'Podcast Index’s automated label: this feed probably re-hosts that show’s episodes. A likely classification to verify. The most confident pair when there are several. Absent when the catalog’s dates contradict which feed came first; podcast_get_related_shows still lists that pair.',
       ),
   })
   .describe('One show.');
