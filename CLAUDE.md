@@ -289,6 +289,8 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 ## Structure
 
 ```text
+skills/
+  podcast-index-guide/SKILL.md          # Published guide for the agents that call the tools; also served over MCP
 src/
   index.ts                              # createApp() entry point; dispatches `mirror <action>` before the server starts
   config/
@@ -354,7 +356,7 @@ Two skill trees live at the project root, written for different readers:
 | Tree | For | Written by |
 |:-----|:----|:-----------|
 | `framework-skills/` | The agent developing this server — framework skills (`metadata.audience: external`) plus any development-time skills of the server's own | `init` and the `maintenance` sync (framework skills); you (your own) |
-| `skills/` | The agents that install the server and call its tools — tool chains, identifier sources, gates | You, deliberately, with the `add-skill` skill. Absent by default; usually none is needed |
+| `skills/` | The agents that install the server and call its tools — tool chains, identifier sources, gates | You, deliberately, with the `add-skill` skill. One exists, `podcast-index-guide`: a change to a tool's behavior may change it |
 
 Development skills are modular instructions. Read them directly when a task matches — e.g., `framework-skills/add-tool/SKILL.md` when adding a tool. `bun run list-skills` prints the full registry. Their directory is deliberately not `skills/`: Claude Code and Codex auto-load a plugin's root `skills/`, so a server that ships `.claude-plugin/` or `.codex-plugin/` would hand them to every agent that installs it.
 

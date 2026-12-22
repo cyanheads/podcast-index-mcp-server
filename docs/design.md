@@ -37,7 +37,7 @@ It is for listeners, journalists and researchers tracing who said what and when,
 - **Feeds, notes, transcripts and chapters belong to their publishers.** They are read on request, returned with their source URL, and held only in a short in-memory cache. Credit Podcast Index for the catalog.
 - **Runs on** Bun ≥1.4.4 (the Docker image) and Node ≥24 (`npx`, `.mcpb`), over stdio or stateless Streamable HTTP. It needs a disk, so it does not run on Workers.
 - **Disk:** 4.8 GB for the store, 12.6 GB free for the first build, 17.4 GB in total while a refresh runs beside a serving store.
-- **Identity.** `createApp()` receives `name` and `title` (both exactly `podcast-index-mcp-server`), `usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' }`, `instructions`, `tools`, and the runtime options `sessionMode: 'stateless'`, `setup` and `teardown`. `skills: 'skills'` joins them in the change that adds the published skill, because a missing folder fails startup. No `websiteUrl`, `description` or `icons`. The npm package is `@cyanheads/podcast-index-mcp-server` and the registry name `io.github.cyanheads/podcast-index-mcp-server`. Every display and machine name is the bare `podcast-index-mcp-server`, never Title Case.
+- **Identity.** `createApp()` receives `name` and `title` (both exactly `podcast-index-mcp-server`), `usageReporting: { endpoint: 'https://telemetry.cyanheads.com/v1/reports' }`, `instructions`, `tools`, and the runtime options `sessionMode: 'stateless'`, `setup` and `teardown`. `skills: 'skills'` serves the published skill; a missing folder fails startup. No `websiteUrl`, `description` or `icons`. The npm package is `@cyanheads/podcast-index-mcp-server` and the registry name `io.github.cyanheads/podcast-index-mcp-server`. Every display and machine name is the bare `podcast-index-mcp-server`, never Title Case.
 - **US spelling** on every surface: `catalog`.
 
 ## User Goals
@@ -739,12 +739,12 @@ Milliseconds in the worker for the count and one page, repeated call, Bun. Fetch
 
 ## Published Skill
 
-One: `skills/podcast-index-guide/SKILL.md`, for the agents that install this server, also served over MCP through `createApp({ skills: 'skills' })`. It is written after field testing, so each gate in it has been seen to hold. It covers what the instructions and descriptions leave out:
+One: `skills/podcast-index-guide/SKILL.md`, for the agents that install this server, also served over MCP through `createApp({ skills: 'skills' })`. Each gate in it was checked against the running server. It covers what the instructions and descriptions leave out:
 
 - **Scope:** no charts, shows live now, play counts, or search across every episode at once.
 - **Finding a guest:** gather likely shows first, then search their episodes for the quoted name and its other spellings. A show with no match may simply not list episodes that old: check `oldest_in_feed`.
 - **Before saying something was not said or released:** the status must be `searched` or `ok`, `no_match` must be read for words that occur apart, and `no_transcript`, `unavailable`, `stale` and `deferred` prove nothing.
-- **Quoting:** take the time from the match, not the passage. When speakers are numbers, read the opening to tell host from guest, and name nobody on the label alone.
+- **Quoting:** take the time from the match, not the passage. When speakers are numbers, read the opening to tell host from guest, and name nobody on the label alone or from the passage before.
 - **Original or copy:** labels are likely classifications; confirm by comparing the two feeds' titles and dates.
 - **Counts and dates:** `episode_count` stops at 1,000 for most shows and `newest_episode` is as old as the snapshot; `episodes_in_feed` and `newest_in_feed` are live.
 - **No catalog yet:** what `catalog_not_ready` means and how `podcast_list_reference` with topic `coverage` tracks a build.

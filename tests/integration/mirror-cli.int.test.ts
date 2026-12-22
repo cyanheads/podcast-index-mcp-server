@@ -77,6 +77,17 @@ function haveStore(snapshotDate = '2026-12-19'): StorePointer {
   });
 }
 
+const message = (body: object) => `${JSON.stringify({ jsonrpc: '2.0', ...body })}\n`;
+const INITIALIZE = message({
+  id: 1,
+  method: 'initialize',
+  params: {
+    protocolVersion: '2025-06-18',
+    capabilities: {},
+    clientInfo: { name: 'test', version: '1.0.0' },
+  },
+});
+
 /** Every file under a directory, as text. */
 const contents = (directory: string) =>
   readdirSync(directory, { recursive: true, withFileTypes: true })
@@ -208,23 +219,26 @@ describe.each(['bun', 'node'] as const)('under %s', (runtime) => {
       expect(host.requests).toEqual([]);
     });
 
+    it('serves its guide from any working directory', async () => {
+      const server = start([], { env: { MCP_TRANSPORT_TYPE: 'stdio' } });
+      server.write(INITIALIZE);
+      await server.printed('{');
+      server.write(message({ method: 'notifications/initialized' }));
+      const uri = 'skill://podcast-index-guide/SKILL.md';
+      server.write(message({ id: 2, method: 'resources/read', params: { uri } }));
+      await server.until(() => server.lines.length === 2);
+      expect(JSON.parse(server.lines[1] ?? '')).toMatchObject({
+        id: 2,
+        result: { contents: [{ uri, text: expect.stringContaining('name: podcast-index-guide') }] },
+      });
+    });
+
     it('keeps a scheduled build off its protocol channel, and ends it when it stops', async () => {
       host.answers.push('held');
       const server = start([], {
         env: { MCP_TRANSPORT_TYPE: 'stdio', PODCAST_INDEX_REFRESH_CRON: '0 6 * * 0' },
       });
-      server.write(
-        `${JSON.stringify({
-          jsonrpc: '2.0',
-          id: 1,
-          method: 'initialize',
-          params: {
-            protocolVersion: '2025-06-18',
-            capabilities: {},
-            clientInfo: { name: 'test', version: '1.0.0' },
-          },
-        })}\n`,
-      );
+      server.write(INITIALIZE);
       await server.until(() => host.downloads.length === 1);
       await server.printed('{');
       expect(readBuildStatus(dataDir)).toMatchObject({

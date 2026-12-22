@@ -6,7 +6,7 @@
  */
 
 import { type ChildProcess, execFile, execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, symlinkSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, symlinkSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -36,6 +36,7 @@ export async function compileServer(directory: string): Promise<string> {
   });
   await run('tsc-alias');
   copyFileSync(join(ROOT, 'package.json'), join(directory, 'package.json'));
+  cpSync(join(ROOT, 'skills'), join(directory, 'skills'), { recursive: true });
   symlinkSync(join(ROOT, 'node_modules'), join(directory, 'node_modules'));
   return dist;
 }
