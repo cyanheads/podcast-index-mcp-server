@@ -5,7 +5,7 @@
  * @module tests/integration/mirror-cli.int.test
  */
 
-import { copyFileSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   afterAll,
@@ -17,12 +17,10 @@ import {
   it,
   onTestFinished,
 } from 'vitest';
-import { publishStore } from '@/services/catalog/build/publish.js';
 import {
   acquireBuildLock,
   findReadyStore,
   readBuildStatus,
-  type StorePointer,
   storePaths,
   writeBuildState,
 } from '@/services/catalog/store-files.js';
@@ -33,7 +31,7 @@ import {
   serveCatalogHost,
 } from '../helpers/catalog-host.js';
 import { compileServer, startProcess, type TestProcess } from '../helpers/compiled-server.js';
-import { buildStore } from '../helpers/small-store.js';
+import { buildStore, installCopy } from '../helpers/small-store.js';
 import { OWNER_DOMAIN_MARK, OWNER_MARK, writeEndlessSource } from '../helpers/source-catalog.js';
 import { temporaryDirectory } from '../helpers/temporary-directory.js';
 
@@ -67,16 +65,6 @@ beforeEach(async () => {
 afterEach(() => served.close());
 
 /** Puts a store of an earlier build in place. */
-function haveStore(snapshotDate = '2026-12-19'): StorePointer {
-  const path = join(dataDir, 'old.sqlite');
-  copyFileSync(oldStore, path);
-  return publishStore(dataDir, path, {
-    builtAt: new Date('2026-12-20T06:00:00.000Z'),
-    shows: 200,
-    snapshotDate,
-  });
-}
-
 const message = (body: object) => `${JSON.stringify({ jsonrpc: '2.0', ...body })}\n`;
 const INITIALIZE = message({
   id: 1,
@@ -110,7 +98,7 @@ describe.each(['bun', 'node'] as const)('under %s', (runtime) => {
 
   describe('mirror init', () => {
     it('runs a whole build, refuses a catalog of 200 shows, and says nothing of any owner', async () => {
-      const before = haveStore();
+      const before = installCopy(dataDir, oldStore).pointer;
       const cli = start(['mirror', 'init'], { env: { MCP_LOG_LEVEL: 'debug' } });
       expect(await cli.ended).toEqual({ code: 1, signal: null });
       expect(cli.lines[0]).toBe(`data directory: ${dataDir}`);
@@ -156,7 +144,7 @@ describe.each(['bun', 'node'] as const)('under %s', (runtime) => {
   });
 
   it('mirror refresh does nothing when the catalog is the newest, and verify finds it whole', async () => {
-    haveStore('2026-12-26');
+    installCopy(dataDir, oldStore, '2026-12-26');
     const refresh = start(['mirror', 'refresh']);
     expect(await refresh.ended).toEqual({ code: 0, signal: null });
     expect(refresh.lines).toEqual([

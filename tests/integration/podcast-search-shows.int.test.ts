@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { podcastSearchShows } from '@/mcp-server/tools/definitions/podcast-search-shows.tool.js';
 import { CatalogModel, NEW_YEAR } from '../helpers/catalog-model.js';
 import { readSearch } from '../helpers/catalog-text.js';
-import { callTool, serveCatalog } from '../helpers/catalog-tools.js';
 import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
 import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
@@ -28,6 +27,7 @@ import {
   failTool,
   reasonsOf,
   runTool,
+  serveCatalog,
   serveDirectory,
   serveTogether,
 } from '../helpers/tool-calls.js';
@@ -53,7 +53,9 @@ it('finds a description written in HTML by its words, and not by its tags', asyn
   await serveCatalog({ shows: [SHOWS.hiveHour, sourceShow({ id: 7_001, description })] });
 
   for (const query of ['honey', 'bees', '"honey bees"']) {
-    const { blocks, structured } = await callTool(podcastSearchShows, { query });
+    const result = await runTool(podcastSearchShows, { query });
+    const { structured } = result;
+    const blocks = blocksOf(result);
     expect(structured, query).toMatchObject({
       total: 1,
       shows: [{ feed_id: 7_001, description: 'Honey **bees**' }],
@@ -61,7 +63,7 @@ it('finds a description written in HTML by its words, and not by its tags', asyn
     expect(blocks).toContainEqual({ kind: 'code', language: 'text', text: 'Honey **bees**' });
   }
   for (const query of ['style', 'strong', 'red', 'color', 'p']) {
-    const { structured } = await callTool(podcastSearchShows, { query });
+    const { structured } = await runTool(podcastSearchShows, { query });
     expect(structured, query).toMatchObject({ total: 0, shows: [] });
   }
 });
@@ -76,7 +78,7 @@ it('takes a language by its name or by either code, for shows that give it in an
     ],
   });
   for (const language of ['en', 'English', 'ENGLISH', 'eng']) {
-    const { structured } = await callTool(podcastSearchShows, { languages: [language] });
+    const { structured } = await runTool(podcastSearchShows, { languages: [language] });
     const found = structured.shows.map((show) => [show.feed_id, show.language]);
     expect(found.toSorted(), language).toEqual([
       [1, 'en'],

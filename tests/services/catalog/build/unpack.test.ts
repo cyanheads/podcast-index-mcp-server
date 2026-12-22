@@ -10,6 +10,7 @@ import { gunzipSync, gzipSync } from 'node:zlib';
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { BAD_ARCHIVE, unpackArchive } from '@/services/catalog/build/unpack.js';
+import { rejectionOf } from '../../../helpers/failures.js';
 import { packArchive } from '../../../helpers/source-catalog.js';
 import { temporaryDirectory } from '../../../helpers/temporary-directory.js';
 
@@ -29,15 +30,6 @@ function unpack(archive: Uint8Array, outputPath = output): Promise<void> {
   const path = join(directory, 'archive.tgz');
   writeFileSync(path, archive);
   return unpackArchive(path, outputPath);
-}
-
-async function failureOf(promise: Promise<unknown>): Promise<unknown> {
-  return await promise.then(
-    () => {
-      throw new Error('The archive was unpacked.');
-    },
-    (error: unknown) => error,
-  );
 }
 
 describe('a good archive', () => {
@@ -93,7 +85,7 @@ describe('a bad archive', () => {
     ];
 
   it.each(cases)('is refused when it %s', async (_name, detail, make) => {
-    const error = await failureOf(
+    const error = await rejectionOf(
       unpack(await make(await packArchive({ 'podcastindex_feeds.db': DATABASE }))),
     );
     expect(error).toBeInstanceOf(McpError);
@@ -112,14 +104,14 @@ describe('a file-system error', () => {
       [join(directory, 'missing', 'source.db'), 'ENOENT'],
       [directory, 'EISDIR'],
     ] as const) {
-      const error = await failureOf(unpack(archive, outputPath));
+      const error = await rejectionOf(unpack(archive, outputPath));
       expect(error).not.toBeInstanceOf(McpError);
       expect(error).toMatchObject({ code });
     }
   });
 
   it('is what a missing archive is', async () => {
-    const error = await failureOf(unpackArchive(join(directory, 'missing.tgz'), output));
+    const error = await rejectionOf(unpackArchive(join(directory, 'missing.tgz'), output));
     expect(error).not.toBeInstanceOf(McpError);
     expect(error).toMatchObject({ code: 'ENOENT' });
   });

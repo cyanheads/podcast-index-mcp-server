@@ -8,10 +8,11 @@
 import { readFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { createFetchMock } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPublicFetch, USER_AGENT } from '@/services/public-fetch.js';
+import { mcpRejectionOf } from '../helpers/failures.js';
 
 /**
  * The addresses every host name resolves to. The guard looks names up before a request, so the
@@ -42,18 +43,6 @@ afterEach(() => {
 });
 
 const publicFetch = createPublicFetch({ rejectPrivateIPs: false });
-
-/** The `McpError` a promise rejects with. */
-async function failureOf(promise: Promise<unknown>): Promise<McpError> {
-  const error = await promise.then(
-    (value) => {
-      throw new Error(`Resolved to ${String(value)}`);
-    },
-    (reason: unknown) => reason,
-  );
-  if (error instanceof McpError) return error;
-  throw error;
-}
 
 describe('requests', () => {
   it('name the application and its version', async () => {
@@ -163,20 +152,20 @@ describe('a failure', () => {
     [503, JsonRpcErrorCode.ServiceUnavailable],
   ])('of status %i passes through as its own error', async (status, code) => {
     http.route({ match: FEED, respond: new Response('no', { status, headers: { etag: '"e"' } }) });
-    const error = await failureOf(publicFetch(FEED, { timeoutMs }));
+    const error = await mcpRejectionOf(publicFetch(FEED, { timeoutMs }));
     expect(error.data).toMatchObject({ status, headers: { etag: '"e"' } });
     expect(error.code).toBe(code);
   });
 
   it('of the network passes through', async () => {
     http.route({ match: FEED, respond: () => Promise.reject(new TypeError('socket closed')) });
-    const error = await failureOf(publicFetch(FEED, { timeoutMs }));
+    const error = await mcpRejectionOf(publicFetch(FEED, { timeoutMs }));
     expect(error.code).toBe(JsonRpcErrorCode.ServiceUnavailable);
   });
 
   it('of the scheme happens before any request', async () => {
     for (const url of ['file:///etc/hosts', 'ftp://example.com/feed', 'data:text/xml,<rss/>']) {
-      const error = await failureOf(publicFetch(url, { timeoutMs }));
+      const error = await mcpRejectionOf(publicFetch(url, { timeoutMs }));
       expect(error.data).toMatchObject({ reason: 'invalid_url' });
     }
     expect(http.calls).toHaveLength(0);
@@ -211,7 +200,7 @@ describe('the deadline', () => {
   it('covers the wait for the headers', async () => {
     http.route({ match: FEED, respond: (request) => stall(request) });
     const settled = vi.fn();
-    const failure = failureOf(publicFetch(FEED, { timeoutMs })).finally(settled);
+    const failure = mcpRejectionOf(publicFetch(FEED, { timeoutMs })).finally(settled);
     await vi.advanceTimersByTimeAsync(timeoutMs - 1);
     expect(settled).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
@@ -221,7 +210,7 @@ describe('the deadline', () => {
   it('covers the body as well', async () => {
     http.route({ match: FEED, respond: (request) => stall(request, ['<rss>']) });
     const response = await publicFetch(FEED, { timeoutMs });
-    const failure = failureOf(response.text());
+    const failure = mcpRejectionOf(response.text());
     await vi.advanceTimersByTimeAsync(timeoutMs);
     expect((await failure).code).toBe(JsonRpcErrorCode.Timeout);
   });
@@ -229,7 +218,7 @@ describe('the deadline', () => {
   it('is not needed when the caller cancels first, before or during the body', async () => {
     http.route({ match: FEED, respond: (request) => stall(request) });
     const early = new AbortController();
-    const waiting = failureOf(publicFetch(FEED, { signal: early.signal, timeoutMs }));
+    const waiting = mcpRejectionOf(publicFetch(FEED, { signal: early.signal, timeoutMs }));
     early.abort();
     expect((await waiting).code).toBe(JsonRpcErrorCode.RequestCancelled);
 
@@ -237,7 +226,7 @@ describe('the deadline', () => {
     http.route({ match: FEED, respond: (request) => stall(request, ['<rss>']) });
     const late = new AbortController();
     const response = await publicFetch(FEED, { signal: late.signal, timeoutMs });
-    const reading = failureOf(response.text());
+    const reading = mcpRejectionOf(response.text());
     late.abort();
     expect((await reading).code).toBe(JsonRpcErrorCode.RequestCancelled);
   });
@@ -274,14 +263,14 @@ describe('the private-address guard', () => {
     'http://[::ffff:127.0.0.1]/feed',
     'http://0x7f000001/feed',
   ])('refuses %s without a request', async (url) => {
-    const error = await failureOf(guarded(url, { timeoutMs }));
+    const error = await mcpRejectionOf(guarded(url, { timeoutMs }));
     expect(error.data).toMatchObject({ reason: 'private_address_blocked' });
     expect(http.calls).toHaveLength(0);
   });
 
   it('refuses a public name with a private address', async () => {
     resolver.state.addresses = ['93.184.216.34', '10.0.0.8'];
-    const error = await failureOf(guarded(FEED, { timeoutMs }));
+    const error = await mcpRejectionOf(guarded(FEED, { timeoutMs }));
     expect(error.data).toMatchObject({ reason: 'private_address_blocked' });
     expect(http.calls).toHaveLength(0);
   });
@@ -291,7 +280,7 @@ describe('the private-address guard', () => {
       match: FEED,
       respond: new Response(null, { status: 302, headers: { location: 'http://127.0.0.1:3000/' } }),
     });
-    const error = await failureOf(guarded(FEED, { timeoutMs }));
+    const error = await mcpRejectionOf(guarded(FEED, { timeoutMs }));
     expect(error.data).toMatchObject({ reason: 'private_address_blocked' });
     expect(http.calls.map(({ request }) => request.url)).toEqual([FEED]);
   });
@@ -302,7 +291,7 @@ describe('the private-address guard', () => {
       respond: (request) =>
         new Response(null, { status: 302, headers: { location: `${request.url}x` } }),
     });
-    const error = await failureOf(guarded(FEED, { timeoutMs }));
+    const error = await mcpRejectionOf(guarded(FEED, { timeoutMs }));
     expect(error.data).toMatchObject({ reason: 'too_many_redirects' });
     expect(http.calls).toHaveLength(6);
   });

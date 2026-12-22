@@ -13,12 +13,10 @@ import {
   askInVain,
   HOSTILE,
   INVALID_PARAMS,
-  integersOf,
   item,
   outlastCall,
   outlastCatalog,
   outlastRequest,
-  plainIntegers,
   SERVICE_UNAVAILABLE,
   serveNoCatalog,
   serveShows,
@@ -29,8 +27,10 @@ import {
   VALIDATION_ERROR,
   vtt,
 } from '../helpers/live-tools.js';
+import { numbersIn, plainIntegers, plainNumbers } from '../helpers/output-schemas.js';
 import { NO_CONNECTION, type Reply } from '../helpers/publisher-host.js';
 import { listUnder, notShown, sections, textOf } from '../helpers/shown.js';
+import { reasonsOf } from '../helpers/tool-calls.js';
 
 vi.mock('node:worker_threads', async (original) =>
   (await import('../helpers/feed-workers.js')).withCatalogAndFeedWorkers(await original()),
@@ -52,8 +52,7 @@ const passagesOf = (word: string, count: number) =>
 
 describe('a call that fails', () => {
   it('declares no reason but those below', () => {
-    const reasons = podcastSearchTranscripts.errors?.map(({ reason }) => reason);
-    expect(reasons?.toSorted()).toEqual([
+    expect(reasonsOf(podcastSearchTranscripts)).toEqual([
       'catalog_not_ready',
       'feed_unavailable',
       'invalid_episode_reference',
@@ -703,11 +702,12 @@ it('takes no contact of an owner or author from a feed', async () => {
 });
 
 it('publishes whole numbers as plain integers', () => {
-  expect(integersOf(podcastSearchTranscripts)).toEqual(
-    plainIntegers(
-      'results[].total_matches',
-      'results[].matches[].passage',
-      'results[].no_match[].passages',
+  expect(numbersIn(podcastSearchTranscripts.output)).toEqual({
+    ...plainIntegers(
+      'results.total_matches',
+      'results.matches.passage',
+      'results.no_match.passages',
     ),
-  );
+    ...plainNumbers('results.matches.end_s', 'results.matches.start_s'),
+  });
 });

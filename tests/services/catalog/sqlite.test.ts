@@ -22,22 +22,13 @@ import {
   SQLITE_NOTADB,
   sqliteResultCode,
 } from '@/services/catalog/sqlite.js';
+import { errorOf } from '../../helpers/failures.js';
 import { temporaryDirectory } from '../../helpers/temporary-directory.js';
 
 let path: string;
 beforeEach(() => {
   path = join(temporaryDirectory(), 'test.sqlite');
 });
-
-/** What `run` throws. */
-function errorOf(run: () => unknown): unknown {
-  try {
-    run();
-  } catch (error) {
-    return error;
-  }
-  throw new Error('Nothing was thrown.');
-}
 
 /** How many of this process's open files are this one, whatever their number. */
 function timesOpen(file: string): number {

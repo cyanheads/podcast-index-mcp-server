@@ -19,6 +19,7 @@ import { LOOKALIKE_LABELS, titleHash, urlHash } from '@/services/catalog/schema.
 import type { ShowReference } from '@/services/catalog/show-reference.js';
 import { openSqlite, type SqliteDatabase } from '@/services/catalog/sqlite.js';
 import { NEW_YEAR } from '../../helpers/catalog-model.js';
+import { errorOf } from '../../helpers/failures.js';
 import {
   type OpenCatalog,
   openCatalog,
@@ -43,16 +44,6 @@ beforeAll(async () => {
 });
 
 const idsOf = (shows: readonly { feed_id: number }[]) => shows.map((show) => show.feed_id);
-
-/** What `run` throws. */
-function errorOf(run: () => unknown): unknown {
-  try {
-    run();
-  } catch (error) {
-    return error;
-  }
-  throw new Error('Nothing was thrown.');
-}
 
 describe('a query', () => {
   it.each([

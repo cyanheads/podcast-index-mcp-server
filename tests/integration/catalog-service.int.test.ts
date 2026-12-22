@@ -28,6 +28,7 @@ import {
 import { CatalogModel } from '../helpers/catalog-model.js';
 import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
+import { rejectionOf } from '../helpers/failures.js';
 import { searchRequest } from '../helpers/open-catalog.js';
 import { installStore } from '../helpers/small-store.js';
 import { SOURCE_SHOWS } from '../helpers/source-catalog.js';
@@ -65,14 +66,6 @@ const install = (options: Parameters<typeof installStore>[1] = {}) =>
 
 /** A newer snapshot, with one show less so that its answers differ. */
 const replaceStore = () => install({ shows: SOURCE_SHOWS.slice(1), snapshotDate: '2026-12-26' });
-
-const failureOf = (promise: Promise<unknown>): Promise<unknown> =>
-  promise.then(
-    (value) => {
-      throw new Error(`Resolved to ${JSON.stringify(value).slice(0, 200)}`);
-    },
-    (error: unknown) => error,
-  );
 
 /** Each kind of query, answered from the store. */
 const queries: [name: string, ask: (service: CatalogService) => Promise<unknown>][] = [
@@ -125,7 +118,7 @@ describe('a store', () => {
 
   it('reports a filter value it does not know as the caller’s error', async () => {
     await install();
-    const error = await failureOf(start().search(searchRequest({ languages: ['tlh'] }), patient));
+    const error = await rejectionOf(start().search(searchRequest({ languages: ['tlh'] }), patient));
     expect(error).toBeInstanceOf(McpError);
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.ValidationError,
@@ -165,7 +158,7 @@ describe('a store', () => {
 
 describe('without a store', () => {
   it.each(queries)('%s fails, and starts no worker', async (_name, ask) => {
-    const error = await failureOf(ask(start()));
+    const error = await rejectionOf(ask(start()));
     expect(error).toBeInstanceOf(McpError);
     expect(error).toMatchObject(notReady);
     expect(catalogWorkers.threads).toHaveLength(0);
@@ -174,7 +167,7 @@ describe('without a store', () => {
   it('there is still a status, and the first build to finish is seen at once', async () => {
     const service = start();
     await expect(service.status(patient)).resolves.toEqual({ build: { build: 'none' } });
-    await failureOf(service.lookup([feed(201)], patient));
+    await rejectionOf(service.lookup([feed(201)], patient));
     const { pointer } = await install();
     await expect(service.lookup([feed(201)], patient)).resolves.toMatchObject({
       snapshotDate: '2026-12-19',
@@ -194,7 +187,7 @@ describe('without a store', () => {
     const { pointer } = await install();
     writePointer(dataDir, { ...pointer, ...change });
     const service = start();
-    expect(await failureOf(service.lookup([feed(201)], patient))).toMatchObject(notReady);
+    expect(await rejectionOf(service.lookup([feed(201)], patient))).toMatchObject(notReady);
     await expect(service.status(patient)).resolves.toEqual({ build: { build: 'none' } });
   });
 });
@@ -220,7 +213,7 @@ describe('a build', () => {
     const end = startBuild();
     const service = start();
     await expect(service.status(patient)).resolves.toEqual({ build: { build: 'running', state } });
-    expect(await failureOf(service.search(searchRequest(), patient))).toMatchObject(notReady);
+    expect(await rejectionOf(service.search(searchRequest(), patient))).toMatchObject(notReady);
     end();
     await expect(service.status(patient)).resolves.toEqual({ build: { build: 'failed', state } });
   });
@@ -268,7 +261,7 @@ describe('a newer store', () => {
     now = 4_999;
     await expect(ask(service)).resolves.toEqual(older);
     now = 5_000;
-    expect(await failureOf(ask(service))).toMatchObject(notReady);
+    expect(await rejectionOf(ask(service))).toMatchObject(notReady);
   });
 
   it('is moved to while the server runs, and the old file is let go', async () => {
@@ -317,7 +310,7 @@ describe('a newer store', () => {
     const service = start();
     await service.status(patient);
     rmSync(path);
-    expect(await failureOf(ask(service))).toMatchObject(notReady);
+    expect(await rejectionOf(ask(service))).toMatchObject(notReady);
     await install();
     await expect(ask(service)).resolves.toEqual(older);
   });
@@ -331,13 +324,13 @@ describe('a newer store', () => {
     rmSync(pointer);
     mkdirSync(pointer);
     expect(() => vi.advanceTimersByTime(60_000)).not.toThrow();
-    expect(await failureOf(ask(service))).toMatchObject({ code: 'EISDIR' });
+    expect(await rejectionOf(ask(service))).toMatchObject({ code: 'EISDIR' });
   });
 
   it('that is damaged is an error, and is not taken for a missing one', async () => {
     const { path } = await install();
     writeFileSync(path, 'no database, but long enough to have a header'.repeat(20));
-    const error = await failureOf(ask(start()));
+    const error = await rejectionOf(ask(start()));
     expect(error).toBeInstanceOf(Error);
     expect(error).not.toBeInstanceOf(McpError);
     expect((error as Error).message).toMatch(/not a database/);
@@ -354,7 +347,7 @@ describe('a caller that cancels', () => {
     // Two searches that find nothing, each held before the first count that would explain it.
     catalogWorkers.hold('clock');
     const request = searchRequest({ query: 'hive nosuchword', languages: ['en'], minEpisodes: 2 });
-    const searches = [1, 2].map(() => failureOf(service.search(request, caller.signal)));
+    const searches = [1, 2].map(() => rejectionOf(service.search(request, caller.signal)));
     await catalogWorkers.held(2);
     caller.abort(reason);
     for (const error of await Promise.all(searches)) expect(error).toBe(reason);
@@ -369,7 +362,7 @@ describe('a caller that cancels', () => {
   it('before the call starts nothing', async () => {
     await install();
     const service = start();
-    const error = await failureOf(service.lookup([feed(201)], AbortSignal.abort(reason)));
+    const error = await rejectionOf(service.lookup([feed(201)], AbortSignal.abort(reason)));
     expect(error).toBe(reason);
     expect(catalogWorkers.threads).toHaveLength(0);
   });
@@ -391,7 +384,7 @@ describe('the time limit of a call', () => {
     const service = start();
     const deadlines = fakeDeadlines();
     catalogWorkers.hold('request');
-    const slow = failureOf(ask(service));
+    const slow = rejectionOf(ask(service));
     await catalogWorkers.held(1);
     expect(deadlines.map(({ ms }) => ms)).toEqual([10_000]);
     deadlines[0]?.pass();
@@ -409,7 +402,7 @@ describe('the time limit of a call', () => {
     catalogWorkers.hold('request');
     const running = [1, 2].map(() => service.facets('category', page, patient));
     await catalogWorkers.held(2);
-    const waiting = failureOf(service.search(searchRequest(), patient));
+    const waiting = rejectionOf(service.search(searchRequest(), patient));
     const behind = service.lookup([feed(201)], patient);
     deadlines[2]?.pass();
     expect(await waiting).toMatchObject(timedOut(/busy.*never ran/));
@@ -424,7 +417,7 @@ describe('a worker that dies', () => {
     await install();
     const service = start();
     catalogWorkers.hold('request');
-    const first = failureOf(service.facets('category', page, patient));
+    const first = rejectionOf(service.facets('category', page, patient));
     await catalogWorkers.held(1);
     const others = [
       service.lookup([feed(201)], patient),
@@ -445,7 +438,7 @@ describe('closing', () => {
     await install();
     const service = start();
     catalogWorkers.hold('request');
-    const running = failureOf(service.facets('category', page, patient));
+    const running = rejectionOf(service.facets('category', page, patient));
     await catalogWorkers.held(1);
     expect(vi.getTimerCount()).toBe(1);
     await service.close();

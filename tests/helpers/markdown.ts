@@ -6,6 +6,9 @@
  */
 
 import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { decodeHTMLStrict } from 'entities';
 import { parseDocument } from 'htmlparser2';
@@ -38,10 +41,25 @@ interface Node {
 
 const fixture = fileURLToPath(new URL('../fixtures/markdown-tree.ts', import.meta.url));
 
+/**
+ * Under Node, asks a Bun process. The text goes in a file, not on stdin: a child that another test
+ * worker starts at the same moment can inherit the pipe and hold it open, so it might never end.
+ */
 function parse(text: string): ParsedMarkdown {
   if (process.versions.bun) return parseWithBun(text);
-  const maxBuffer = 64 * 1024 * 1024;
-  return JSON.parse(execFileSync('bun', [fixture], { encoding: 'utf8', input: text, maxBuffer }));
+  const directory = mkdtempSync(join(tmpdir(), 'podcast-index-markdown-'));
+  try {
+    const file = join(directory, 'text.md');
+    writeFileSync(file, text);
+    const parsed = execFileSync('bun', [fixture, file], {
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'inherit'],
+    });
+    return JSON.parse(parsed);
+  } finally {
+    rmSync(directory, { force: true, recursive: true });
+  }
 }
 
 /** CommonMark's reading of a destination: a backslash before punctuation goes, and a reference is decoded. */

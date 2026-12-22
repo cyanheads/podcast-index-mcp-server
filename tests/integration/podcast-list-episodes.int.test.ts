@@ -14,24 +14,25 @@ import {
   feedUrl,
   HOSTILE,
   INVALID_PARAMS,
-  integersOf,
   item,
   outlastCall,
   outlastCatalog,
   outlastRequest,
-  plainIntegers,
   SERVICE_UNAVAILABLE,
   serveNoCatalog,
   serveShows,
   shareCatalog,
+  smallFeed,
   TIMEOUT,
   TOO_LARGE,
   transcriptLink,
   VALIDATION_ERROR,
   xml,
 } from '../helpers/live-tools.js';
+import { numbersIn, plainIntegers, plainNumbers } from '../helpers/output-schemas.js';
 import { NO_CONNECTION } from '../helpers/publisher-host.js';
 import { notShown, sections, tableRows, textOf } from '../helpers/shown.js';
+import { reasonsOf } from '../helpers/tool-calls.js';
 
 vi.mock('node:worker_threads', async (original) =>
   (await import('../helpers/feed-workers.js')).withCatalogAndFeedWorkers(await original()),
@@ -45,14 +46,12 @@ shareCatalog({ 7002: { title: 'Down' }, 7028: { title: '' }, 7029: { url: AWKWAR
 afterEach(() => vi.unstubAllEnvs());
 
 /** A feed of one episode. */
-const small = (title: string) => rss(`<title>${title}</title>${item('g1', { day: '2024-01-10' })}`);
-const CUT_OFF = small('Cut').slice(0, 420);
+const CUT_OFF = smallFeed('Cut').slice(0, 420);
 const A_PAGE = '<!doctype html><html><body>Sign in</body></html>';
 
 describe('a call that fails', () => {
   it('declares no reason but those below', () => {
-    const reasons = podcastListEpisodes.errors?.map(({ reason }) => reason);
-    expect(reasons?.toSorted()).toEqual([
+    expect(reasonsOf(podcastListEpisodes)).toEqual([
       'catalog_not_ready',
       'feed_unavailable',
       'invalid_date',
@@ -71,7 +70,7 @@ describe('a call that fails', () => {
   });
 
   it('waits for the catalog longer than ten seconds', async () => {
-    const served = serveShows({ 7001: small('One') });
+    const served = serveShows({ 7001: smallFeed('One') });
     const failure = await outlastCatalog(served, () =>
       askInVain(podcastListEpisodes, { shows: ['7001'] }),
     );
@@ -81,7 +80,7 @@ describe('a call that fails', () => {
   });
 
   it('names no show in any accepted form', async () => {
-    const { host } = serveShows({ 7001: small('One') });
+    const { host } = serveShows({ 7001: smallFeed('One') });
     for (const shows of [['The Hive Hour'], ['The Hive Hour', '*bees* & | co'], ['  ']]) {
       const failure = await askInVain(podcastListEpisodes, { shows });
       expect(failure).toMatchObject({ code: VALIDATION_ERROR, reason: 'invalid_show_reference' });
@@ -97,7 +96,7 @@ describe('a call that fails', () => {
     ['of 33 terms', Array.from({ length: 33 }, (_, i) => `word${i}`).join(' ')],
     ['of 1,001 characters', 'a'.repeat(1_001)],
   ])('has a query %s', async (_name, query) => {
-    const { host } = serveShows({ 7001: small('One') });
+    const { host } = serveShows({ 7001: smallFeed('One') });
     const failure = await askInVain(podcastListEpisodes, { query, shows: ['7001'] });
     expect(failure).toMatchObject({ code: VALIDATION_ERROR, reason: 'invalid_query' });
     expect(failure.hint).toMatch(/32 plain words/);
@@ -109,7 +108,7 @@ describe('a call that fails', () => {
     [{ until: '2024-13' }, ['until', '2024-13']],
     [{ since: '2024-02-01', until: '2024-01' }, ['since', '2024-02-01', 'until', '2024-01']],
   ])('has dates that make no range: %o', async (dates, named) => {
-    const { host } = serveShows({ 7001: small('One') });
+    const { host } = serveShows({ 7001: smallFeed('One') });
     const failure = await askInVain(podcastListEpisodes, { shows: ['7001'], ...dates });
     expect(failure).toMatchObject({ code: VALIDATION_ERROR, reason: 'invalid_date' });
     for (const part of named) expect(failure.message).toContain(part);
@@ -157,7 +156,7 @@ describe('a call that fails', () => {
   });
 
   it('blames the host that is silent for ten seconds, not the size of the call', async () => {
-    const served = serveShows({ 7001: small('One') });
+    const served = serveShows({ 7001: smallFeed('One') });
     const failure = await outlastRequest(served, feedUrl(7001), () =>
       askInVain(podcastListEpisodes, { shows: ['7001'] }),
     );
@@ -171,7 +170,7 @@ describe('a call that fails', () => {
   });
 
   it('has thirty seconds in all', async () => {
-    const served = serveShows({ 7001: small('One') });
+    const served = serveShows({ 7001: smallFeed('One') });
     const failure = await outlastCall(served, feedUrl(7001), () =>
       askInVain(podcastListEpisodes, { shows: ['7001'] }),
     );
@@ -180,7 +179,7 @@ describe('a call that fails', () => {
   });
 
   it('is cancelled, which is not an outage', async () => {
-    const { host } = serveShows({ 7001: small('One') });
+    const { host } = serveShows({ 7001: smallFeed('One') });
     const caller = new AbortController();
     host.hold(feedUrl(7001));
     const calling = askInVain(
@@ -199,9 +198,9 @@ describe('a call that fails', () => {
 describe('several shows', () => {
   it('each say how their feed was read, and one that was not costs only itself', async () => {
     const served = serveShows({
-      7001: small('Read'),
+      7001: smallFeed('Read'),
       7002: { status: 503 },
-      7003: small('Slow'),
+      7003: smallFeed('Slow'),
       7004: TOO_LARGE,
       7005: CUT_OFF,
       7006: A_PAGE,
@@ -244,7 +243,7 @@ describe('several shows', () => {
   });
 
   it('are not waited for again when none of the unread ones can answer', async () => {
-    serveShows({ 7001: small('Read'), 7002: TOO_LARGE });
+    serveShows({ 7001: smallFeed('Read'), 7002: TOO_LARGE });
     const { notice } = await ask(podcastListEpisodes, { shows: ['7001', '7002'] });
     expect(notice).toMatch(/^1 feed could not be read.*feed 7002 \(.*50 MB/);
     expect(notice).not.toMatch(/\bcall again\b/i);
@@ -274,7 +273,7 @@ describe('several shows', () => {
   });
 
   it('are listed once when two references name the same one', async () => {
-    serveShows({ 7001: small('One'), 7002: small('Two') });
+    serveShows({ 7001: smallFeed('One'), 7002: smallFeed('Two') });
     const { notice, structured } = await ask(podcastListEpisodes, {
       shows: [feedUrl(7001), '7002', '7001', '7001', 'https://podcastindex.org/podcast/7001'],
     });
@@ -310,7 +309,7 @@ describe('several shows', () => {
 
   it('past the 25th are left for a call that sends them as they came back', async () => {
     const ids = Array.from({ length: 27 }, (_, index) => 7_001 + index);
-    const { host } = serveShows(Object.fromEntries(ids.map((id) => [id, small(`Show ${id}`)])));
+    const { host } = serveShows(Object.fromEntries(ids.map((id) => [id, smallFeed(`Show ${id}`)])));
     const shows = [...ids.map(String), feedUrl(7001)];
     const first = await ask(podcastListEpisodes, { limit: 1, shows });
     expect(first.structured.feeds.map(({ feed_id }) => feed_id)).toEqual(ids.slice(0, 25));
@@ -339,8 +338,8 @@ describe('several shows', () => {
 
   it('are read from an older copy when their feed fails', async () => {
     const { clock } = serveShows({
-      7001: [small('One'), { status: 503 }],
-      7002: [small('Two'), small('Two')],
+      7001: [smallFeed('One'), { status: 503 }],
+      7002: [smallFeed('Two'), smallFeed('Two')],
     });
     const shows = ['7001', '7002'];
     const fresh = await ask(podcastListEpisodes, { shows });
@@ -654,7 +653,7 @@ describe('an answer without episodes', () => {
 });
 
 it('says how it read a query that is not as written', async () => {
-  serveShows({ 7001: small('One') });
+  serveShows({ 7001: smallFeed('One') });
   const { notice } = await ask(podcastListEpisodes, { query: '-moth OR', shows: ['7001'] });
   expect(notice).toMatch(/\bOR\b/);
 });
@@ -729,7 +728,7 @@ describe('both surfaces', () => {
 
   it('keep the address of a feed whole in the table', async () => {
     const { host } = serveShows({});
-    host.serve(AWKWARD_URL, small('One'));
+    host.serve(AWKWARD_URL, smallFeed('One'));
     const { blocks, structured } = await ask(podcastListEpisodes, { shows: ['7029'] });
     expect(structured.feeds[0]).toMatchObject({ feed_url: AWKWARD_URL, status: 'ok' });
     expect(tableRows(blocks)[0]?.Feed?.links).toEqual([{ label: 'Feed', url: AWKWARD_URL }]);
@@ -789,16 +788,17 @@ it('takes no contact of an owner or author from a feed', async () => {
 });
 
 it('publishes whole numbers as plain integers', () => {
-  expect(integersOf(podcastListEpisodes)).toEqual(
-    plainIntegers(
-      'episodes[].feed_id',
+  expect(numbersIn(podcastListEpisodes.output)).toEqual({
+    ...plainIntegers(
+      'episodes.feed_id',
       'total',
       'next_offset',
-      'feeds[].feed_id',
-      'feeds[].episodes_in_feed',
-      'feeds[].episodes_with_transcript',
-      'feeds[].episodes_with_chapters',
-      'feeds[].matches',
+      'feeds.feed_id',
+      'feeds.episodes_in_feed',
+      'feeds.episodes_with_transcript',
+      'feeds.episodes_with_chapters',
+      'feeds.matches',
     ),
-  );
+    ...plainNumbers('episodes.duration_s', 'episodes.number', 'episodes.season'),
+  });
 });

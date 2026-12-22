@@ -6,12 +6,11 @@
  */
 
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { createFetchMock } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { type BuildOutcome, CatalogBuilder } from '@/services/catalog/build/catalog-builder.js';
-import { publishStore } from '@/services/catalog/build/publish.js';
 import { openSqlite } from '@/services/catalog/sqlite.js';
 import {
   acquireBuildLock,
@@ -34,7 +33,7 @@ import {
   startProcess,
   type TestProcess,
 } from '../helpers/compiled-server.js';
-import { buildStore } from '../helpers/small-store.js';
+import { buildFiles, buildStore, installCopy, showsServed } from '../helpers/small-store.js';
 import { writeEndlessSource } from '../helpers/source-catalog.js';
 import { temporaryDirectory } from '../helpers/temporary-directory.js';
 
@@ -69,14 +68,7 @@ beforeEach(async () => {
   dataDir = join(home, 'data');
   mkdirSync(dataDir);
   // The store in use while a build runs.
-  const path = join(dataDir, 'old.sqlite');
-  copyFileSync(oldStore, path);
-  const pointer = publishStore(dataDir, path, {
-    builtAt: new Date('2026-12-20T06:00:00.000Z'),
-    shows: 200,
-    snapshotDate: '2026-12-19',
-  });
-  before = { path: join(dataDir, pointer.file), pointer };
+  before = installCopy(dataDir, oldStore);
 });
 afterEach(async () => {
   http.restore();
@@ -110,27 +102,11 @@ const stores = () =>
   readdirSync(dataDir)
     .filter((name) => name.startsWith('catalog-'))
     .sort();
-const inBuildDir = () =>
-  readdirSync(storePaths(dataDir).buildDir)
-    .filter((name) => !name.startsWith('lock.sqlite'))
-    .sort();
-
-/** Shows the live store answers with, through its text index. */
-function showsServed(): number | undefined {
-  const db = openSqlite(findReadyStore(dataDir)?.path ?? '', { readonly: true });
-  try {
-    return db
-      .prepare(`SELECT count(*) AS n FROM search WHERE search MATCH 'tags : "xall"'`)
-      .get<{ n: number }>()?.n;
-  } finally {
-    db.close();
-  }
-}
 
 /** After a kill: the old store serves, and the state says at which step the build died. */
 function expectOldStoreServing(step: string): void {
   expect(findReadyStore(dataDir)).toEqual(before);
-  expect(showsServed()).toBe(200);
+  expect(showsServed(dataDir)).toBe(200);
   expect(readBuildStatus(dataDir)).toEqual({
     build: 'failed',
     state: { step, started_at: expect.any(String) },
@@ -143,8 +119,8 @@ async function expectNextBuildToCleanUp(): Promise<void> {
   expect(result).toMatchObject({ outcome: 'built', pointer: { snapshot_date: '2026-12-26' } });
   expect(stores()).toEqual([findReadyStore(dataDir)?.pointer.file]);
   expect(stores()).not.toContain(before.pointer.file);
-  expect(showsServed()).toBe(200);
-  expect(inBuildDir()).toEqual([]);
+  expect(showsServed(dataDir)).toBe(200);
+  expect(buildFiles(dataDir)).toEqual([]);
   expect(readBuildStatus(dataDir)).toEqual({ build: 'none' });
   expect(readdirSync(dataDir)).toHaveLength(3);
 }
@@ -172,7 +148,7 @@ describe.each(['bun', 'node'] as const)('a build under %s', (runtime) => {
 
     expectOldStoreServing(step);
     // Bun keeps a journal beside the store it is writing.
-    expect(inBuildDir().filter((name) => name !== 'store.sqlite-journal')).toEqual(
+    expect(buildFiles(dataDir).filter((name) => name !== 'store.sqlite-journal')).toEqual(
       [...left, 'state.json'].sort(),
     );
     const downloaded = left.includes('archive.tgz');
@@ -192,7 +168,7 @@ describe.each(['bun', 'node'] as const)('a build under %s', (runtime) => {
     await build.ended;
 
     expectOldStoreServing('downloading');
-    expect(inBuildDir()).toEqual([...ARCHIVE, ...DAILY, 'state.json'].sort());
+    expect(buildFiles(dataDir)).toEqual([...ARCHIVE, ...DAILY, 'state.json'].sort());
     await expectNextBuildToCleanUp();
     expect(host.downloads).toEqual(['all', `bytes=${half}-`]);
   });
@@ -228,7 +204,7 @@ describe.each(['bun', 'node'] as const)('a build under %s', (runtime) => {
     expect(first.isRunning).toBe(true);
     expect(first.lines.at(-1)).toBe('Loading the shows.');
     expect(readBuildStatus(dataDir)).toMatchObject({ build: 'running' });
-    expect(inBuildDir()).toContain('source.db');
+    expect(buildFiles(dataDir)).toContain('source.db');
 
     first.kill('SIGKILL');
     await first.ended;

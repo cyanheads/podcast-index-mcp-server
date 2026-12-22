@@ -10,7 +10,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { podcastGetShows } from '@/mcp-server/tools/definitions/podcast-get-shows.tool.js';
 import { CatalogModel, NEW_YEAR } from '../helpers/catalog-model.js';
 import { readLookups } from '../helpers/catalog-text.js';
-import { serveCatalog } from '../helpers/catalog-tools.js';
 import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
 import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
@@ -27,6 +26,7 @@ import {
   failTool,
   reasonsOf,
   runTool,
+  serveCatalog,
   serveDirectory,
   serveTogether,
 } from '../helpers/tool-calls.js';

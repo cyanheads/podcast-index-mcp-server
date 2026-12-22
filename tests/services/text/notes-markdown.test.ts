@@ -1,6 +1,6 @@
 /**
  * @fileoverview Show notes from HTML to CommonMark, and the HTML scanner below it.
- * @module tests/services/feeds/notes-markdown.test
+ * @module tests/services/text/notes-markdown.test
  */
 
 import { describe, expect, it } from 'vitest';

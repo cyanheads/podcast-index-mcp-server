@@ -17,7 +17,6 @@ import {
 } from '@/services/catalog/store-files.js';
 import { CatalogModel } from '../helpers/catalog-model.js';
 import { readReference } from '../helpers/catalog-text.js';
-import { callTool, serveCatalog } from '../helpers/catalog-tools.js';
 import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
 import { numbersIn } from '../helpers/output-schemas.js';
@@ -35,6 +34,7 @@ import {
   failTool,
   reasonsOf,
   runTool,
+  serveCatalog,
   serveDirectory,
   serveTogether,
 } from '../helpers/tool-calls.js';
@@ -62,7 +62,9 @@ it('counts a language under its code, whether shows give the code or a name', as
       sourceShow({ id: 5, language: 'tl' }),
     ],
   });
-  const { blocks, structured } = await callTool(podcastListReference, { topic: 'languages' });
+  const result = await runTool(podcastListReference, { topic: 'languages' });
+  const { structured } = result;
+  const blocks = blocksOf(result);
   expect(structured).toMatchObject({
     total: 3,
     rows: [

@@ -13,12 +13,10 @@ import {
   askInVain,
   feedUrl,
   HOSTILE,
-  integersOf,
   item,
   outlastCall,
   outlastCatalog,
   outlastRequest,
-  plainIntegers,
   SERVICE_UNAVAILABLE,
   SHARED_SHOWS,
   serveNoCatalog,
@@ -333,13 +331,4 @@ it('takes no contact of an owner or author from a feed', async () => {
   });
   // `zq` also begins what the catalog's source holds of an owner.
   expect(JSON.stringify([structured, blocks, notice, logged])).not.toMatch(/zq/);
-});
-
-it('publishes whole numbers as plain integers', () => {
-  expect(integersOf(podcastGetShows)).toMatchObject(
-    plainIntegers('feed_details_deferred[]', 'results[].feed.episodes_in_feed'),
-  );
-  for (const schema of Object.values(integersOf(podcastGetShows))) {
-    expect(schema).toEqual({ type: 'integer' });
-  }
 });

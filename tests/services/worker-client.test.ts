@@ -17,6 +17,7 @@ import {
   WorkerDeadlineError,
 } from '@/services/worker-client.js';
 import type { Script } from '../fixtures/scripted-worker.js';
+import { rejectionOf } from '../helpers/failures.js';
 
 const url = new URL('../fixtures/scripted-worker.ts', import.meta.url);
 const stallMs = 10_000;
@@ -55,14 +56,6 @@ function start(options: { size?: number; url?: URL } = {}) {
 /** What `AbortSignal.timeout()` aborts with. */
 const timedOut = () => new DOMException('The operation timed out.', 'TimeoutError');
 
-const failureOf = (promise: Promise<unknown>) =>
-  promise.then(
-    (value) => {
-      throw new Error(`Resolved to ${String(value)}`);
-    },
-    (error: unknown) => error,
-  );
-
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
 });
@@ -82,7 +75,7 @@ describe('a request', () => {
 
   it('rejects with the handler’s McpError, code and data included', async () => {
     const { ask } = start();
-    const error = await failureOf(ask({ do: 'fail', how: 'mcp' }));
+    const error = await rejectionOf(ask({ do: 'fail', how: 'mcp' }));
     expect(error).toBeInstanceOf(McpError);
     expect(error).toMatchObject({
       code: JsonRpcErrorCode.NotFound,
@@ -93,7 +86,7 @@ describe('a request', () => {
 
   it('rejects with the name, message and stack of any other error', async () => {
     const { ask } = start();
-    const error = await failureOf(ask({ do: 'fail', how: 'error' }));
+    const error = await rejectionOf(ask({ do: 'fail', how: 'error' }));
     expect(error).toMatchObject({ message: 'Out of range.', name: 'RangeError' });
     expect((error as Error).stack).toContain('scripted-worker');
     await expect(ask({ do: 'fail', how: 'text' })).rejects.toThrow('only a string');
@@ -102,7 +95,7 @@ describe('a request', () => {
   it('leaves the worker in service after a failure', async () => {
     const { ask, thread } = start();
     const first = await thread();
-    await failureOf(ask({ do: 'fail', how: 'mcp' }));
+    await rejectionOf(ask({ do: 'fail', how: 'mcp' }));
     await expect(thread()).resolves.toBe(first);
   });
 
@@ -158,7 +151,7 @@ describe('a caller that gives up', () => {
     const { ask } = start();
     const reason = new Error('Gone.');
     await expect(ask({ do: 'answer', value: 1 }, AbortSignal.abort(reason))).rejects.toBe(reason);
-    const late = await failureOf(ask({ do: 'answer', value: 1 }, AbortSignal.abort(timedOut())));
+    const late = await rejectionOf(ask({ do: 'answer', value: 1 }, AbortSignal.abort(timedOut())));
     expect(late).toMatchObject({ name: 'WorkerDeadlineError', started: false });
     await expect(ask({ do: 'count requests' })).resolves.toBe(1);
   });
@@ -170,10 +163,10 @@ describe('a caller that gives up', () => {
     const deadline = new AbortController();
     const running = hold(gate);
     const bytes = new ArrayBuffer(8);
-    const cancelled = failureOf(
+    const cancelled = rejectionOf(
       client.request({ bytes, do: 'measure' }, { signal: caller.signal, transfer: [bytes] }),
     );
-    const expired = failureOf(ask({ do: 'answer', value: 2 }, deadline.signal));
+    const expired = rejectionOf(ask({ do: 'answer', value: 2 }, deadline.signal));
     const behind = ask({ do: 'count requests' });
     await gate.arrival();
 
@@ -202,7 +195,7 @@ describe('a caller that gives up', () => {
     const first = await thread();
     const gate = new Gate();
     const deadline = new AbortController();
-    const running = failureOf(hold(gate, deadline.signal));
+    const running = rejectionOf(hold(gate, deadline.signal));
     await gate.arrival();
     deadline.abort(timedOut());
     expect(await running).toMatchObject({
@@ -224,7 +217,7 @@ describe('a caller that gives up', () => {
     const caller = new AbortController();
     const reason = new Error('Gone.');
     const running = ask({ do: 'step until cancelled', gate: gate.buffer }, caller.signal);
-    const outcome = failureOf(running);
+    const outcome = rejectionOf(running);
     await gate.arrival();
     caller.abort(reason);
     expect(await outcome).toBe(reason);
@@ -245,7 +238,7 @@ describe('a stuck worker', () => {
   it('is replaced after the stall time, and the requests behind it still run', async () => {
     const { ask, hold, thread } = start();
     const first = await thread();
-    const stuck = failureOf(hold(new Gate()));
+    const stuck = rejectionOf(hold(new Gate()));
     const behind = [thread(), ask({ do: 'answer', value: 'b' }), ask({ do: 'answer', value: 'c' })];
     const settled = vi.fn();
     void stuck.then(settled);
@@ -267,7 +260,7 @@ describe('a stuck worker', () => {
     const first = await thread();
     const gate = new Gate();
     const caller = new AbortController();
-    const outcome = failureOf(hold(gate, caller.signal));
+    const outcome = rejectionOf(hold(gate, caller.signal));
     await gate.arrival();
     caller.abort();
     await outcome;
@@ -279,7 +272,7 @@ describe('a stuck worker', () => {
   it('does not take the other workers with it', async () => {
     const { hold } = start({ size: 2 });
     const healthy = new Gate();
-    const stuck = failureOf(hold(new Gate()));
+    const stuck = rejectionOf(hold(new Gate()));
     await vi.advanceTimersByTimeAsync(stallMs / 2);
     const other = hold(healthy);
     await healthy.arrival();
@@ -326,7 +319,7 @@ describe('a worker that dies', () => {
   ] as const)('of a %s fails only its own request', async (how, message) => {
     const { ask, thread } = start();
     const first = await thread();
-    const dying = failureOf(ask({ do: how }));
+    const dying = rejectionOf(ask({ do: how }));
     const behind = thread();
     expect(await dying).toMatchObject({ message });
     await expect(behind).resolves.not.toBe(first);
@@ -373,7 +366,7 @@ describe('recycle', () => {
   it('still replaces a retired worker that is stuck', async () => {
     const { client, hold } = start();
     const gate = new Gate();
-    const stuck = failureOf(hold(gate));
+    const stuck = rejectionOf(hold(gate));
     await gate.arrival();
     client.recycle();
     await vi.advanceTimersByTimeAsync(stallMs);
@@ -385,8 +378,8 @@ describe('close', () => {
   it('rejects running and waiting requests, stops a blocked worker, and refuses new requests', async () => {
     const { ask, client, hold } = start();
     const gate = new Gate();
-    const running = failureOf(hold(gate));
-    const waiting = failureOf(ask({ do: 'answer', value: 1 }));
+    const running = rejectionOf(hold(gate));
+    const waiting = rejectionOf(ask({ do: 'answer', value: 1 }));
     await gate.arrival();
     await client.close();
     expect(await running).toMatchObject({ message: 'The server is shutting down.' });
@@ -422,7 +415,7 @@ describe('a payload that cannot cross to a thread', () => {
   it('fails its own request and leaves the worker serving', async () => {
     const { ask, thread } = start();
     const first = await thread();
-    expect(await failureOf(ask(uncloneable))).toMatchObject({ name: 'DataCloneError' });
+    expect(await rejectionOf(ask(uncloneable))).toMatchObject({ name: 'DataCloneError' });
     await vi.advanceTimersByTimeAsync(stallMs * 2);
     expect(await thread()).toBe(first);
   });
@@ -432,7 +425,7 @@ describe('a payload that cannot cross to a thread', () => {
     const gate = new Gate();
     const held = hold(gate);
     await gate.arrival();
-    const queued = failureOf(ask(uncloneable));
+    const queued = rejectionOf(ask(uncloneable));
     const next = thread();
     gate.open();
     await held;

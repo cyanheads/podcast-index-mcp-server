@@ -7,23 +7,20 @@
  */
 
 import { inspect } from 'node:util';
-import { type AnyToolDefinition, z } from '@cyanheads/mcp-ts-core';
-import {
-  type MockContextLogger,
-  type RunToolContractOptions,
-  runToolContract,
-} from '@cyanheads/mcp-ts-core/testing';
+import type { AnyToolDefinition, z } from '@cyanheads/mcp-ts-core';
+import type { RunToolContractOptions } from '@cyanheads/mcp-ts-core/testing';
 import { afterAll, beforeAll, expect, onTestFinished, vi } from 'vitest';
 import { getCatalogService, initCatalogService } from '@/services/catalog/catalog-service.js';
-import { serveCatalog } from './catalog-tools.js';
 import { catalogWorkers } from './catalog-workers.js';
 import { type Deadline, fakeDeadlines } from './deadlines.js';
 import { type ServedFeeds, serveFeeds } from './feed-service.js';
+import { rss } from './feeds.js';
 import { type Block, readMarkdown } from './markdown.js';
 import type { Reply } from './publisher-host.js';
 import { installStore } from './small-store.js';
 import { type SourceShow, sourceShow } from './source-catalog.js';
 import { temporaryDirectory } from './temporary-directory.js';
+import { failCall, runCall, serveCatalog } from './tool-calls.js';
 
 // Calls
 
@@ -48,24 +45,8 @@ interface Failure {
   retryable: boolean | undefined;
 }
 
-async function run<Tool extends AnyToolDefinition>(
-  tool: Tool,
-  input: z.input<Tool['input']>,
-  options?: RunToolContractOptions,
-) {
-  let log: MockContextLogger | undefined;
-  const watched = {
-    ...tool,
-    handler: (...[args, ctx]: Parameters<Tool['handler']>) => {
-      log = ctx.log as MockContextLogger;
-      return tool.handler(args, ctx);
-    },
-  } as Tool;
-  const { content, isError, structuredContent } = await runToolContract(watched, input, options);
-  const text = content.map((block) => (block.type === 'text' ? block.text : '')).join('\n\n');
-  const logged = inspect(log?.calls, { depth: null, maxArrayLength: null, maxStringLength: null });
-  return { isError, logged, structuredContent, text };
-}
+const written = (logged: unknown) =>
+  inspect(logged, { depth: null, maxArrayLength: null, maxStringLength: null });
 
 /** A call that succeeds. */
 export async function ask<Tool extends AnyToolDefinition>(
@@ -73,7 +54,7 @@ export async function ask<Tool extends AnyToolDefinition>(
   input: z.input<Tool['input']>,
   options?: RunToolContractOptions,
 ): Promise<Answer<Tool>> {
-  const { isError, logged, structuredContent, text } = await run(tool, input, options);
+  const { isError, logged, structuredContent, text } = await runCall(tool, input, options);
   if (isError) throw new Error(`${tool.name} failed: ${text}`);
   const { notice } = structuredContent as { notice?: string };
   const all = readMarkdown(text);
@@ -81,7 +62,7 @@ export async function ask<Tool extends AnyToolDefinition>(
   expect(quotes.map((line) => line.text)).toEqual(notice === undefined ? [] : [notice]);
   return {
     blocks: all.filter(({ kind }) => kind !== 'quote'),
-    logged,
+    logged: written(logged),
     notice,
     structured: tool.output.parse(structuredContent) as z.output<Tool['output']>,
   };
@@ -93,28 +74,9 @@ export async function askInVain<Tool extends AnyToolDefinition>(
   input: z.input<Tool['input']>,
   options?: RunToolContractOptions,
 ): Promise<Failure> {
-  const { isError, logged, structuredContent, text } = await run(tool, input, options);
-  if (!isError) throw new Error(`${tool.name} succeeded: ${text}`);
-  const { code, data, message } = (
-    structuredContent as {
-      error: {
-        code: number;
-        data?: { reason?: string; recovery?: { hint: string }; retryable?: boolean };
-        message: string;
-      };
-    }
-  ).error;
+  const { code, data, logged, message } = await failCall(tool, input, options);
   const { reason, recovery, retryable } = data ?? {};
-  const shown = readMarkdown(text).flatMap((block) =>
-    block.kind === 'paragraph' ? block.lines.map((line) => line.text) : [],
-  );
-  expect(shown.join('\n')).toContain(message);
-  if (recovery) expect(shown.join('\n')).toContain(recovery.hint);
-  if (reason !== undefined) {
-    const again = retryable === undefined ? '' : ` · ${retryable ? '' : 'not '}retryable`;
-    expect(shown.at(-1)).toBe(`(reason ${reason}${again})`);
-  }
-  return { code, hint: recovery?.hint, logged, message, reason, retryable };
+  return { code, hint: recovery?.hint, logged: written(logged), message, reason, retryable };
 }
 
 /** The three codes these tools fail with. */
@@ -123,29 +85,6 @@ export const TIMEOUT = -32_004;
 export const VALIDATION_ERROR = -32_007;
 /** Arguments the input schema rejects. */
 export const INVALID_PARAMS = -32_602;
-
-/**
- * Every whole number a tool declares in its output, by path, with what its schema says of it
- * besides the description.
- */
-export function integersOf(tool: AnyToolDefinition): Record<string, unknown> {
-  const found: Record<string, unknown> = {};
-  const walk = (schema: unknown, path: string): void => {
-    if (typeof schema !== 'object' || schema === null) return;
-    const { description: _, items, properties, ...rest } = schema as Record<string, unknown>;
-    if (rest.type === 'integer') found[path] = rest;
-    walk(items, `${path}[]`);
-    for (const [name, property] of Object.entries(properties ?? {})) {
-      walk(property, path ? `${path}.${name}` : name);
-    }
-  };
-  walk(z.toJSONSchema(tool.output, { io: 'output' }), '');
-  return found;
-}
-
-/** What {@link integersOf} gives for whole numbers of any size. */
-export const plainIntegers = (...paths: readonly string[]): Record<string, unknown> =>
-  Object.fromEntries(paths.map((path) => [path, { type: 'integer' }]));
 
 // A catalog and its feeds
 
@@ -259,6 +198,10 @@ export async function outlastCall<Result>(
   deadlines.find(({ ms }) => ms === 30_000)?.pass();
   return calling;
 }
+
+/** A feed of one episode, `g1`. */
+export const smallFeed = (title: string) =>
+  rss(`<title>${title}</title>${item('g1', { day: '2024-01-10' })}`);
 
 /** A reply that says it is larger than any file this server reads. */
 export const TOO_LARGE: Reply = { headers: { 'content-length': '60000000' } };

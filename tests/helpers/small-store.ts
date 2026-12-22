@@ -4,7 +4,7 @@
  * @module tests/helpers/small-store
  */
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   finishStore,
@@ -13,7 +13,8 @@ import {
   readRecommendations,
 } from '@/services/catalog/build/load.js';
 import { publishStore } from '@/services/catalog/build/publish.js';
-import type { ReadyStore } from '@/services/catalog/store-files.js';
+import { openSqlite } from '@/services/catalog/sqlite.js';
+import { findReadyStore, type ReadyStore, storePaths } from '@/services/catalog/store-files.js';
 import {
   lookalikesCsv,
   recommendationsJson,
@@ -92,3 +93,39 @@ export async function installStore(
   });
   return { path: join(dataDir, pointer.file), pointer };
 }
+
+/**
+ * Makes a copy of a store that {@link buildStore} left at `builtStore` the live one. Building once
+ * and copying costs far less than building for each test.
+ */
+export function installCopy(
+  dataDir: string,
+  builtStore: string,
+  snapshotDate = SNAPSHOT_DATE,
+): ReadyStore {
+  const path = join(dataDir, 'old.sqlite');
+  copyFileSync(builtStore, path);
+  const builtAt = new Date('2026-12-20T06:00:00.000Z');
+  const pointer = publishStore(dataDir, path, { builtAt, shows: 200, snapshotDate });
+  return { path: join(dataDir, pointer.file), pointer };
+}
+
+/** Shows the live store answers with, through its text index. Nothing without a live store. */
+export function showsServed(dataDir: string): number | undefined {
+  const store = findReadyStore(dataDir);
+  if (!store) return;
+  const db = openSqlite(store.path, { readonly: true });
+  try {
+    return db
+      .prepare(`SELECT count(*) AS n FROM search WHERE search MATCH 'tags : "xall"'`)
+      .get<{ n: number }>()?.n;
+  } finally {
+    db.close();
+  }
+}
+
+/** What a build has left in its directory, but for the lock. */
+export const buildFiles = (dataDir: string): string[] =>
+  readdirSync(storePaths(dataDir).buildDir)
+    .filter((name) => !name.startsWith('lock.sqlite'))
+    .sort();

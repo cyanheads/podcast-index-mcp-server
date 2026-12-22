@@ -7,7 +7,6 @@
 
 import {
   chmodSync,
-  copyFileSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -33,13 +32,11 @@ import {
   CatalogBuilder,
   type CatalogBuilderOptions,
 } from '@/services/catalog/build/catalog-builder.js';
-import { publishStore } from '@/services/catalog/build/publish.js';
 import { openSqlite } from '@/services/catalog/sqlite.js';
 import {
   acquireBuildLock,
   BUILD_STEPS,
   findReadyStore,
-  type ReadyStore,
   readBuildState,
   readBuildStatus,
   type StorePointer,
@@ -50,7 +47,7 @@ import {
 import { createPublicFetch } from '@/services/public-fetch.js';
 import { CATALOG_ORIGIN, CatalogHost, packShows } from '../../../helpers/catalog-host.js';
 import { skipRetryWaits } from '../../../helpers/retry-waits.js';
-import { buildStore } from '../../../helpers/small-store.js';
+import { buildFiles, buildStore, installCopy, showsServed } from '../../../helpers/small-store.js';
 import {
   lookalikesCsv,
   OWNER_DOMAIN_MARK,
@@ -82,14 +79,6 @@ beforeAll(async () => {
 });
 
 /** Makes a store from an earlier build the live one. */
-function installOldStore(snapshotDate = '2026-12-19'): ReadyStore {
-  const path = join(dataDir, 'old.sqlite');
-  copyFileSync(oldStore, path);
-  const builtAt = new Date('2026-12-20T06:00:00.000Z');
-  const pointer = publishStore(dataDir, path, { builtAt, shows: 200, snapshotDate });
-  return { path: join(dataDir, pointer.file), pointer };
-}
-
 beforeEach(() => {
   host = new CatalogHost({ archive, etag: '"v2"', lastModified: SATURDAY });
   dataDir = temporaryDirectory();
@@ -123,25 +112,7 @@ function build(
   }).build();
 }
 
-const inBuildDir = () =>
-  readdirSync(storePaths(dataDir).buildDir)
-    .filter((name) => !name.startsWith('lock.sqlite'))
-    .sort();
 const stores = () => readdirSync(dataDir).filter((name) => name.endsWith('.sqlite'));
-
-/** Shows the live store answers with, through its text index. */
-function showsServed(): number | undefined {
-  const store = findReadyStore(dataDir);
-  if (!store) return;
-  const db = openSqlite(store.path, { readonly: true });
-  try {
-    return db
-      .prepare(`SELECT count(*) AS n FROM search WHERE search MATCH 'tags : "xall"'`)
-      .get<{ n: number }>()?.n;
-  } finally {
-    db.close();
-  }
-}
 
 describe('a build', () => {
   it('goes through its steps in order and makes the new snapshot live', async () => {
@@ -164,9 +135,9 @@ describe('a build', () => {
     };
     expect(result).toEqual({ outcome: 'built', pointer });
     expect(findReadyStore(dataDir)?.pointer).toEqual(pointer);
-    expect(showsServed()).toBe(200);
+    expect(showsServed(dataDir)).toBe(200);
     expect(readBuildStatus(dataDir)).toEqual({ build: 'none' });
-    expect(inBuildDir()).toEqual([]);
+    expect(buildFiles(dataDir)).toEqual([]);
     expect(readdirSync(dataDir)).toHaveLength(3);
   });
 
@@ -197,11 +168,11 @@ describe('a build', () => {
   });
 
   it('replaces the store before it', async () => {
-    const before = installOldStore();
+    const before = installCopy(dataDir, oldStore);
     const result = await build((line) => {
       if (!line.startsWith('Putting')) return;
       expect(findReadyStore(dataDir)).toEqual(before);
-      expect(showsServed()).toBe(200);
+      expect(showsServed(dataDir)).toBe(200);
     });
     expect(result.outcome).toBe('built');
     expect(stores()).toEqual([findReadyStore(dataDir)?.pointer.file]);
@@ -226,7 +197,7 @@ describe('a build', () => {
 describe('when the live store holds the newest snapshot', () => {
   let live: StorePointer;
   beforeEach(() => {
-    live = installOldStore('2026-12-26').pointer;
+    live = installCopy(dataDir, oldStore, '2026-12-26').pointer;
   });
 
   it('a build asks once and leaves everything as it is', async () => {
@@ -245,7 +216,7 @@ describe('when the live store holds the newest snapshot', () => {
     writeFileSync(join(dataDir, 'catalog-2026-12-26-0rphan00.sqlite'), 'left behind');
     writeBuildState(dataDir, { step: 'publishing', started_at: '2026-12-26T00:00:00.000Z' });
     await build();
-    expect(inBuildDir()).toEqual([]);
+    expect(buildFiles(dataDir)).toEqual([]);
     expect(stores()).toEqual([live.file]);
   });
 
@@ -258,7 +229,7 @@ describe('when the live store holds the newest snapshot', () => {
     await expect(build()).resolves.toMatchObject({ outcome: 'built' });
     expect(stores()).toEqual([findReadyStore(dataDir)?.pointer.file]);
     expect(stores()).not.toEqual([live.file]);
-    expect(showsServed()).toBe(200);
+    expect(showsServed(dataDir)).toBe(200);
   });
 });
 
@@ -272,7 +243,7 @@ describe('while another build holds the lock', () => {
     await expect(build()).resolves.toEqual({ outcome: 'busy', state });
     expect(host.requests).toEqual([]);
     expect(lines).toEqual([]);
-    expect(inBuildDir()).toEqual(['state.json', 'store.sqlite']);
+    expect(buildFiles(dataDir)).toEqual(['state.json', 'store.sqlite']);
     expect(readBuildStatus(dataDir)).toEqual({ build: 'running', state });
   });
 });
@@ -379,7 +350,7 @@ describe('a failed build', () => {
   it.each(failures)(
     'keeps the old store and says why when $name',
     async ({ left = [], message, options, reason, run, step }) => {
-      const before = installOldStore();
+      const before = installCopy(dataDir, oldStore);
       const error = await build(run(), options).then(
         () => undefined,
         (thrown: unknown) => thrown,
@@ -389,9 +360,9 @@ describe('a failed build', () => {
       expect(error instanceof McpError ? error.data?.reason : undefined).toBe(reason);
 
       expect(findReadyStore(dataDir)).toEqual(before);
-      expect(showsServed()).toBe(200);
+      expect(showsServed(dataDir)).toBe(200);
       expect(stores()).toEqual([before.pointer.file]);
-      expect(inBuildDir()).toEqual([...left, 'state.json'].sort());
+      expect(buildFiles(dataDir)).toEqual([...left, 'state.json'].sort());
       // The lock is free, so this reads as a failure and not as a build still going.
       expect(readBuildStatus(dataDir)).toEqual({
         build: 'failed',
@@ -431,15 +402,15 @@ describe('a failed build', () => {
     skipRetryWaits();
     host.answers.push('cut', 'cut', 'cut', 'cut', 'cut');
     await expect(build()).rejects.toThrow(/failed after 5 attempts/);
-    expect(inBuildDir()).toEqual(['archive.json', 'archive.tgz', 'state.json']);
+    expect(buildFiles(dataDir)).toEqual(['archive.json', 'archive.tgz', 'state.json']);
     await expect(build()).resolves.toMatchObject({ outcome: 'built' });
     expect(host.downloads).toHaveLength(6);
     expect(host.downloads[5]).toMatch(/^bytes=\d{4,}-$/);
-    expect(showsServed()).toBe(200);
+    expect(showsServed(dataDir)).toBe(200);
   });
 
   it('for a snapshot much smaller than the live one keeps the live one', async () => {
-    const { pointer } = installOldStore();
+    const { pointer } = installCopy(dataDir, oldStore);
     writePointer(dataDir, { ...pointer, shows: 251 });
     await expect(build()).rejects.toThrow(/only 200 shows, and at least 201 were expected/);
     expect(findReadyStore(dataDir)?.pointer).toEqual({ ...pointer, shows: 251 });
@@ -448,7 +419,7 @@ describe('a failed build', () => {
   it('has nothing else in the archive to go by when it holds no database', async () => {
     host.upload = { ...host.upload, archive: await packArchive({ 'README.txt': 'Moved.' }) };
     await expect(build()).rejects.toMatchObject({ data: { reason: 'bad_archive' } });
-    expect(inBuildDir()).toEqual(['state.json']);
+    expect(buildFiles(dataDir)).toEqual(['state.json']);
   });
 
   it('that cannot write to its directory never reaches the network', async () => {

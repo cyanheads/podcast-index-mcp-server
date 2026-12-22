@@ -27,3 +27,12 @@ export function numbersIn(schema: z.ZodType): Record<string, Omit<Node, 'descrip
   visit(z.toJSONSchema(schema, { io: 'output' }) as Node, '');
   return found;
 }
+
+const plain = (type: 'integer' | 'number', paths: readonly string[]) =>
+  Object.fromEntries(paths.map((path) => [path, { type }]));
+
+/** What {@link numbersIn} gives for whole numbers of any size. */
+export const plainIntegers = (...paths: readonly string[]) => plain('integer', paths);
+
+/** The same for numbers that may have a fraction. */
+export const plainNumbers = (...paths: readonly string[]) => plain('number', paths);
