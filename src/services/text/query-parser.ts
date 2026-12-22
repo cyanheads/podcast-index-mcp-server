@@ -160,7 +160,8 @@ export function toFts5(
   };
 }
 
-const holds = (field: FoldedText, term: string) => field.text.includes(` ${term} `);
+/** Whether a folded term, or a phrase of them, occurs in a field. */
+export const holds = (field: FoldedText, term: string) => field.text.includes(` ${term} `);
 
 /**
  * Whether a record matches. Different terms may match in different fields, a phrase
@@ -181,4 +182,12 @@ export function findTerm(field: FoldedText, term: string): number | undefined {
   let token = 0;
   for (let i = field.text.indexOf(' '); i < at; i = field.text.indexOf(' ', i + 1)) token++;
   return field.offsets[token];
+}
+
+/** Where the earliest of these terms begins in the original text. */
+export function firstTerm(field: FoldedText, terms: readonly string[]): number | undefined {
+  const offsets = terms
+    .filter((term) => holds(field, term))
+    .map((term) => findTerm(field, term) ?? 0);
+  return offsets.length > 0 ? Math.min(...offsets) : undefined;
 }

@@ -4,7 +4,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { notesToMarkdown, scanHtml } from '@/services/feeds/notes-markdown.js';
+import { scanHtml } from '@/services/text/html.js';
+import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 import { expectLinearCost } from '../../helpers/growth.js';
 
 type Cases = [name: string, html: string, markdown: string][];

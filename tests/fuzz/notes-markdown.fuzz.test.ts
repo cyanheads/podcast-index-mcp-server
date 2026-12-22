@@ -6,8 +6,8 @@
 
 import fc from 'fast-check';
 import { expect, it } from 'vitest';
-import { httpUrl } from '@/services/feeds/decode.js';
-import { notesToMarkdown } from '@/services/feeds/notes-markdown.js';
+import { httpUrl } from '@/services/text/http-url.js';
+import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 
 const seed = 20_261_222;
 

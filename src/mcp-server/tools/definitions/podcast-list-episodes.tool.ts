@@ -8,6 +8,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline, markdown, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
+import type { Show } from '@/services/catalog/show-record.js';
 import {
   EPISODE_ORDERS,
   FEED_STATUSES,
@@ -18,7 +19,7 @@ import {
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
 import { EPISODE_TYPES } from '@/services/feeds/types.js';
 import { parseQuery } from '@/services/text/query-parser.js';
-import { parseDateInput } from '../date-input.js';
+import { readDateInput } from '../date-input.js';
 import { toFeedReference } from '../episode-input.js';
 import {
   episodeLines,
@@ -34,7 +35,7 @@ import {
   wasRead,
 } from '../episode-output.js';
 import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
-import { readShowInputs, showsSchema } from '../show-input.js';
+import { NO_SHOW_REFERENCE, readShowInputs, showsSchema } from '../show-input.js';
 import {
   block,
   code,
@@ -47,7 +48,6 @@ import {
   noticeTrailer,
   pastEndNotice,
   plural,
-  type Show,
 } from '../show-output.js';
 
 const NAME = 'podcast_list_episodes';
@@ -328,25 +328,14 @@ export const podcastListEpisodes = tool(NAME, {
   async handler(input, ctx) {
     const { taken, deferred, hasReference } = readShowInputs(input.shows, MAX_SHOWS);
     if (!hasReference) {
-      throw ctx.fail(
-        'invalid_show_reference',
-        'None of the entries in shows is a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link.',
-      );
+      throw ctx.fail('invalid_show_reference', NO_SHOW_REFERENCE);
     }
     const query = input.query?.trim() ? parseQuery(input.query) : undefined;
-    const readDate = (field: 'since' | 'until') => {
-      const value = input[field]?.trim();
-      if (!value) return;
-      const seconds = parseDateInput(value, field === 'since' ? 'start' : 'end');
-      if (seconds === undefined) {
-        throw ctx.fail('invalid_date', `${field} is not a date this tool can read: "${value}".`, {
-          field,
-          value,
-        });
-      }
-      return seconds;
-    };
-    const [since, until] = [readDate('since'), readDate('until')];
+    const readDate = (field: 'since' | 'until', edge: 'start' | 'end') =>
+      readDateInput(field, input[field], edge, (message, data) =>
+        ctx.fail('invalid_date', message, data),
+      );
+    const [since, until] = [readDate('since', 'start'), readDate('until', 'end')];
     if (since !== undefined && until !== undefined && since > until) {
       throw ctx.fail('invalid_date', `since (${input.since}) is after until (${input.until}).`);
     }

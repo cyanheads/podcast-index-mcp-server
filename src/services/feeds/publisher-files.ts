@@ -14,6 +14,7 @@ import {
 } from '@cyanheads/mcp-ts-core/utils';
 import type { PublicFetch } from '@/services/public-fetch.js';
 import {
+  isTimeout,
   siblingModule,
   WorkerClient,
   WorkerDeadlineError,
@@ -500,10 +501,6 @@ async function readBody(
     offset += chunk.byteLength;
   }
   return body.buffer;
-}
-
-function isTimeout(reason: unknown): boolean {
-  return reason instanceof DOMException && reason.name === 'TimeoutError';
 }
 
 const pause = (ms: number) =>

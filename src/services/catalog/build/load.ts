@@ -9,8 +9,10 @@ import { readFile } from 'node:fs/promises';
 import { z } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import papaparse from 'papaparse';
-import { isHtml, notesToMarkdown } from '@/services/feeds/notes-markdown.js';
+import { isHtml } from '@/services/text/html.js';
+import { normalizeLanguage } from '@/services/text/language-names.js';
 import { collapseWhitespace, normalizeText } from '@/services/text/normalize.js';
+import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 import {
   authorIdentity,
   CREATE_INDEXES,
@@ -21,7 +23,6 @@ import {
   LOOKALIKE_LABELS,
   type LookalikeLabel,
   MAX_RANKED_POPULARITY,
-  normalizeLanguage,
   SCHEMA_VERSION,
   searchableName,
   showTags,

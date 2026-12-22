@@ -7,7 +7,7 @@
  */
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import type { RelatedShow, Show } from '@/mcp-server/tools/show-output.js';
+import { baseLanguage, normalizeLanguage } from '@/services/text/language-names.js';
 import { displayTerm, foldKey } from '@/services/text/normalize.js';
 import {
   fts5All,
@@ -16,23 +16,41 @@ import {
   type ParsedQuery,
   toFts5,
 } from '@/services/text/query-parser.js';
+import type { Checkpoint } from '@/services/worker-client.js';
 import {
-  ALL_TAG,
-  baseLanguage,
+  type Constraint,
+  fromWhere,
+  LISTED,
+  type MatchSet,
+  matchSet,
+  type Range,
+  tagged,
+} from './match-set.js';
+import {
   CLEAN_TAG,
   categoryKey,
   categoryTag,
-  decodeGuid,
   encodeGuid,
   type FacetKind,
   type LookalikeLabel,
   languageTag,
-  normalizeLanguage,
   splitCategories,
   titleHash,
   urlHash,
   urlKey,
 } from './schema.js';
+import {
+  dayOrNull,
+  present,
+  RELATED_COLUMNS,
+  type RelatedRow,
+  type RelatedShow,
+  SHOW_COLUMNS,
+  type Show,
+  type ShowRow,
+  toRelatedShow,
+  toShow,
+} from './show-record.js';
 import type { ShowReference } from './show-reference.js';
 import type { SqliteDatabase, SqliteStatement, SqliteValue } from './sqlite.js';
 
@@ -150,195 +168,9 @@ export interface PageRequest {
 }
 
 export interface SearchControls {
-  /** Throws once nobody waits for the answer. */
-  checkpoint(): void;
+  checkpoint: Checkpoint;
   /** Whether there is still time to explain an empty result. */
   hasTimeToExplain(): boolean;
-}
-
-/** One requirement a search places on a show. The zero-hit report drops them one at a time. */
-interface Constraint {
-  /** FTS5 expression no show may match. */
-  exclude?: string;
-  /** The input it came from, or an excluded word as `-word`. */
-  filter: string;
-  /** FTS5 expression every show must match. */
-  require?: string;
-  /** Condition on `facts f`, for what the index does not hold. */
-  where?: { sql: string; value: number };
-}
-
-/** The matching set as SQL: what to select from, and under which conditions. */
-interface MatchSet {
-  /** Whether the text index drives the query, or a scan of `facts`. */
-  indexed: boolean;
-  joined: boolean;
-  params: SqliteValue[];
-  pos: 'f.pos' | 'search.rowid';
-  where: string;
-}
-
-/** Part of a matching set, by position. */
-interface Range {
-  except?: readonly number[];
-  from?: number;
-  to?: number;
-}
-
-interface ShowRow {
-  added: number | null;
-  apple_id: number | null;
-  author: string | null;
-  categories: string | null;
-  description: string | null;
-  episodes: number;
-  explicit: number;
-  feed_id: number;
-  feed_url: string;
-  guid: Uint8Array | string | null;
-  image_url: string | null;
-  language: string | null;
-  newest: number | null;
-  oldest: number | null;
-  popularity: number;
-  pos: number;
-  recommended_by: number;
-  title: string | null;
-  website: string | null;
-}
-
-type RelatedRow = Pick<
-  ShowRow,
-  | 'added'
-  | 'author'
-  | 'categories'
-  | 'episodes'
-  | 'feed_id'
-  | 'language'
-  | 'newest'
-  | 'popularity'
-  | 'pos'
-  | 'recommended_by'
-  | 'title'
->;
-
-const RELATED_COLUMNS =
-  's.pos, s.feed_id, s.title, s.author, s.language, s.categories, f.episodes, f.newest, f.added, f.popularity, f.recommended_by';
-const SHOW_COLUMNS = `${RELATED_COLUMNS}, s.description, s.website, s.feed_url, s.image_url, s.guid, s.apple_id, f.oldest, f.explicit`;
-
-/** The rows of a JSON array bound as one parameter. */
-const LISTED = 'SELECT value FROM json_each(?)';
-
-/**
- * Node binds every number as a REAL, and FTS5 ignores a row ID bound that is not an
- * INTEGER: the range would still be applied, but only after walking every match.
- */
-const INTEGER_PARAM = 'CAST(? AS INTEGER)';
-
-/** What is present, with the columns that are NULL left out. */
-type Present<T> = { [K in keyof T]?: NonNullable<T[K]> };
-
-function present<T extends object>(values: T): Present<T> {
-  return Object.fromEntries(
-    Object.entries(values).filter(([, value]) => value !== null),
-  ) as Present<T>;
-}
-
-/** The UTC day a moment falls on. */
-function toDay(seconds: number): string {
-  return new Date(seconds * 1_000).toISOString().slice(0, 10);
-}
-
-const dayOrNull = (seconds: number | null) => (seconds === null ? null : toDay(seconds));
-
-function toRelatedShow(row: RelatedRow): RelatedShow {
-  return {
-    feed_id: row.feed_id,
-    ...present({ title: row.title, author: row.author, language: row.language }),
-    categories: splitCategories(row.categories),
-    episode_count: row.episodes,
-    ...present({ newest_episode: dayOrNull(row.newest) }),
-    popularity: row.popularity,
-    recommended_by: row.recommended_by,
-  };
-}
-
-function toShow(row: ShowRow, copyOf: Show['copy_of']): Show {
-  return {
-    feed_id: row.feed_id,
-    ...present({
-      title: row.title,
-      author: row.author,
-      description: row.description,
-      website: row.website,
-    }),
-    feed_url: row.feed_url,
-    ...present({
-      image_url: row.image_url,
-      podcast_guid: row.guid === null ? null : decodeGuid(row.guid),
-      apple_id: row.apple_id,
-      apple_url:
-        row.apple_id === null ? null : `https://podcasts.apple.com/podcast/id${row.apple_id}`,
-    }),
-    podcast_index_url: `https://podcastindex.org/podcast/${row.feed_id}`,
-    ...present({ language: row.language }),
-    categories: splitCategories(row.categories),
-    explicit: row.explicit === 1,
-    episode_count: row.episodes,
-    ...present({
-      newest_episode: dayOrNull(row.newest),
-      oldest_episode: dayOrNull(row.oldest),
-      added: dayOrNull(row.added),
-    }),
-    popularity: row.popularity,
-    recommended_by: row.recommended_by,
-    ...(copyOf && { copy_of: copyOf }),
-  };
-}
-
-const tagged = (expression: string) => `({tags} : ${expression})`;
-
-/** The shows that satisfy every constraint, optionally with `facts` at hand to sort by. */
-function matchSet(constraints: readonly Constraint[], needsFacts = false): MatchSet {
-  const required = constraints.flatMap(({ require }) => require ?? []);
-  const excluded = constraints.flatMap(({ exclude }) => exclude ?? []);
-  const conditions = constraints.flatMap(({ where }) => where ?? []);
-  if (excluded.length > 0 && required.length === 0) required.push(tagged(fts5String(ALL_TAG)));
-  const indexed = required.length > 0;
-  const match = excluded.length
-    ? `(${fts5All(required)}) NOT (${fts5Any(excluded)})`
-    : indexed && fts5All(required);
-  return {
-    indexed,
-    joined: needsFacts || conditions.length > 0,
-    pos: indexed ? 'search.rowid' : 'f.pos',
-    where: [...(match ? ['search MATCH ?'] : []), ...conditions.map(({ sql }) => sql)].join(
-      ' AND ',
-    ),
-    params: [...(match ? [match] : []), ...conditions.map(({ value }) => value)],
-  };
-}
-
-/** `FROM … WHERE …` for a range of a set. `CROSS JOIN` keeps the index outside, in row ID order. */
-function fromWhere(set: MatchSet, { from, to, except = [] }: Range = {}) {
-  const source = set.indexed
-    ? `search${set.joined ? ' CROSS JOIN facts f ON f.pos = search.rowid' : ''}`
-    : 'facts f';
-  const conditions = [
-    ...(set.where ? [set.where] : []),
-    ...(from === undefined ? [] : [`${set.pos} >= ${INTEGER_PARAM}`]),
-    ...(to === undefined ? [] : [`${set.pos} <= ${INTEGER_PARAM}`]),
-    ...(except.length === 0 ? [] : [`${set.pos} NOT IN (${LISTED})`]),
-  ];
-  return {
-    sql: `FROM ${source}${conditions.length > 0 ? ` WHERE ${conditions.join(' AND ')}` : ''}`,
-    params: [
-      ...set.params,
-      ...(from === undefined ? [] : [from]),
-      ...(to === undefined ? [] : [to]),
-      ...(except.length === 0 ? [] : [JSON.stringify(except)]),
-    ],
-  };
 }
 
 export class CatalogQueries {
@@ -411,7 +243,7 @@ export class CatalogQueries {
   related(
     references: readonly ShowReference[],
     page: PageRequest,
-    checkpoint: () => void,
+    checkpoint: Checkpoint,
   ): RelatedShows {
     const positions = references.map((reference) => this.#resolve(reference).positions[0]);
     const rows = this.#related(positions.filter((pos) => pos !== undefined));
@@ -673,7 +505,7 @@ export class CatalogQueries {
     tier: string,
     { limit, offset }: PageRequest,
     except: readonly number[],
-    checkpoint: () => void,
+    checkpoint: Checkpoint,
   ): number[] {
     const set = matchSet(constraints);
     /** A show with every term in two of the columns has it in the three, so `tier` replaces the query. */

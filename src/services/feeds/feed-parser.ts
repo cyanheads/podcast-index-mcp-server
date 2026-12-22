@@ -9,10 +9,12 @@
 import { hash } from 'node:crypto';
 import { decodeXML, escapeText } from 'entities';
 import { type Handler, Parser } from 'htmlparser2';
+import { HTML_ELEMENTS } from '@/services/text/html.js';
+import { httpUrl } from '@/services/text/http-url.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
+import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 import { parseDate, parseSeconds } from './dates.js';
-import { httpUrl, oneLine } from './decode.js';
-import { HTML_ELEMENTS, notesToMarkdown } from './notes-markdown.js';
+import { oneLine } from './decode.js';
 import {
   type Audio,
   type Chapter,

@@ -5,7 +5,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { FeedIndex, type FeedList, type FeedRow } from '@/services/feeds/feed-index.js';
+import type { FeedList, FeedRow } from '@/services/feeds/feed-episodes.js';
+import { FeedIndex } from '@/services/feeds/feed-index.js';
 import { parseQuery } from '@/services/text/query-parser.js';
 import { rss } from '../../helpers/feeds.js';
 

@@ -5,14 +5,13 @@
  * @module services/catalog/show-reference
  */
 
+import { UUID } from './schema.js';
+
 /**
  * Size tells the two integer IDs apart: feed IDs reach 8.2 million and grow by about half
  * a million a year, and the lowest Apple show ID is 73,329,241.
  */
 const LOWEST_APPLE_ID = 70_000_000;
-
-const PODCAST_GUID =
-  /^(?:urn:uuid:)?([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})$/i;
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const HOST = /^[^\s?#:@]+(?::\d+)?$/;
@@ -73,7 +72,7 @@ function linkReference(text: string): ShowReference {
 /** Classifies one reference. Never throws: text with no accepted form is `unrecognized`. */
 export function parseShowReference(input: string): ShowReference {
   const text = input.trim();
-  const guid = PODCAST_GUID.exec(text);
+  const guid = UUID.exec(text);
   if (guid) return { kind: 'podcast_guid', guid: guid.slice(1).join('-').toLowerCase() };
   if (/^\d+$/.test(text)) {
     const id = integer(text);

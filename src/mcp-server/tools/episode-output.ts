@@ -13,6 +13,7 @@ import type {
   FailedTranscript,
   FeedCopy,
   FeedFailure,
+  TranscriptPassage,
   TranscriptSource,
 } from '@/services/feeds/feed-operations.js';
 import {
@@ -44,7 +45,7 @@ export function timeText(seconds: number): string {
   return `${clock} (${seconds} s)`;
 }
 
-export const yesNo = (value: boolean | undefined) =>
+const yesNo = (value: boolean | undefined) =>
   value === undefined ? 'Not given' : value ? 'yes' : 'no';
 
 /** A link under a label the server writes, or that the feed gives none. */
@@ -381,6 +382,21 @@ export const passageSchema = z
     text: z.string().describe('The whole passage, as transcribed.'),
   })
   .describe('One passage.');
+
+/** A passage as the feed service returns it, under the names {@link passageSchema} has. */
+export function toPassage({
+  endS,
+  speaker,
+  startS,
+  text,
+}: Omit<TranscriptPassage, 'index'>): z.infer<typeof passageSchema> {
+  return {
+    ...(startS !== undefined && { start_s: startS }),
+    ...(endS !== undefined && { end_s: endS }),
+    ...(speaker !== undefined && { speaker }),
+    text,
+  };
+}
 
 /** A passage under its speaker, its times and its index. */
 export function passageBlock(passage: z.infer<typeof passageSchema> & { index: number }): string {

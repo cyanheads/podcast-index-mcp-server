@@ -9,8 +9,9 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import { LOOKALIKE_LABELS } from '@/services/catalog/schema.js';
+import type { RelatedShow } from '@/services/catalog/show-record.js';
 import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
-import { readShowInputs, showsSchema } from '../show-input.js';
+import { NO_SHOW_REFERENCE, readShowInputs, showsSchema } from '../show-input.js';
 import {
   categoryText,
   code,
@@ -23,7 +24,6 @@ import {
   noticeSchema,
   noticeTrailer,
   plural,
-  type RelatedShow,
   relatedShowLine,
   relatedShowSchema,
   showSchema,
@@ -40,7 +40,7 @@ const listOf = <Row extends z.ZodType>(row: Row, shows: string) =>
   });
 
 /** One list under its heading: its total, then the page. */
-function listSection<Row extends RelatedShow>(
+function connectionSection<Row extends RelatedShow>(
   heading: string,
   list: { shows: readonly Row[]; total: number },
   details?: (row: Row) => string[],
@@ -173,10 +173,7 @@ export const podcastGetRelatedShows = tool(NAME, {
   async handler(input, ctx) {
     const { taken, deferred, hasReference } = readShowInputs(input.shows, MAX_SHOWS);
     if (!hasReference) {
-      throw ctx.fail(
-        'invalid_show_reference',
-        'None of the entries in shows is a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link.',
-      );
+      throw ctx.fail('invalid_show_reference', NO_SHOW_REFERENCE);
     }
     const { offset } = input;
     const { applied: limit, notice: limitNotice } = resolveLimit(ctx, {
@@ -257,11 +254,15 @@ export const podcastGetRelatedShows = tool(NAME, {
         `catalog snapshot ${result.snapshot_date}`,
         ...(result.next_offset === undefined ? [] : [`next offset ${result.next_offset}`]),
       ].join(' · '),
-      listSection('## Also recommended by the same podcasters', result.also_recommended, (show) => [
-        `Shared recommenders ${show.shared_recommenders}, with ${show.shared_with.map(code).join(', ')}: ${show.recommenders
-          .map((recommender) => `${nameText(recommender.title)} (${code(recommender.feed_id)})`)
-          .join('; ')}`,
-      ]),
+      connectionSection(
+        '## Also recommended by the same podcasters',
+        result.also_recommended,
+        (show) => [
+          `Shared recommenders ${show.shared_recommenders}, with ${show.shared_with.map(code).join(', ')}: ${show.recommenders
+            .map((recommender) => `${nameText(recommender.title)} (${code(recommender.feed_id)})`)
+            .join('; ')}`,
+        ],
+      ),
       ...result.inputs.flatMap((show) => [
         [
           `## ${code(show.input)}`,
@@ -274,12 +275,14 @@ export const podcastGetRelatedShows = tool(NAME, {
               ]),
         ].join('\n'),
         ...(show.recommending_shows
-          ? [listSection('### Recommended by', show.recommending_shows)]
+          ? [connectionSection('### Recommended by', show.recommending_shows)]
           : []),
-        ...(show.recommended_shows ? [listSection('### Recommends', show.recommended_shows)] : []),
+        ...(show.recommended_shows
+          ? [connectionSection('### Recommends', show.recommended_shows)]
+          : []),
         ...(show.other_feeds
           ? [
-              listSection('### Other feeds of this show', show.other_feeds, (other) => [
+              connectionSection('### Other feeds of this show', show.other_feeds, (other) => [
                 `Added ${other.added ?? 'not given'}`,
                 `Label: ${other.label}, confidence ${other.confidence}, likely original: ${other.likely_original ?? 'not given'}`,
               ]),

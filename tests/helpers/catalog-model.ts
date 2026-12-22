@@ -5,7 +5,6 @@
  * @module tests/helpers/catalog-model
  */
 
-import type { RelatedShow, Show } from '@/mcp-server/tools/show-output.js';
 import type {
   AlsoRecommendedShow,
   OtherFeed,
@@ -14,6 +13,7 @@ import type {
   ShowList,
 } from '@/services/catalog/catalog-queries.js';
 import type { LookalikeLabel } from '@/services/catalog/schema.js';
+import type { RelatedShow, Show } from '@/services/catalog/show-record.js';
 import {
   LOOKALIKES,
   RECOMMENDATIONS,

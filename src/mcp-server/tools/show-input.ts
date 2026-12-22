@@ -22,6 +22,10 @@ export function showsSchema(handled: string) {
     );
 }
 
+/** The message of the error for a call none of whose entries has an accepted form. */
+export const NO_SHOW_REFERENCE =
+  'None of the entries in shows is a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link.';
+
 /** One show a caller named. */
 export interface ShowInput {
   /** As sent, on one line. */

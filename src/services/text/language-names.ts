@@ -1,8 +1,9 @@
 /**
- * @fileoverview Languages given by name, or by a three-letter code that has a shorter one, as
- * the two-letter codes most feeds use. Publishers write all three, and so do callers. Both
- * tables are written out, because `Intl` knows other codes and other names on Bun than on Node,
- * and both have to build the same store.
+ * @fileoverview Language values as the store, the filters and the transcripts compare them: a
+ * tag in one form, with a name, or a three-letter code that has a shorter one, as the
+ * two-letter code most feeds use. Publishers write all three, and so do callers. Both tables
+ * are written out, because `Intl` knows other codes and other names on Bun than on Node, and
+ * both have to build the same store.
  * @module services/text/language-names
  */
 
@@ -229,11 +230,41 @@ function readNames(): ReadonlyMap<string, string> {
 const CODE_BY_NAME = readNames();
 
 /** The code of a language named in full: `en` for `english`, `fr` for `français` or `francais`. */
-export function codeOfName(name: string): string | undefined {
+function codeOfName(name: string): string | undefined {
   return CODE_BY_NAME.get(foldKey(name));
 }
 
 /** The two-letter code of a three-letter one, `en` for `eng`, or the code itself when it has none. */
-export function shortestCode(code: string): string {
+function shortestCode(code: string): string {
   return THREE_TO_TWO_LETTERS.get(code) ?? code;
+}
+
+const FIRST_LETTERS = /[\p{L}\p{M}]+/u;
+
+/** ISO 639 codes withdrawn in 1989 that publishers still write, and their replacements. */
+const REPLACED_LANGUAGES = new Map([
+  ['in', 'id'],
+  ['iw', 'he'],
+  ['ji', 'yi'],
+]);
+
+/**
+ * A language value as `show.language` and the facet hold it: lower case, hyphens, current
+ * codes, and a code in place of a name. Publishers write anything here, so the result may
+ * still be `en-us, e` or `#`.
+ */
+export function normalizeLanguage(value: string): string {
+  const language = value.trim().toLowerCase().replaceAll('_', '-');
+  const base = FIRST_LETTERS.exec(language)?.[0] ?? '';
+  /** Two or three letters are a code, even where they are a name as well. */
+  if (/^[a-z]{2}$/.test(base)) {
+    return language.replace(base, REPLACED_LANGUAGES.get(base) ?? base);
+  }
+  if (/^[a-z]{3}$/.test(base)) return language.replace(base, shortestCode(base));
+  return codeOfName(language) ?? language;
+}
+
+/** The part of a normalized language every region shares, or `undefined` when it holds no letter. */
+export function baseLanguage(language: string): string | undefined {
+  return FIRST_LETTERS.exec(language)?.[0];
 }

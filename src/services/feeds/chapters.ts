@@ -3,8 +3,9 @@
  * @module src/services/feeds/chapters
  */
 
+import { httpUrl } from '@/services/text/http-url.js';
 import { parseSeconds } from './dates.js';
-import { httpUrl, isRecord, oneLine } from './decode.js';
+import { isRecord, oneLine } from './decode.js';
 import type { Chapter, ChaptersParseResult } from './types.js';
 
 /**

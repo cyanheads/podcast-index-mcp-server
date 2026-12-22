@@ -5,10 +5,10 @@
  * @module src/services/feeds/transcript-parser
  */
 
+import { HTML_ELEMENTS, type HtmlEvents, scanHtml } from '@/services/text/html.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { parseClock, parseSeconds } from './dates.js';
 import { isRecord, oneLine } from './decode.js';
-import { HTML_ELEMENTS, type HtmlEvents, scanHtml } from './notes-markdown.js';
 import {
   CLOCK_RANGE,
   type Cue,

@@ -4,7 +4,7 @@
  * @module services/feeds/feed-worker
  */
 
-import { serveWorker } from '@/services/worker-client.js';
+import { type Checkpoint, serveWorker } from '@/services/worker-client.js';
 import {
   type CachedAnswer,
   FeedIndex,
@@ -25,7 +25,7 @@ const index = new FeedIndex();
 
 function handle(
   request: FeedWorkerRequest,
-  checkpoint: () => void,
+  checkpoint: Checkpoint,
 ): CachedAnswer | LoadResult | undefined {
   switch (request.action) {
     case 'ask':

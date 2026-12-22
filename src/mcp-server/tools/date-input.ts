@@ -61,3 +61,22 @@ export function parseDateInput(value: string, edge: 'start' | 'end'): number | u
         : Date.UTC(year + 1, 0, 1);
   return next / 1000 - 1;
 }
+
+/**
+ * A date filter as Unix seconds, or `undefined` for one left out or blank.
+ * @param invalid Builds the error for text that is not a date, which the calling tool declares.
+ */
+export function readDateInput(
+  field: string,
+  input: string | undefined,
+  edge: 'start' | 'end',
+  invalid: (message: string, data: { field: string; value: string }) => Error,
+): number | undefined {
+  const value = input?.trim();
+  if (!value) return;
+  const seconds = parseDateInput(value, edge);
+  if (seconds === undefined) {
+    throw invalid(`${field} is not a date this tool can read: "${value}".`, { field, value });
+  }
+  return seconds;
+}

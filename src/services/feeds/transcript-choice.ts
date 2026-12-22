@@ -3,7 +3,7 @@
  * @module services/feeds/transcript-choice
  */
 
-import { baseLanguage, normalizeLanguage } from '@/services/catalog/schema.js';
+import { baseLanguage, normalizeLanguage } from '@/services/text/language-names.js';
 import type { TranscriptLink } from './types.js';
 
 export interface TranscriptChoice {

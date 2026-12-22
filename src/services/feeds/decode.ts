@@ -1,6 +1,6 @@
 /**
  * @fileoverview Turns what a publisher's host sent into clean values: a body
- * into text, a text value into one line, and a link into an http(s) URL.
+ * into text, and a text value into one line.
  * @module src/services/feeds/decode
  */
 
@@ -92,18 +92,6 @@ function isMostlyReadable(text: string): boolean {
 /** `text` as a single trimmed line, with any HTML entity left in it decoded. */
 export function oneLine(text: string): string {
   return collapseWhitespace(text.includes('&') ? decodeHTMLStrict(text) : text);
-}
-
-/**
- * `value` as published when it is an absolute http(s) URL, less the whitespace
- * a URL parser drops. The common slip `https:/host` is repaired, as browsers do.
- */
-export function httpUrl(value: string | undefined): string | undefined {
-  const url = value?.replace(/[\t\n\r]/g, '').trim();
-  if (!url || !/^https?:/i.test(url)) return;
-  const parsed = URL.parse(url);
-  if (!parsed) return;
-  return /^https?:\/\/[^/]/i.test(url) ? url : parsed.href;
 }
 
 /** Narrows parsed JSON to an object whose fields can be read. */

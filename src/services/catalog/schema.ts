@@ -5,7 +5,7 @@
  * @module services/catalog/schema
  */
 
-import { codeOfName, shortestCode } from '@/services/text/language-names.js';
+import { baseLanguage } from '@/services/text/language-names.js';
 import {
   foldKey,
   hash48,
@@ -14,7 +14,10 @@ import {
   normalizeText,
 } from '@/services/text/normalize.js';
 
-/** Raise on any change to the tables, the tags, or a function below: a store of another version is not opened. */
+/**
+ * Raise on any change to the tables, the tags, a function below, or the text folding and language
+ * normalizing they rest on (`services/text/`): a store of another version is not opened.
+ */
 export const SCHEMA_VERSION = 1;
 
 /** Tables only. {@link CREATE_INDEXES} follows once the rows are in. */
@@ -80,38 +83,6 @@ export function categoryKey(category: string): string {
   return category.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 }
 
-const LETTERS = String.raw`[\p{L}\p{M}]+`;
-const FIRST_LETTERS = new RegExp(LETTERS, 'u');
-const ONLY_LETTERS = new RegExp(`^${LETTERS}$`, 'u');
-
-/** ISO 639 codes withdrawn in 1989 that publishers still write, and their replacements. */
-const REPLACED_LANGUAGES = new Map([
-  ['in', 'id'],
-  ['iw', 'he'],
-  ['ji', 'yi'],
-]);
-
-/**
- * A language value as `show.language` and the facet hold it: lower case, hyphens, current
- * codes, and a code in place of a name. Publishers write anything here, so the result may
- * still be `en-us, e` or `#`.
- */
-export function normalizeLanguage(value: string): string {
-  const language = value.trim().toLowerCase().replaceAll('_', '-');
-  const base = FIRST_LETTERS.exec(language)?.[0] ?? '';
-  /** Two or three letters are a code, even where they are a name as well. */
-  if (/^[a-z]{2}$/.test(base)) {
-    return language.replace(base, REPLACED_LANGUAGES.get(base) ?? base);
-  }
-  if (/^[a-z]{3}$/.test(base)) return language.replace(base, shortestCode(base));
-  return codeOfName(language) ?? language;
-}
-
-/** The part of a normalized language every region shares, or `undefined` when it holds no letter. */
-export function baseLanguage(language: string): string | undefined {
-  return FIRST_LETTERS.exec(language)?.[0];
-}
-
 /**
  * Stands between the two spellings of a name, so that no phrase runs from one into the other. A
  * private-use character: FTS5 takes it for a word, and folding drops it from every query.
@@ -132,12 +103,15 @@ export function searchableName(name: string): string {
 /** On every show, so an expression of only exclusions has something to exclude from. */
 export const ALL_TAG = 'xall';
 export const CLEAN_TAG = 'xclean';
-export const EXPLICIT_TAG = 'xexplicit';
+const EXPLICIT_TAG = 'xexplicit';
 
 /** Matches the shows filed under one category. */
 export function categoryTag(category: string): string {
   return `c${categoryKey(category)}`;
 }
+
+/** A language value that is nothing but letters names a language in every region. */
+const ONLY_LETTERS = /^[\p{L}\p{M}]+$/u;
 
 const baseLanguageTag = (base: string) => `l${base}`;
 
@@ -147,7 +121,7 @@ const exactLanguageTag = (language: string) => `f${Buffer.from(language).toStrin
 /**
  * Matches the shows a language filter means: every region of a value that is all letters,
  * and otherwise only shows whose whole stored value is this one.
- * @param language A value from {@link normalizeLanguage}.
+ * @param language A value from `normalizeLanguage`.
  */
 export function languageTag(language: string): string {
   return ONLY_LETTERS.test(language) ? baseLanguageTag(language) : exactLanguageTag(language);
@@ -197,7 +171,8 @@ export function urlHash(url: string): number {
   return hash48(urlKey(url));
 }
 
-const UUID =
+/** A UUID in any spelling, its five groups captured. */
+export const UUID =
   /^(?:urn:uuid:)?([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})$/i;
 
 /** `show.guid`: 16 bytes for a UUID in any spelling, else the publisher's text as written. */

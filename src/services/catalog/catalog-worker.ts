@@ -7,7 +7,7 @@
 
 import { existsSync } from 'node:fs';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
-import { serveWorker } from '@/services/worker-client.js';
+import { type Checkpoint, serveWorker } from '@/services/worker-client.js';
 import {
   CatalogQueries,
   type FacetPage,
@@ -70,7 +70,7 @@ function openStore(path: string): CatalogQueries {
 
 function answer(
   message: CatalogWorkerRequest,
-  checkpoint: () => void,
+  checkpoint: Checkpoint,
 ): BuildStatus | CatalogOperations[keyof CatalogOperations]['result'] {
   if (message.operation === 'build_status') return readBuildStatus(message.dataDir);
   try {
@@ -93,7 +93,7 @@ function answer(
 function query(
   queries: CatalogQueries,
   message: Extract<CatalogWorkerRequest, { store: string }>,
-  checkpoint: () => void,
+  checkpoint: Checkpoint,
 ): CatalogOperations[keyof CatalogOperations]['result'] {
   switch (message.operation) {
     case 'search': {

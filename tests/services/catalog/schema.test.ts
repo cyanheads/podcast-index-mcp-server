@@ -7,7 +7,6 @@
 import { describe, expect, it } from 'vitest';
 import {
   authorIdentity,
-  baseLanguage,
   CREATE_INDEXES,
   CREATE_TABLES,
   categoryKey,
@@ -16,7 +15,6 @@ import {
   encodeGuid,
   joinCategories,
   languageTag,
-  normalizeLanguage,
   SCHEMA_VERSION,
   showTags,
   splitCategories,
@@ -25,6 +23,7 @@ import {
   urlKey,
 } from '@/services/catalog/schema.js';
 import { openSqlite } from '@/services/catalog/sqlite.js';
+import { baseLanguage, normalizeLanguage } from '@/services/text/language-names.js';
 
 describe('a language', () => {
   it.each([

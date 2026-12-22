@@ -21,6 +21,11 @@ export function siblingModule(name: string, importMetaUrl: string): URL {
   return new URL(`${name}${importMetaUrl.endsWith('.ts') ? '.ts' : '.js'}`, importMetaUrl);
 }
 
+/** Whether a signal's reason, or a thrown value, is a deadline's and not a caller's cancel. */
+export function isTimeout(reason: unknown): boolean {
+  return reason instanceof DOMException && reason.name === 'TimeoutError';
+}
+
 /** The request's own deadline passed, or its worker was replaced after running it too long. */
 export class WorkerDeadlineError extends Error {
   /** Whether a worker had taken the request, or it only waited in the queue. */
@@ -127,9 +132,7 @@ export class WorkerClient {
         if (queued !== -1) this.#queue.splice(queued, 1);
         const { reason } = signal;
         job.reject(
-          reason instanceof DOMException && reason.name === 'TimeoutError'
-            ? new WorkerDeadlineError(job.started, { cause: reason })
-            : reason,
+          isTimeout(reason) ? new WorkerDeadlineError(job.started, { cause: reason }) : reason,
         );
       };
       const detach = () => signal.removeEventListener('abort', onAbort);
@@ -299,15 +302,14 @@ function fromWire(wire: WireError): Error {
   return error;
 }
 
+/** Throws once nobody waits for the answer, so long work calls it between its steps. */
+export type Checkpoint = () => void;
+
 /** What a worker module does with a request. */
 export interface WorkerHandler {
   /** Releases what the worker holds before it exits. */
   close?(): void;
-  /**
-   * @param checkpoint Call between steps: it throws once the caller has gone, which ends
-   *   work nobody will read.
-   */
-  handle(payload: unknown, checkpoint: () => void): unknown;
+  handle(payload: unknown, checkpoint: Checkpoint): unknown;
 }
 
 /** The worker's half: answers requests one at a time until asked to close. */
@@ -322,7 +324,7 @@ export function serveWorker(handler: WorkerHandler): void {
     }
     const { id, payload } = message;
     const cancelled = new Int32Array(message.cancel);
-    const checkpoint = () => {
+    const checkpoint: Checkpoint = () => {
       if (Atomics.load(cancelled, 0) === 1) throw new Error('The caller has gone.');
     };
     let reply: FromWorker;

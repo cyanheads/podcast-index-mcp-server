@@ -24,6 +24,9 @@ import {
   type TranscriptLink,
 } from './types.js';
 
+/** How many records the feed worker looks at between two checks that the caller is still there. */
+export const CHECKPOINT_EVERY = 256;
+
 /** A feed to read, as the catalog describes it. */
 export interface FeedReference {
   feedId: number;

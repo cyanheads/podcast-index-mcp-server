@@ -11,6 +11,7 @@ import {
   markdownImage,
   markdownLink,
 } from '@cyanheads/mcp-ts-core/utils';
+import type { RelatedShow, Show } from '@/services/catalog/show-record.js';
 import type { ShowReference } from '@/services/catalog/show-reference.js';
 import { wholeNumberSchema } from './limits.js';
 
@@ -76,8 +77,7 @@ export const showSchema = z
         'Podcast Index’s automated label: this feed probably re-hosts that show’s episodes. A likely classification to verify. The most confident pair when there are several. Absent when the catalog’s dates contradict which feed came first; podcast_get_related_shows still lists that pair.',
       ),
   })
-  .describe('One show.');
-export type Show = z.infer<typeof showSchema>;
+  .describe('One show.') satisfies z.ZodType<Show>;
 
 /** The shorter record in lists of connected shows. */
 export const relatedShowSchema = z
@@ -92,8 +92,7 @@ export const relatedShowSchema = z
     popularity,
     recommended_by: recommendedBy,
   })
-  .describe('One show.');
-export type RelatedShow = z.infer<typeof relatedShowSchema>;
+  .describe('One show.') satisfies z.ZodType<RelatedShow>;
 
 /** Entries past a call's limit. `input` is the field they came from. */
 export function deferredSchema(input: 'episodes' | 'shows') {

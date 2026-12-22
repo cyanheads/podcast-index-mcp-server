@@ -6,7 +6,7 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import { FEED_STATUSES, type FeedDetailsResult } from '@/services/feeds/feed-operations.js';
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
@@ -26,7 +26,7 @@ import {
   wasRead,
 } from '../episode-output.js';
 import { wholeNumberSchema } from '../limits.js';
-import { readShowInputs, showsSchema } from '../show-input.js';
+import { NO_SHOW_REFERENCE, readShowInputs, showsSchema } from '../show-input.js';
 import {
   code,
   deferredLine,
@@ -239,10 +239,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
   async handler(input, ctx) {
     const { taken, deferred, hasReference } = readShowInputs(input.shows, MAX_SHOWS);
     if (!hasReference) {
-      throw ctx.fail(
-        'invalid_show_reference',
-        'None of the entries in shows is a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link.',
-      );
+      throw ctx.fail('invalid_show_reference', NO_SHOW_REFERENCE);
     }
     const signal = withCallDeadline(ctx.signal);
     const { result: lookups, snapshotDate } = await getCatalogService().lookup(
@@ -314,7 +311,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
         [
           `## ${code(result.input)}`,
           `Found: ${result.found ? 'yes' : 'no'}${result.matched_by === undefined ? '' : `, by ${result.matched_by}`}`,
-          ...(result.guidance === undefined ? [] : [`${nameText(result.guidance)}`]),
+          ...(result.guidance === undefined ? [] : [escapeMarkdownInline(result.guidance)]),
           ...(result.show
             ? ['', `### ${nameText(result.show.title)}`, ...showLines(result.show)]
             : []),

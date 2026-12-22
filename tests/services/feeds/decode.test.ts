@@ -4,7 +4,8 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { decodeBody, httpUrl, isRecord, oneLine } from '@/services/feeds/decode.js';
+import { decodeBody, isRecord, oneLine } from '@/services/feeds/decode.js';
+import { httpUrl } from '@/services/text/http-url.js';
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 /** Each character as the one byte of its code. */

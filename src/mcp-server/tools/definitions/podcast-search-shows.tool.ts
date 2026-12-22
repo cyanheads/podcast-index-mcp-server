@@ -10,7 +10,7 @@ import type { NoMatch } from '@/services/catalog/catalog-queries.js';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import { displayTerm } from '@/services/text/normalize.js';
 import { type ParsedQuery, parseQuery } from '@/services/text/query-parser.js';
-import { parseDateInput } from '../date-input.js';
+import { readDateInput } from '../date-input.js';
 import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
 import {
   joinNotices,
@@ -221,18 +221,10 @@ export const podcastSearchShows = tool(NAME, {
 
   async handler(input, ctx) {
     const query = input.query?.trim() ? parseQuery(input.query) : undefined;
-    const readDate = (field: 'added_since' | 'published_since') => {
-      const value = input[field]?.trim();
-      if (!value) return;
-      const seconds = parseDateInput(value, 'start');
-      if (seconds === undefined) {
-        throw ctx.fail('invalid_date', `${field} is not a date this tool can read: "${value}".`, {
-          field,
-          value,
-        });
-      }
-      return seconds;
-    };
+    const readDate = (field: 'added_since' | 'published_since') =>
+      readDateInput(field, input[field], 'start', (message, data) =>
+        ctx.fail('invalid_date', message, data),
+      );
     const publishedSince = readDate('published_since');
     const addedSince = readDate('added_since');
     const { offset, sort, search_in: searchIn } = input;

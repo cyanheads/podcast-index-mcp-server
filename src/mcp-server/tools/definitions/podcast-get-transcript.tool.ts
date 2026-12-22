@@ -18,6 +18,7 @@ import {
   passageSchema,
   staleNotice,
   timeText,
+  toPassage,
   toTranscript,
   transcriptSchema,
   transcriptSourceLine,
@@ -253,12 +254,9 @@ export const podcastGetTranscript = tool(NAME, {
     return {
       ...heading,
       ...toTranscript(answer.failed, answer.source),
-      passages: answer.passages.map(({ endS, index, speaker, startS, text }) => ({
-        index,
-        ...(startS !== undefined && { start_s: startS }),
-        ...(endS !== undefined && { end_s: endS }),
-        ...(speaker !== undefined && { speaker }),
-        text,
+      passages: answer.passages.map((passage) => ({
+        index: passage.index,
+        ...toPassage(passage),
       })),
       total_passages: answer.totalPassages,
       ...(answer.nextOffset !== undefined && { next_offset: answer.nextOffset }),

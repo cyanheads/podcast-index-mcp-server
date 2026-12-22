@@ -6,10 +6,11 @@
 
 import { z } from '@cyanheads/mcp-ts-core';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
+import type { Show } from '@/services/catalog/show-record.js';
 import type { EpisodeReference, FeedReference } from '@/services/feeds/feed-operations.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { MAX_ENTRIES } from './show-input.js';
-import { missGuidance, type Show } from './show-output.js';
+import { missGuidance } from './show-output.js';
 
 /** Split at the first slash, since about a quarter of GUIDs hold one themselves. */
 const EPISODE_REFERENCE = /^(\d{1,15})\/(.+)$/;
@@ -24,6 +25,10 @@ export function episodesSchema(handled: string) {
       `Episodes, each as the episode value of a podcast_list_episodes row: {feed_id}/{guid}. ${handled}`,
     );
 }
+
+/** The message of the error for a call none of whose entries has the form. */
+export const NO_EPISODE_REFERENCE =
+  'None of the entries in episodes has the form {feed_id}/{guid}.';
 
 /** One episode a caller named. */
 export interface EpisodeInput {

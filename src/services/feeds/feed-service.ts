@@ -7,7 +7,8 @@
 
 import type { RequestContext } from '@cyanheads/mcp-ts-core/utils';
 import { createPublicFetch, type PublicFetch } from '@/services/public-fetch.js';
-import type { FeedEpisode, FileFailureReason, FileOperations } from './feed-index.js';
+import type { FeedEpisode } from './feed-episodes.js';
+import type { FileFailureReason, FileOperations } from './feed-index.js';
 import {
   byPublished,
   type EpisodeChapters,

@@ -14,6 +14,7 @@ import {
   type AnsweredEpisode,
   answerEpisodes,
   episodesSchema,
+  NO_EPISODE_REFERENCE,
   readEpisodeInputs,
 } from '../episode-input.js';
 import {
@@ -25,6 +26,7 @@ import {
   passageBlock,
   passageSchema,
   staleNotice,
+  toPassage,
   toTranscript,
   transcriptSchema,
   transcriptSourceLine,
@@ -152,13 +154,7 @@ function toResult(entry: AnsweredEpisode<TranscriptSearch>, language: string | u
         ...heading,
         ...toTranscript(answer.failed, answer.source),
         total_matches: answer.totalMatches,
-        matches: answer.matches.map(({ endS, passage, speaker, startS, text }) => ({
-          ...(startS !== undefined && { start_s: startS }),
-          ...(endS !== undefined && { end_s: endS }),
-          ...(speaker !== undefined && { speaker }),
-          text,
-          passage,
-        })),
+        matches: answer.matches.map((match) => ({ ...toPassage(match), passage: match.passage })),
         ...(answer.noMatch && { no_match: answer.noMatch }),
       };
   }
@@ -305,10 +301,7 @@ export const podcastSearchTranscripts = tool(NAME, {
   async handler(input, ctx) {
     const { taken, deferred, hasReference } = readEpisodeInputs(input.episodes, MAX_EPISODES);
     if (!hasReference) {
-      throw ctx.fail(
-        'invalid_episode_reference',
-        'None of the entries in episodes has the form {feed_id}/{guid}.',
-      );
+      throw ctx.fail('invalid_episode_reference', NO_EPISODE_REFERENCE);
     }
     const query = parseQuery(input.query);
     const language = input.language?.trim() || undefined;

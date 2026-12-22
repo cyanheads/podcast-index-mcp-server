@@ -5,10 +5,15 @@
 
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
-import { markdownImage, markdownLink } from '@cyanheads/mcp-ts-core/utils';
+import { escapeMarkdownInline, markdownImage, markdownLink } from '@cyanheads/mcp-ts-core/utils';
 import type { EpisodeRecord } from '@/services/feeds/feed-operations.js';
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
-import { answerEpisodes, episodesSchema, readEpisodeInputs } from '../episode-input.js';
+import {
+  answerEpisodes,
+  episodesSchema,
+  NO_EPISODE_REFERENCE,
+  readEpisodeInputs,
+} from '../episode-input.js';
 import {
   episodeLines,
   episodeMissGuidance,
@@ -281,10 +286,7 @@ export const podcastGetEpisodes = tool(NAME, {
   async handler(input, ctx) {
     const { taken, deferred, hasReference } = readEpisodeInputs(input.episodes, MAX_EPISODES);
     if (!hasReference) {
-      throw ctx.fail(
-        'invalid_episode_reference',
-        'None of the entries in episodes has the form {feed_id}/{guid}.',
-      );
+      throw ctx.fail('invalid_episode_reference', NO_EPISODE_REFERENCE);
     }
     const signal = withCallDeadline(ctx.signal);
     const entries = await answerEpisodes(taken, signal, (episodes) =>
@@ -348,7 +350,7 @@ export const podcastGetEpisodes = tool(NAME, {
         [
           `## ${result.found ? nameText(result.title) : code(result.episode)}`,
           `Found: ${result.found ? 'yes' : 'no'}${result.miss === undefined ? '' : `, ${result.miss}`}`,
-          ...(result.guidance === undefined ? [] : [nameText(result.guidance)]),
+          ...(result.guidance === undefined ? [] : [escapeMarkdownInline(result.guidance)]),
         ].join('\n'),
         ...(result.found ? recordSections(result) : []),
       ]),
