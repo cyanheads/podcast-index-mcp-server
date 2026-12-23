@@ -22,8 +22,17 @@ const title = z.string().optional().describe('Show title.');
 const author = z.string().optional().describe('Author.');
 const language = z.string().optional().describe('Language tag, lowercase.');
 const categories = z.array(z.string()).describe('Podcast Index categories, lowercase.');
-const episodeCount = wholeNumberSchema().describe('At the snapshot; stops at 1,000 for most.');
-const newestEpisode = z.string().optional().describe('At the snapshot, YYYY-MM-DD.');
+const episodeCount = wholeNumberSchema().describe('As of episodes_as_of; stops at 1,000 for most.');
+const newestEpisode = z
+  .string()
+  .optional()
+  .describe('As of episodes_as_of, YYYY-MM-DD. The feed may have newer ones.');
+const episodesAsOf = z
+  .string()
+  .optional()
+  .describe(
+    'When Podcast Index last stored this feed’s episodes, YYYY-MM-DD; can be months before the snapshot. Old for a finished show too, so it does not say which: newest_in_feed from podcast_list_episodes does. Absent when unknown.',
+  );
 const popularity = wholeNumberSchema().describe(
   'Podcast Index’s own tier, 0 to 9; it publishes no formula.',
 );
@@ -62,7 +71,8 @@ export const showSchema = z
     explicit: z.boolean().describe('Whether the catalog marks the show explicit.'),
     episode_count: episodeCount,
     newest_episode: newestEpisode,
-    oldest_episode: z.string().optional().describe('At the snapshot, YYYY-MM-DD.'),
+    oldest_episode: z.string().optional().describe('As of episodes_as_of, YYYY-MM-DD.'),
+    episodes_as_of: episodesAsOf,
     added: z.string().optional().describe('When Podcast Index listed it, YYYY-MM-DD.'),
     popularity,
     recommended_by: recommendedBy,
@@ -89,6 +99,7 @@ export const relatedShowSchema = z
     categories,
     episode_count: episodeCount,
     newest_episode: newestEpisode,
+    episodes_as_of: episodesAsOf,
     popularity,
     recommended_by: recommendedBy,
   })
@@ -160,6 +171,11 @@ export function categoryText(values: readonly string[]): string {
   return `Categories: ${values.length > 0 ? escapeMarkdownInline(values.join(', ')) : 'none'}`;
 }
 
+/** The end of a phrase with a show's episode count or dates: when Podcast Index stored them. */
+export function asOfText(show: Pick<Show, 'episodes_as_of'>): string {
+  return `as of ${show.episodes_as_of ?? 'not given'}`;
+}
+
 /** A show's whole record, below a heading the caller writes. */
 export function showLines(show: Show): string[] {
   const { copy_of: copy } = show;
@@ -167,7 +183,7 @@ export function showLines(show: Show): string[] {
     [
       `Feed ID ${code(show.feed_id)}`,
       `By ${nameText(show.author)}`,
-      `${plural(show.episode_count, 'episode')}, newest ${show.newest_episode ?? 'not given'}, oldest ${show.oldest_episode ?? 'not given'}`,
+      `${plural(show.episode_count, 'episode')}, newest ${show.newest_episode ?? 'not given'}, oldest ${show.oldest_episode ?? 'not given'}, ${asOfText(show)}`,
       `Added ${show.added ?? 'not given'}`,
     ].join(' | '),
     [
@@ -201,7 +217,7 @@ export function showLines(show: Show): string[] {
 export function relatedShowLine(show: RelatedShow, details: readonly string[] = []): string {
   return [
     `- **${nameText(show.title)}** (feed ${code(show.feed_id)}) by ${nameText(show.author)}`,
-    `${plural(show.episode_count, 'episode')}, newest ${show.newest_episode ?? 'not given'}`,
+    `${plural(show.episode_count, 'episode')}, newest ${show.newest_episode ?? 'not given'}, ${asOfText(show)}`,
     `Popularity tier ${show.popularity}`,
     `Recommended by ${count(show.recommended_by)}`,
     `Language: ${nameText(show.language)}`,

@@ -107,8 +107,8 @@ describe('the feeds of several shows', () => {
             trailers: [],
           },
         ],
-        // Only the status: an empty list would say that the show credits nobody.
-        [7002, true, { status: 'unreachable' }],
+        // Only what went wrong: an empty list would say that the show credits nobody.
+        [7002, true, { http_status: 503, status: 'unreachable' }],
         [7003, true, { status: 'unreachable' }],
         [7004, true, { status: 'too_large' }],
         [7005, true, { status: 'truncated' }],
@@ -120,7 +120,7 @@ describe('the feeds of several shows', () => {
     expect(notice).toMatch(/^1 of 7 references matched no show: see guidance on that result\./);
     expect(notice).toMatch(/5 feeds could not be read, so only the catalog record is given/);
     for (const id of [7002, 7003, 7004, 7005, 7006]) expect(notice).toContain(`feed ${id} (`);
-    expect(notice).toMatch(/again in a minute for the rest, not for a feed that is too large/);
+    expect(notice).toMatch(/again in a minute for feed 7002, feed 7003, feed 7005; that will not/);
 
     const shown = sections(blocks, 2);
     for (const [index, result] of structured.results.entries()) {
@@ -135,13 +135,19 @@ describe('the feeds of several shows', () => {
   });
 
   it('may all fail without failing the call', async () => {
-    serveShows({ 7001: TOO_LARGE, 7002: '<html></html>', 7003: { status: 500 } });
-    const lasting = await ask(podcastGetShows, details(7001, 7002));
+    serveShows({
+      7001: TOO_LARGE,
+      7002: '<html></html>',
+      7003: { status: 500 },
+      7004: { status: 404 },
+    });
+    const lasting = await ask(podcastGetShows, details(7001, 7002, 7004));
     expect(lasting.structured.results.map(({ feed, found }) => [found, feed?.status])).toEqual([
       [true, 'too_large'],
       [true, 'not_a_feed'],
+      [true, 'unreachable'],
     ]);
-    expect(lasting.notice).toMatch(/^2 feeds could not be read/);
+    expect(lasting.notice).toMatch(/^3 feeds could not be read/);
     expect(lasting.notice).toContain('podcast_get_related_shows');
     expect(lasting.notice).not.toMatch(/\bcall again\b/i);
     const passing = await ask(podcastGetShows, details(7003));
@@ -232,6 +238,27 @@ describe('the feeds of several shows', () => {
     expect(structured.deferred).toEqual(shows.slice(100));
     expect(structured.feed_details_deferred).toEqual(SHARED_SHOWS.slice(10));
     expect(notice).toMatch(/\b20 in feed_details_deferred.*first 100 references.*\b20 in deferred/);
+  });
+});
+
+describe('the newest date in a feed', () => {
+  it('is beside the count of its episodes, wherever the feed lists that episode', async () => {
+    serveShows({
+      7001: rss(item('a', { day: '2023-05-02' }) + item('b', { day: '2024-02-29' }) + item('c')),
+    });
+    const { blocks, structured } = await ask(podcastGetShows, details(7001));
+    expect(structured.results[0]?.feed).toMatchObject({
+      episodes_in_feed: 3,
+      newest_in_feed: '2024-02-29',
+    });
+    expect(textOf(blocks)).toContain('Episodes in feed: 3 | Newest in feed: 2024-02-29 |');
+  });
+
+  it('is not given when no episode has one, or the feed was not read', async () => {
+    serveShows({ 7001: rss(item('a') + item('b')), 7002: { status: 503 } });
+    const { blocks, structured } = await ask(podcastGetShows, details(7001, 7002));
+    for (const { feed } of structured.results) expect(feed).not.toHaveProperty('newest_in_feed');
+    expect(textOf(blocks).match(/Newest in feed: Not given/g)).toHaveLength(2);
   });
 });
 

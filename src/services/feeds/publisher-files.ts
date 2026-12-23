@@ -37,8 +37,13 @@ import {
 import type { FeedWorkerRequest } from './feed-worker.js';
 import { type RequestBudget, RequestSlots } from './request-slots.js';
 
-/** Bounds one request, its body included. */
-const REQUEST_TIMEOUT_MS = 10_000;
+/** How long a host may send nothing, before its answer or in the middle of it. */
+const SILENCE_MS = 10_000;
+/**
+ * Bounds one request, its body included. It is less than a call has, so that a host which sends
+ * too slowly leaves time to answer from an older copy, or to try the next transcript file.
+ */
+const REQUEST_TIMEOUT_MS = 25_000;
 const RETRY_DELAY_MS = 500;
 const ATTEMPTS = 2;
 
@@ -77,15 +82,19 @@ export type FileReading<Operation extends FileOperation> =
       ok: true;
       readAtMs: number;
     }
-  | { ok: false; reason: FileFailureReason };
+  | FileFailure;
 
-/** Why an attempt at a file failed. `isTransient` says another may do better. */
-interface AttemptFailure {
-  isTransient: boolean;
+/** Why there is no copy of a file. */
+export interface FileFailure {
+  /** What the host answered, when that was the reason. */
+  httpStatus?: number;
   ok: false;
   reason: FileFailureReason;
-  /** The HTTP status, when that was the reason. */
-  status?: number;
+}
+
+interface AttemptFailure extends FileFailure {
+  /** Whether another attempt right away may do better. */
+  isTransient: boolean;
 }
 
 /** What a host sent. No `body` means that the copy with these validators is still current. */
@@ -322,12 +331,13 @@ export class PublisherFiles {
         }
         return;
       }
-      const { reason, status } = outcome;
+      const { httpStatus, reason } = outcome;
+      const why = { reason, ...(httpStatus !== undefined && { httpStatus }) };
       logger.info(
         `Could not read a ${file.kind} file from ${host || 'an address that is not a URL'}.`,
-        withExtra(context, { reason, ...(status !== undefined && { status }) }),
+        withExtra(context, why),
       );
-      for (const waiter of waiters) waiter.resolve({ ok: false, reason });
+      for (const waiter of waiters) waiter.resolve({ ok: false, ...why });
     } catch (error) {
       this.#forget(read);
       for (const waiter of waiters) waiter.reject(error);
@@ -356,7 +366,7 @@ export class PublisherFiles {
     if (!download.ok) return download;
     const { body, contentType, validators } = download;
     /** A 304 to a request that named no version. */
-    if (!body) return { isTransient: false, ok: false, reason: 'unreachable', status: 304 };
+    if (!body) return { httpStatus: 304, isTransient: false, ok: false, reason: 'unreachable' };
     const readAtMs = this.#now();
     const answered = await this.#deliver(
       read,
@@ -385,9 +395,9 @@ export class PublisherFiles {
   }: SharedRead): Promise<Download | AttemptFailure> {
     const exchange = new AbortController();
     const signal = AbortSignal.any([cancel.signal, exchange.signal]);
-    const timer = setTimeout(
-      () => exchange.abort(new DOMException('The request took too long.', 'TimeoutError')),
-      REQUEST_TIMEOUT_MS,
+    const silence = setTimeout(
+      () => exchange.abort(new DOMException('The host sent nothing for too long.', 'TimeoutError')),
+      SILENCE_MS,
     );
     try {
       const response = await untilAborted(
@@ -402,6 +412,7 @@ export class PublisherFiles {
         }),
         signal,
       );
+      silence.refresh();
       const contentType = response.headers.get('content-type');
       const etag = response.headers.get('etag');
       const lastModified = response.headers.get('last-modified');
@@ -411,13 +422,17 @@ export class PublisherFiles {
         ...(contentType && { contentType }),
       };
       if (response.status === 304) return received;
-      const body = await readBody(response, POLICIES[file.kind].maxBytes, signal);
+      const body = await readBody(response, {
+        maxBytes: POLICIES[file.kind].maxBytes,
+        onPiece: () => silence.refresh(),
+        signal,
+      });
       return body ? { ...received, body } : { isTransient: false, ok: false, reason: 'too_large' };
     } catch (error) {
       cancel.signal.throwIfAborted();
       return toFailure(error);
     } finally {
-      clearTimeout(timer);
+      clearTimeout(silence);
       /** Ends whatever is left of it: the rest of a body over the cap, or a lookup still going. */
       exchange.abort();
     }
@@ -496,22 +511,24 @@ function toFailure(error: unknown): AttemptFailure {
   /** A host that was silent for the whole limit is not given a second one. */
   if (isTimeout(error)) return { isTransient: false, ok: false, reason: 'unreachable' };
   if (!(error instanceof McpError)) throw error;
-  const status = typeof error.data?.status === 'number' ? error.data.status : undefined;
-  if (status !== undefined) {
+  const httpStatus = typeof error.data?.status === 'number' ? error.data.status : undefined;
+  if (httpStatus !== undefined) {
     /** A host that says when to come back is not asked again sooner. */
-    const isTransient = status >= 500 && error.data?.retryAfter === undefined;
-    return { isTransient, ok: false, reason: 'unreachable', status };
+    const isTransient = httpStatus >= 500 && error.data?.retryAfter === undefined;
+    return { httpStatus, isTransient, ok: false, reason: 'unreachable' };
   }
-  /** No connection, which may do better, or the framework's own timeout, which is the limit above. */
+  /** No connection, which may do better, or the end of the time a request has. */
   const isTransient = error.code === JsonRpcErrorCode.ServiceUnavailable;
   return { isTransient, ok: false, reason: 'unreachable' };
 }
 
-/** The body after decompression, or `undefined` once it passes `maxBytes`. */
+/**
+ * The body after decompression, or `undefined` once it passes `maxBytes`.
+ * @param options.onPiece Called for each piece that arrives.
+ */
 async function readBody(
   response: Response,
-  maxBytes: number,
-  signal: AbortSignal,
+  { maxBytes, onPiece, signal }: { maxBytes: number; onPiece: () => void; signal: AbortSignal },
 ): Promise<ArrayBuffer | undefined> {
   if (Number(response.headers.get('content-length')) > maxBytes) return;
   const chunks: Uint8Array[] = [];
@@ -520,6 +537,7 @@ async function readBody(
   while (reader) {
     const { done, value } = await untilAborted(reader.read(), signal);
     if (done) break;
+    onPiece();
     sizeBytes += value.byteLength;
     if (sizeBytes > maxBytes) return;
     chunks.push(value);

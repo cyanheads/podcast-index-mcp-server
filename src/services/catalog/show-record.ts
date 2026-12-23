@@ -16,6 +16,7 @@ export interface Show {
   copy_of?: { confidence: number; feed_id: number; title?: string | undefined } | undefined;
   description?: string | undefined;
   episode_count: number;
+  episodes_as_of?: string | undefined;
   explicit: boolean;
   feed_id: number;
   feed_url: string;
@@ -37,6 +38,7 @@ export type RelatedShow = Pick<
   | 'author'
   | 'categories'
   | 'episode_count'
+  | 'episodes_as_of'
   | 'feed_id'
   | 'language'
   | 'newest_episode'
@@ -48,6 +50,7 @@ export type RelatedShow = Pick<
 export interface ShowRow {
   added: number | null;
   apple_id: number | null;
+  as_of: number | null;
   author: string | null;
   categories: string | null;
   description: string | null;
@@ -70,6 +73,7 @@ export interface ShowRow {
 export type RelatedRow = Pick<
   ShowRow,
   | 'added'
+  | 'as_of'
   | 'author'
   | 'categories'
   | 'episodes'
@@ -83,7 +87,7 @@ export type RelatedRow = Pick<
 >;
 
 export const RELATED_COLUMNS =
-  's.pos, s.feed_id, s.title, s.author, s.language, s.categories, f.episodes, f.newest, f.added, f.popularity, f.recommended_by';
+  's.pos, s.feed_id, s.title, s.author, s.language, s.categories, f.episodes, f.newest, f.as_of, f.added, f.popularity, f.recommended_by';
 export const SHOW_COLUMNS = `${RELATED_COLUMNS}, s.description, s.website, s.feed_url, s.image_url, s.guid, s.apple_id, f.oldest, f.explicit`;
 
 /** What is present, with the columns that are NULL left out. */
@@ -108,7 +112,10 @@ export function toRelatedShow(row: RelatedRow): RelatedShow {
     ...present({ title: row.title, author: row.author, language: row.language }),
     categories: splitCategories(row.categories),
     episode_count: row.episodes,
-    ...present({ newest_episode: dayOrNull(row.newest) }),
+    ...present({
+      newest_episode: dayOrNull(row.newest),
+      episodes_as_of: dayOrNull(row.as_of),
+    }),
     popularity: row.popularity,
     recommended_by: row.recommended_by,
   };
@@ -139,6 +146,7 @@ export function toShow(row: ShowRow, copyOf: Show['copy_of']): Show {
     ...present({
       newest_episode: dayOrNull(row.newest),
       oldest_episode: dayOrNull(row.oldest),
+      episodes_as_of: dayOrNull(row.as_of),
       added: dayOrNull(row.added),
     }),
     popularity: row.popularity,

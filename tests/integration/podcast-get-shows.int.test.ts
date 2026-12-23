@@ -12,7 +12,7 @@ import { CatalogModel, NEW_YEAR } from '../helpers/catalog-model.js';
 import { readLookups } from '../helpers/catalog-text.js';
 import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
-import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
+import { HOSTILE_SHOWS, namesRead } from '../helpers/hostile-shows.js';
 import { numbersIn } from '../helpers/output-schemas.js';
 import {
   OWNER_DOMAIN_MARK,
@@ -74,6 +74,7 @@ it('calls no show a copy of a feed that was listed after it, unless an Apple ID 
 it('publishes whole numbers as plain integers, without the range of a double', () => {
   expect(numbersIn(podcastGetShows.output)).toEqual({
     'results.feed.episodes_in_feed': { type: 'integer' },
+    'results.feed.http_status': { type: 'integer' },
     'results.other_match_count': { type: 'integer' },
     'results.other_matches.feed_id': { type: 'integer' },
     'results.show.apple_id': { type: 'integer' },
@@ -153,10 +154,18 @@ describe('over the made-up shows', () => {
       show: model.row(301).show,
       other_match_count: 2,
       other_matches: [
-        { feed_id: 302, title: 'Show 302', author: 'Studio 302', newest_episode: '2026-01-01' },
+        {
+          feed_id: 302,
+          title: 'Show 302',
+          author: 'Studio 302',
+          newest_episode: '2026-01-01',
+          episodes_as_of: '2026-05-01',
+        },
         { feed_id: 303, title: 'Show 303', author: 'Studio 303', newest_episode: '2026-01-01' },
       ],
     });
+    expect(result.text).toContain('| newest 2026-01-01, as of 2026-05-01\n');
+    expect(result.text).toContain('| newest 2026-01-01, as of not given\n');
     expect(url).toMatchObject({ show: { feed_id: 332 }, other_match_count: 1 });
     expect(url?.other_matches).toMatchObject([{ feed_id: 331 }]);
     expect(readLookups(blocksOf(result))).toEqual(result.structured);
@@ -210,12 +219,12 @@ describe('over the made-up shows', () => {
     expect(found).toEqual(ids.map((id) => model.row(id).show));
   });
 
-  it('carries hostile text on both surfaces as it was published', async () => {
+  it('carries hostile names on both surfaces as text, their references read', async () => {
     const result = await getShows(HOSTILE_SHOWS.map(({ id }) => String(id)));
     expect(readLookups(blocksOf(result))).toEqual(result.structured);
-    expect(result.structured.results.map(({ show }) => [show?.title, show?.author])).toEqual(
-      HOSTILE_SHOWS.map(({ itunesAuthor, title }) => [title, itunesAuthor]),
-    );
+    expect(
+      result.structured.results.map(({ show }) => ({ author: show?.author, title: show?.title })),
+    ).toEqual(HOSTILE_SHOWS.map(namesRead));
   });
 
   describe('a failure', () => {

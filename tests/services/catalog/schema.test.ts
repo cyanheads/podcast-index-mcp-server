@@ -99,13 +99,17 @@ describe('a title hash', () => {
     ['Hive Hour', 936_100_489_872],
     ['HIVE HOUR!', 936_100_489_872],
     ['  hivé   hour ', 936_100_489_872],
-    ['Café Crème & Croissants', 123_702_234_607_378],
+    ['Café Crème & Croissants', 15_349_013_431_357],
+    ['Café Crème and Croissants', 15_349_013_431_357],
+    ['Café Crème, Croissants', 123_702_234_607_378],
+    ['War ＆ Peace', 85_235_550_611_189],
+    ['Łódź', 277_110_329_060_926],
     ['ミツバチの時間', 65_652_200_240_377],
   ])('of %j is %i', (title, hash) => {
     expect(titleHash(title)).toBe(hash);
   });
 
-  it.each(['', '   ', '!!! ???', '🐝'])('is NULL for %j, which nothing can match', (title) => {
+  it.each(['', '   ', '!!! ???', '🐝', '&'])('is NULL for %j, which nothing can match', (title) => {
     expect(titleHash(title)).toBeNull();
   });
 });
@@ -179,8 +183,8 @@ describe('the tables', () => {
    * What a store is made of. A store on disk is opened only when its version is the server's, so
    * a change here without a higher `SCHEMA_VERSION` has the server misread existing stores.
    */
-  it('are those of version 1', () => {
-    expect(SCHEMA_VERSION).toBe(1);
+  it('are those of version 2', () => {
+    expect(SCHEMA_VERSION).toBe(2);
     const db = openSqlite(':memory:', { readonly: false });
     try {
       db.exec(CREATE_TABLES);
@@ -195,10 +199,9 @@ describe('the tables', () => {
       expect(Object.fromEntries(tables.map(({ columns, name }) => [name, columns]))).toEqual({
         facet: 'kind TEXT!, value TEXT!, shows INTEGER!',
         facts:
-          'pos INTEGER, newest INTEGER, oldest INTEGER, added INTEGER, episodes INTEGER!, popularity INTEGER!, recommended_by INTEGER!, explicit INTEGER!',
+          'pos INTEGER, newest INTEGER, oldest INTEGER, added INTEGER, as_of INTEGER, episodes INTEGER!, popularity INTEGER!, recommended_by INTEGER!, explicit INTEGER!',
         lookalike: 'a INTEGER!, b INTEGER!, label TEXT!, confidence REAL!, a_is_original INTEGER!',
         meta: 'key TEXT!, value TEXT!',
-        rank_group: 'first INTEGER, last INTEGER!, popularity INTEGER!, recommended_by INTEGER!',
         recommendation: 'target INTEGER!, source INTEGER!, author INTEGER!',
         search: 'title , author , description , tags ',
         show: 'pos INTEGER, feed_id INTEGER!, title TEXT, author TEXT, description TEXT, website TEXT, feed_url TEXT!, original_url TEXT, image_url TEXT, guid BLOB, apple_id INTEGER, language TEXT, categories TEXT, title_hash INTEGER',

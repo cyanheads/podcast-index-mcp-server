@@ -17,6 +17,7 @@ import {
   passageBlock,
   passageSchema,
   staleNotice,
+  statusText,
   timeText,
   toPassage,
   toTranscript,
@@ -58,7 +59,7 @@ function pageNotice(
 export const podcastGetTranscript = tool(NAME, {
   title: 'Get Podcast Transcript',
   description:
-    'Read one episode’s transcript as timed passages, from the start or from any second of it. Takes an episode value from podcast_list_episodes. To read around a quote, start at from_s with a start_s from podcast_search_transcripts; to find one, use that tool. Speaker labels are the publisher’s and are often numbers, not names: the opening usually shows which is the host.',
+    'Read one episode’s transcript as timed passages, from the start or from any second of it. Takes an episode value from podcast_list_episodes. To read around a quote, set offset to the passage number of a podcast_search_transcripts match, less one or two; to find a quote, use that tool. Speaker labels are the publisher’s and are often numbers, not names: the opening usually shows which is the host.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -147,7 +148,7 @@ export const podcastGetTranscript = tool(NAME, {
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'The feed of the episode’s show could not be read.',
       recovery:
-        'Call the tool again in a minute, unless the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
+        'Call the tool again in a minute, unless the host answered with a lasting HTTP error such as 404, or the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
       retryable: true,
     },
     {
@@ -155,7 +156,7 @@ export const podcastGetTranscript = tool(NAME, {
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'The feed links a transcript, but every file of it failed.',
       recovery:
-        'If the reason is unreachable or timed_out, call the tool again in a minute; otherwise call podcast_get_episodes with include_chapters true.',
+        'If the reason is timed_out, or unreachable without a lasting HTTP error such as 404, call the tool again in a minute; otherwise call podcast_get_episodes with include_chapters true.',
       retryable: true,
     },
   ],
@@ -206,8 +207,7 @@ export const podcastGetTranscript = tool(NAME, {
     const { answer, feed } = entry;
     ctx.log.info('Read a podcast transcript', { status: answer.status, offset, limit });
     if (answer.status === 'feed_unavailable') {
-      const unread = [{ feedId: feed.feedId, status: answer.reason }];
-      throw ctx.fail('feed_unavailable', ...noFeedRead(unread));
+      throw ctx.fail('feed_unavailable', ...noFeedRead([{ feedId: feed.feedId, ...answer.feed }]));
     }
     if (answer.status === 'not_listed') {
       return {
@@ -224,7 +224,10 @@ export const podcastGetTranscript = tool(NAME, {
       throw ctx.fail(
         'transcript_unavailable',
         `The feed links a transcript of this episode, but no file of it could be read: ${answer.failed
-          .map(({ reason, type }) => `${type ?? 'undeclared type'} (${reason})`)
+          .map(
+            ({ httpStatus, reason, type }) =>
+              `${type ?? 'undeclared type'} (${statusText(reason, httpStatus)})`,
+          )
           .join(', ')}.`,
         { recovery: { hint }, retryable },
       );

@@ -1,0 +1,413 @@
+/**
+ * @fileoverview Show search over one open catalog store: a request's filters as constraints, the
+ * order of the matches, and why a search found nothing.
+ * @module services/catalog/show-search
+ */
+
+import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { baseLanguage, normalizeLanguage } from '@/services/text/language-names.js';
+import { displayTerm, titleKey } from '@/services/text/normalize.js';
+import {
+  fts5All,
+  fts5Any,
+  fts5String,
+  type ParsedQuery,
+  toFts5,
+} from '@/services/text/query-parser.js';
+import type { Checkpoint } from '@/services/worker-client.js';
+import {
+  type Constraint,
+  fromWhere,
+  type MatchSet,
+  matchSet,
+  type Range,
+  tagged,
+} from './match-set.js';
+import {
+  CLEAN_TAG,
+  categoryKey,
+  categoryTag,
+  type FacetKind,
+  languageTag,
+  titleHash,
+} from './schema.js';
+import type { Show } from './show-record.js';
+import type { PageRequest, StoreReader } from './store-reader.js';
+
+/** A title more shows than this share is generic, and naming it does not name a show. */
+const MAX_PINNED_TITLES = 25;
+
+/** Apple category names whose words the catalog spells another way. */
+const CATEGORY_WORDS = new Map([
+  ['sciences', 'science'],
+  ['tech', 'technology'],
+]);
+
+const SEARCH_COLUMNS = {
+  all: 'title author description',
+  title: 'title',
+  author: 'author',
+} as const;
+export type SearchField = keyof typeof SEARCH_COLUMNS;
+
+const SORT_COLUMNS = {
+  newest_episode: 'newest',
+  recently_added: 'added',
+  most_recommended: 'recommended_by',
+} as const;
+export type SearchSort = 'best' | keyof typeof SORT_COLUMNS;
+
+/** A search. Dates are Unix seconds, and a list may be empty. */
+export interface SearchRequest {
+  addedSince?: number;
+  categories: readonly string[];
+  excludeCategories: readonly string[];
+  excludeExplicit: boolean;
+  languages: readonly string[];
+  limit: number;
+  minEpisodes?: number;
+  offset: number;
+  publishedSince?: number;
+  query?: ParsedQuery;
+  searchIn: SearchField;
+  sort: SearchSort;
+}
+
+/** Why a search found nothing: each term on its own, and the total without each filter. */
+export interface NoMatch {
+  without_filter: { filter: string; matches: number }[];
+  words: { matches: number; word: string }[];
+}
+
+export interface SearchResult {
+  /** Set when a show has the query as its title, so that it was searched as `ParsedQuery.asTitle`. */
+  isTitle?: true;
+  no_match?: NoMatch;
+  shows: Show[];
+  total: number;
+}
+
+export interface SearchControls {
+  checkpoint: Checkpoint;
+  /** Whether there is still time to explain an empty result. */
+  hasTimeToExplain(): boolean;
+}
+
+export class ShowSearch {
+  readonly #store: StoreReader;
+  #vocabulary: { bases: Set<string>; categories: Set<string>; languages: Set<string> } | undefined;
+
+  constructor(store: StoreReader) {
+    this.#store = store;
+  }
+
+  /**
+   * One page of the matching shows and their exact number.
+   * @throws {McpError} `unknown_filter_value` for a category or language no show has.
+   */
+  search(request: SearchRequest, controls: SearchControls): SearchResult {
+    const asTitle = request.searchIn === 'author' ? undefined : request.query?.asTitle;
+    if (asTitle && this.#sharing(asTitle.title).some(({ title }) => /\bNOT\b/.test(title))) {
+      return { ...this.search({ ...request, query: asTitle }, controls), isTitle: true };
+    }
+    const constraints = this.#constraints(request);
+    const total = this.#count(matchSet(constraints));
+    if (total === 0) {
+      const noMatch = this.#explain(request, constraints, controls);
+      return { total, shows: [], ...(noMatch && { no_match: noMatch }) };
+    }
+    if (request.offset >= total) return { total, shows: [] };
+    controls.checkpoint();
+    const positions =
+      request.sort === 'best'
+        ? this.#bestPage(request, constraints, total, controls)
+        : this.#sortedPage(constraints, SORT_COLUMNS[request.sort], request);
+    controls.checkpoint();
+    return { total, shows: this.#store.shows(positions) };
+  }
+
+  #constraints(request: SearchRequest): Constraint[] {
+    const { query, searchIn, publishedSince, addedSince, minEpisodes } = request;
+    const columns = SEARCH_COLUMNS[searchIn];
+    const constraints: Constraint[] = [];
+    if (query && query.groups.length > 0) {
+      constraints.push({
+        filter: 'query',
+        ...toFts5({ groups: query.groups, excluded: [] }, columns),
+      });
+    }
+    for (const term of query?.excluded ?? []) {
+      const word = displayTerm(term);
+      constraints.push({
+        filter: word.includes(' ') ? `-"${word}"` : `-${word}`,
+        ...toFts5({ groups: [], excluded: [term] }, columns),
+      });
+    }
+    if (request.categories.length > 0) {
+      constraints.push({
+        filter: 'categories',
+        require: this.#categories('categories', request.categories),
+      });
+    }
+    if (request.excludeCategories.length > 0) {
+      constraints.push({
+        filter: 'exclude_categories',
+        exclude: this.#categories('exclude_categories', request.excludeCategories),
+      });
+    }
+    if (request.languages.length > 0) {
+      constraints.push({ filter: 'languages', require: this.#languages(request.languages) });
+    }
+    if (request.excludeExplicit) {
+      constraints.push({ filter: 'exclude_explicit', require: tagged(fts5String(CLEAN_TAG)) });
+    }
+    if (publishedSince !== undefined) {
+      constraints.push({
+        filter: 'published_since',
+        where: { sql: 'f.newest >= ?', value: publishedSince },
+      });
+    }
+    if (addedSince !== undefined) {
+      constraints.push({
+        filter: 'added_since',
+        where: { sql: 'f.added >= ?', value: addedSince },
+      });
+    }
+    if (minEpisodes !== undefined) {
+      constraints.push({
+        filter: 'min_episodes',
+        where: { sql: 'f.episodes >= ?', value: minEpisodes },
+      });
+    }
+    return constraints;
+  }
+
+  #known() {
+    if (!this.#vocabulary) {
+      const rows = this.#store.all<{ kind: FacetKind; value: string }>(
+        'SELECT kind, value FROM facet',
+      );
+      const values = (kind: FacetKind) =>
+        rows.filter((row) => row.kind === kind).map((row) => row.value);
+      const languages = values('language');
+      this.#vocabulary = {
+        categories: new Set(values('category').map(categoryKey)),
+        languages: new Set(languages),
+        bases: new Set(languages.flatMap((language) => baseLanguage(language) ?? [])),
+      };
+    }
+    return this.#vocabulary;
+  }
+
+  /** Shows in any of the categories. A name the catalog does not hold whole needs all of its words. */
+  #categories(field: string, names: readonly string[]): string {
+    const { categories } = this.#known();
+    const alternatives = names.map((name) => {
+      if (categories.has(categoryKey(name))) return fts5String(categoryTag(name));
+      const words = name
+        .toLowerCase()
+        .split(/[^\p{L}\p{N}]+/u)
+        .filter((word) => word && word !== 'and' && word !== 'for')
+        .map((word) => CATEGORY_WORDS.get(word) ?? word);
+      const unknown = words.find((word) => !categories.has(word));
+      if (words.length === 0 || unknown !== undefined) {
+        throw validationError(
+          words.length > 1
+            ? `${field} holds "${name}", which needs the category "${unknown}", and no show in the catalog has that one.`
+            : `${field} holds "${name}", and no show in the catalog has that category.`,
+          { reason: 'unknown_filter_value', field, value: name },
+        );
+      }
+      return fts5All(words.map((word) => fts5String(categoryTag(word))));
+    });
+    return tagged(`(${fts5Any(alternatives)})`);
+  }
+
+  #languages(values: readonly string[]): string {
+    const { bases, languages } = this.#known();
+    const alternatives = values.map((value) => {
+      const language = normalizeLanguage(value);
+      if (!languages.has(language) && !bases.has(language)) {
+        throw validationError(
+          `languages holds "${value}", and no show in the catalog has that language tag.`,
+          { reason: 'unknown_filter_value', field: 'languages', value },
+        );
+      }
+      return fts5String(languageTag(language));
+    });
+    return tagged(`(${fts5Any(alternatives)})`);
+  }
+
+  #count(set: MatchSet, range?: Range): number {
+    const { sql, params } = fromWhere(set, range);
+    return this.#store.get<{ n: number }>(`SELECT count(*) AS n ${sql}`, ...params).n;
+  }
+
+  /** Positions in the default order, which is the index's own: no statement here sorts. */
+  #positions(set: MatchSet, { limit, offset }: PageRequest, range?: Range): number[] {
+    if (limit === 0) return [];
+    const { sql, params } = fromWhere(set, range);
+    return this.#store
+      .all<{ pos: number }>(
+        `SELECT ${set.pos} AS pos ${sql} ORDER BY ${set.pos} LIMIT ? OFFSET ?`,
+        ...params,
+        limit,
+        offset,
+      )
+      .map(({ pos }) => pos);
+  }
+
+  #sortedPage(
+    constraints: readonly Constraint[],
+    column: (typeof SORT_COLUMNS)[keyof typeof SORT_COLUMNS],
+    { limit, offset }: PageRequest,
+  ): number[] {
+    const set = matchSet(constraints, true);
+    const { sql, params } = fromWhere(set);
+    return this.#store
+      .all<{ pos: number }>(
+        `SELECT f.pos AS pos ${sql} ORDER BY f.${column} DESC, f.pos LIMIT ? OFFSET ?`,
+        ...params,
+        limit,
+        offset,
+      )
+      .map(({ pos }) => pos);
+  }
+
+  /** The default order: exact titles, then the shows named for the query and those that describe it, in turns. */
+  #bestPage(
+    request: SearchRequest,
+    constraints: readonly Constraint[],
+    total: number,
+    { checkpoint }: SearchControls,
+  ): number[] {
+    const { limit, offset, query, searchIn } = request;
+    const set = matchSet(constraints);
+    const pinned = this.#pinnedTitles(request, set);
+    const page = pinned.slice(offset, offset + limit);
+    const unpinned = total - pinned.length;
+    const rest = { limit: limit - page.length, offset: Math.max(0, offset - pinned.length) };
+    if (rest.limit === 0 || rest.offset >= unpinned) return page;
+    checkpoint();
+    const inNames =
+      query && searchIn === 'all'
+        ? toFts5({ groups: query.groups, excluded: [] }, 'title author').require
+        : undefined;
+    page.push(
+      ...(inNames === undefined
+        ? this.#positions(set, rest, { except: pinned })
+        : this.#alternatingPage(constraints, inNames, rest, unpinned, pinned, checkpoint)),
+    );
+    return page;
+  }
+
+  /**
+   * Matching shows whose whole title is the query, unless so many shows share that title
+   * that it is generic. The limit counts every show, the filtered ones included.
+   */
+  #pinnedTitles({ query, searchIn }: SearchRequest, set: MatchSet): number[] {
+    const title = query?.title;
+    if (title === undefined || searchIn === 'author') return [];
+    const sharing = this.#sharing(title);
+    if (sharing.length > MAX_PINNED_TITLES) return [];
+    return sharing
+      .map(({ pos }) => pos)
+      .filter((pos) => this.#count(set, { from: pos, to: pos }) > 0);
+  }
+
+  /** Shows with this `titleKey`, at most one more than may be pinned. */
+  #sharing(title: string): { pos: number; title: string }[] {
+    return this.#store
+      .all<{ pos: number; title: string }>(
+        'SELECT pos, title FROM show WHERE title_hash = ? ORDER BY pos LIMIT ?',
+        titleHash(title),
+        MAX_PINNED_TITLES + 1,
+      )
+      .filter((show) => titleKey(show.title) === title);
+  }
+
+  /**
+   * A page in which two lists take turns, each in the default order: shows with every term in the
+   * title or author, which go first, and the other matches. Once one list is used up, the rest of
+   * the other follows. One list ranked by popularity alone buries the shows named for a subject
+   * under famous ones that mention it, and names first would bury the famous ones that are about it.
+   * @param total Matches outside `except`.
+   */
+  #alternatingPage(
+    constraints: readonly Constraint[],
+    inNames: string,
+    { limit, offset }: PageRequest,
+    total: number,
+    except: readonly number[],
+    checkpoint: Checkpoint,
+  ): number[] {
+    /** A show with every term in two of the columns has it in the three, so `inNames` replaces the query. */
+    const named = matchSet(
+      constraints.map((constraint) =>
+        constraint.filter === 'query' ? { filter: 'query', require: inNames } : constraint,
+      ),
+    );
+    const others = matchSet([...constraints, { filter: 'query', exclude: inNames }]);
+    const namedTotal = this.#count(named, { except });
+    /** How many of the first `places` places go to a show named for the query. */
+    const namedAmong = (places: number) =>
+      Math.max(places - (total - namedTotal), Math.min(Math.ceil(places / 2), namedTotal));
+    const end = Math.min(offset + limit, total);
+    const read = (set: MatchSet, from: number, to: number) => {
+      checkpoint();
+      return this.#positions(set, { limit: to - from, offset: from }, { except }).values();
+    };
+    const nextNamed = read(named, namedAmong(offset), namedAmong(end));
+    const nextOther = read(others, offset - namedAmong(offset), end - namedAmong(end));
+    return Array.from({ length: end - offset }, (_, i) => {
+      const place = offset + i;
+      return namedAmong(place + 1) > namedAmong(place) ? nextNamed : nextOther;
+    }).flatMap((list) => list.next().value ?? []);
+  }
+
+  /** Up to 40 more counts, so it is given up whole once the call has no time left for it. */
+  #explain(
+    { query, searchIn }: SearchRequest,
+    constraints: readonly Constraint[],
+    { checkpoint, hasTimeToExplain }: SearchControls,
+  ): NoMatch | undefined {
+    const columns = SEARCH_COLUMNS[searchIn];
+    const words = [...new Set(query?.groups.flat())].map((term) => ({
+      word: displayTerm(term),
+      constraints: [
+        { filter: 'query', ...toFts5({ groups: [[term]], excluded: [] }, columns) },
+      ] as Constraint[],
+    }));
+    const filters = constraints
+      .filter(({ filter }) => filter !== 'query')
+      .map((dropped) => ({
+        filter: dropped.filter,
+        constraints: constraints.filter((constraint) => constraint !== dropped),
+      }));
+    if (query && searchIn !== 'all') {
+      filters.push({
+        filter: 'search_in',
+        constraints: constraints.map((constraint) =>
+          constraint.filter === 'query'
+            ? {
+                filter: 'query',
+                ...toFts5({ groups: query.groups, excluded: [] }, SEARCH_COLUMNS.all),
+              }
+            : constraint,
+        ),
+      });
+    }
+    const report: NoMatch = { words: [], without_filter: [] };
+    for (const { word, constraints: alone } of words) {
+      checkpoint();
+      if (!hasTimeToExplain()) return;
+      report.words.push({ word, matches: this.#count(matchSet(alone)) });
+    }
+    for (const { filter, constraints: remaining } of filters) {
+      checkpoint();
+      if (!hasTimeToExplain()) return;
+      report.without_filter.push({ filter, matches: this.#count(matchSet(remaining)) });
+    }
+    return hasTimeToExplain() ? report : undefined;
+  }
+}

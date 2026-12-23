@@ -17,6 +17,7 @@ import {
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { CatalogService } from '@/services/catalog/catalog-service.js';
+import { SCHEMA_VERSION } from '@/services/catalog/schema.js';
 import type { ShowReference } from '@/services/catalog/show-reference.js';
 import { openSqlite } from '@/services/catalog/sqlite.js';
 import {
@@ -168,11 +169,11 @@ describe('a store', () => {
 });
 
 describe('without a store', () => {
-  it.each(queries)('%s fails, and starts no worker', async (_name, ask) => {
+  it.each(queries)('%s fails, once a worker has looked for a build', async (_name, ask) => {
     const error = await rejectionOf(ask(start()));
     expect(error).toBeInstanceOf(McpError);
     expect(error).toMatchObject(notReady);
-    expect(catalogWorkers.threads).toHaveLength(0);
+    expect(catalogWorkers.threads).toHaveLength(1);
   });
 
   it('there is still a status, and the first build to finish is seen at once', async () => {
@@ -190,16 +191,53 @@ describe('without a store', () => {
     });
   });
 
+  const absent = '00000000.sqlite';
   it.each([
-    ['is of another version', { schema: 2 }],
     ['holds no show', { shows: 0 }],
-    ['is not there', { file: 'catalog-2026-12-19-00000000.sqlite' }],
+    ['is not there', { file: `catalog-2026-12-19-${absent}` }],
+    ['is of another version and not there', { file: `catalog-2026-12-19-${absent}`, schema: 1 }],
   ])('counts one that %s', async (_name, change) => {
     const { pointer } = await install();
     writePointer(dataDir, { ...pointer, ...change });
     const service = start();
-    expect(await rejectionOf(service.lookup([feed(201)], patient))).toMatchObject(notReady);
+    expect(await rejectionOf(service.lookup([feed(201)], patient))).toMatchObject({
+      ...notReady,
+      message: 'No complete podcast catalog is available on this server yet.',
+    });
     await expect(service.status(patient)).resolves.toEqual({ build: { build: 'none' } });
+  });
+
+  it.each([
+    ['an older', SCHEMA_VERSION - 1],
+    ['a newer', SCHEMA_VERSION + 1],
+  ])('says of one built for %s version that it has to be built again', async (_name, schema) => {
+    const { pointer } = await install();
+    const otherVersion = { ...pointer, schema };
+    writePointer(dataDir, otherVersion);
+    const service = start();
+    const error = await rejectionOf(service.lookup([feed(201)], patient));
+    expect(error).toMatchObject({
+      ...notReady,
+      message:
+        'The podcast catalog on this server was built for another version of it and has to be built again.',
+    });
+    expect(error).not.toHaveProperty('data.recovery');
+    await expect(service.status(patient)).resolves.toEqual({
+      build: { build: 'none' },
+      otherVersion,
+    });
+    // A build that runs or stopped says more. One that finishes is seen at once.
+    const lock = acquireBuildLock(dataDir);
+    writeBuildState(dataDir, { step: 'loading', started_at: '2026-12-22T06:00:00.000Z' });
+    const running = await rejectionOf(service.lookup([feed(201)], patient));
+    expect(running).toMatchObject({ ...notReady, message: /still being built/ });
+    lock?.release();
+    const failed = await rejectionOf(service.lookup([feed(201)], patient));
+    expect(failed).toMatchObject({ ...notReady, message: /last build stopped at the step/ });
+    await install();
+    await expect(service.lookup([feed(201)], patient)).resolves.toMatchObject({
+      result: [{ found: true }],
+    });
   });
 });
 

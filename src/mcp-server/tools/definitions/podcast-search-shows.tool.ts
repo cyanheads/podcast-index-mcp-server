@@ -6,11 +6,11 @@
 import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
-import type { NoMatch } from '@/services/catalog/catalog-queries.js';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
+import type { NoMatch } from '@/services/catalog/show-search.js';
 import { displayTerm } from '@/services/text/normalize.js';
 import { type ParsedQuery, parseQuery } from '@/services/text/query-parser.js';
-import { readDateInput } from '../date-input.js';
+import { parseDateInput, readDateInput } from '../date-input.js';
 import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
 import {
   joinNotices,
@@ -37,6 +37,42 @@ const present = (values: readonly string[] | undefined) =>
 
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(' and ');
 
+/** Whether a start date is later than the day of the snapshot. */
+const isPast = (startDate: number | undefined, snapshotDate: string) =>
+  (startDate ?? 0) > (parseDateInput(snapshotDate, 'end') ?? Number.POSITIVE_INFINITY);
+
+/**
+ * Says so when a start date is past the snapshot. The catalog holds nothing that new, so an empty
+ * result would otherwise read as no show having published since.
+ */
+function pastSnapshotNotice(
+  dates: Readonly<Record<string, number | undefined>>,
+  snapshotDate: string,
+): string | undefined {
+  const late = Object.keys(dates).filter((field) => isPast(dates[field], snapshotDate));
+  if (late.length === 0) return;
+  return `${late.join(' and ')} ${late.length === 1 ? 'is' : 'are'} later than the catalog snapshot of ${snapshotDate}, which holds nothing newer. Use a date up to then; for what shows have published since, call podcast_list_episodes, which reads their feeds live.`;
+}
+
+/** The filter whose removal finds the most. */
+const widestChange = ({ without_filter: changes }: NoMatch) =>
+  changes.toSorted((a, b) => b.matches - a.matches)[0];
+
+/**
+ * Says that `published_since` can leave out a show that still publishes, and how to check one.
+ * Nothing when it left out no show, since the search finds none without it either.
+ */
+function publishedSinceNotice(noMatch: NoMatch | undefined): string | undefined {
+  const leftOut = noMatch?.without_filter.find(({ filter }) => filter === 'published_since');
+  if (leftOut?.matches === 0) return;
+  if (noMatch && widestChange(noMatch) === leftOut) {
+    return leftOut?.matches === 1
+      ? 'newest_episode can be months old, so podcast_list_episodes with limit 1 and the feed_id shows whether it still publishes.'
+      : 'newest_episode can be months old, so podcast_list_episodes with limit 1 and their feed_id values shows which still publish.';
+  }
+  return 'published_since can leave out shows that still publish, as newest_episode can be months old. To check one, find it without published_since and send its feed_id to podcast_list_episodes with limit 1.';
+}
+
 /** Why nothing matched, and the one change that would find the most. */
 function zeroNotice(
   query: ParsedQuery | undefined,
@@ -44,7 +80,7 @@ function zeroNotice(
   noMatch: NoMatch | undefined,
 ): string {
   if (!noMatch) return 'No show matches. Leave out a word or a filter and search again.';
-  const best = noMatch.without_filter.toSorted((a, b) => b.matches - a.matches)[0];
+  const best = widestChange(noMatch);
   const found =
     best && best.matches > 0
       ? `${plural(best.matches, 'show')} ${best.matches === 1 ? 'matches' : 'match'}`
@@ -73,7 +109,7 @@ function zeroNotice(
 export const podcastSearchShows = tool(NAME, {
   title: 'Search Podcasts',
   description:
-    'Find podcasts by words in their title, author and description, by filters, or both. With no query it browses, so categories plus published_since lists active shows in a category. Default order puts an exact title first, then ranks by popularity tier and how many podcasters recommend the show. A person’s name finds shows hosted by or about them; for guest appearances, or a show’s episodes about a subject, send their feed_id values as shows to podcast_list_episodes.',
+    'Find podcasts by words in their title, author and description, by filters, or both. With no query it browses, so categories plus published_since lists shows in a category with a recent episode. Default order puts an exact title first; then shows matching in title or author and shows matching only with their description take turns, each by popularity tier and how many podcasters recommend the show. A person’s name finds shows hosted by or about them; for guest appearances, or a show’s episodes about a subject, send their feed_id values as shows to podcast_list_episodes.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: false },
 
   input: z.object({
@@ -81,7 +117,7 @@ export const podcastSearchShows = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Words that must all match, ignoring case and accents. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: beekeeping OR "urban farming" -politics. Omit to browse.',
+        'Words that must all match, ignoring case and accents. Each matches only in the form typed: beekeeper does not find beekeepers, so join the forms with OR, and leave out words like "podcast". "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: beekeeping OR "urban farming" -politics. Omit to browse.',
       ),
     search_in: z
       .enum(['all', 'title', 'author'])
@@ -107,7 +143,7 @@ export const podcastSearchShows = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Newest episode on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. Use it for shows that still publish.',
+        'newest_episode on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. newest_episode can be months old, so some shows that still publish are left out.',
       ),
     added_since: z
       .string()
@@ -116,7 +152,7 @@ export const podcastSearchShows = tool(NAME, {
     min_episodes: wholeNumberSchema(1)
       .optional()
       .describe(
-        'At least this many episodes at the snapshot. Counts stop at 1,000 for most shows.',
+        'At least this episode_count, which can be months old and stops at 1,000 for most shows.',
       ),
     exclude_explicit: z
       .boolean()
@@ -126,7 +162,7 @@ export const podcastSearchShows = tool(NAME, {
       .enum(['best', 'newest_episode', 'recently_added', 'most_recommended'])
       .default('best')
       .describe(
-        'Order. "best" is the default order described above. For the others, ties go to the more popular show.',
+        'Order. "best" is the default order described above. For the others, ties go to the more popular show. "newest_episode" goes by that field, which can be months old.',
       ),
     limit: limitSchema({ default: 25, cap: MAX_LIMIT, noun: 'Shows per page' }),
     offset: offsetSchema('Shows to skip. Pass next_offset with the same query, filters and sort.'),
@@ -253,15 +289,23 @@ export const podcastSearchShows = tool(NAME, {
       ctx.signal,
     );
     const { shows, total, no_match: noMatch } = result;
+    const readAs = result.isTitle ? query?.asTitle : query;
     ctx.log.info('Searched the podcast catalog', { total, returned: shows.length, sort, offset });
 
     const next = offset + shows.length;
     const notice = joinNotices([
-      ...(query?.rereadings ?? []),
+      ...(readAs?.rereadings ?? []),
       limitNotice,
-      total === 0 ? zeroNotice(query, searchIn, noMatch) : undefined,
+      pastSnapshotNotice(
+        { published_since: publishedSince, added_since: addedSince },
+        snapshotDate,
+      ),
+      total === 0 ? zeroNotice(readAs, searchIn, noMatch) : undefined,
       total > 0 && shows.length === 0
         ? pastEndNotice(offset, total, limit, 'matching show')
+        : undefined,
+      publishedSince !== undefined && offset === 0 && !isPast(publishedSince, snapshotDate)
+        ? publishedSinceNotice(noMatch)
         : undefined,
     ]);
     if (notice) ctx.enrich.notice(notice);

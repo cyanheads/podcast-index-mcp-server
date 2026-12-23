@@ -6,7 +6,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import type { SearchField, SearchSort } from '@/services/catalog/catalog-queries.js';
+import type { SearchField, SearchSort } from '@/services/catalog/show-search.js';
 import { type ModelSearch, NEW_YEAR } from '../../helpers/catalog-model.js';
 import { type OpenCatalog, openCatalog, type SearchOptions } from '../../helpers/open-catalog.js';
 import {
@@ -181,6 +181,53 @@ describe('pinned titles', () => {
   });
 });
 
+describe('the default order', () => {
+  const recommender = { popularityScore: 0, title: 'Critic', description: 'Reviews.' };
+  const famous = { popularityScore: 9, description: 'Crime, science and beekeeping.' };
+  const shows = [
+    // Named for the subject.
+    sourceShow({ id: 3_001, title: 'Beekeeping Today', popularityScore: 9 }),
+    sourceShow({ id: 3_002, title: 'Beekeeping at Home', popularityScore: 5 }),
+    sourceShow({ id: 3_003, title: 'Studio Talk', itunesAuthor: 'Beekeeping Guild' }),
+    // Famous, and only described with it.
+    sourceShow({ ...famous, id: 3_101, title: 'Morning Quiz' }),
+    sourceShow({ ...famous, id: 3_102, title: 'Evening Quiz' }),
+    sourceShow({ ...famous, id: 3_103, title: 'Late Quiz', popularityScore: 8 }),
+    sourceShow({ ...famous, id: 3_104, title: 'Old Quiz', popularityScore: 7 }),
+    sourceShow({ ...recommender, id: 3_201, itunesAuthor: 'Ada Quill' }),
+    sourceShow({ ...recommender, id: 3_202, itunesAuthor: 'Cy Marrow' }),
+  ];
+  const recommendations = [
+    { feedId: 3_101, sources: [{ feedId: 3_201 }, { feedId: 3_202 }] },
+    { feedId: 3_102, sources: [{ feedId: 3_201 }] },
+  ];
+  let catalog: OpenCatalog;
+  beforeAll(async () => {
+    catalog = await openCatalog(afterAll, { shows, recommendations });
+  });
+
+  it('lets shows named for the query and shows that only mention it take turns', () => {
+    expect(catalog.searchIds({ query: 'beekeeping' })).toEqual([
+      3_001, 3_101, 3_002, 3_102, 3_003, 3_103, 3_104,
+    ]);
+  });
+
+  it('goes on with one list when the other is used up', () => {
+    expect(catalog.searchIds({ query: 'beekeeping', limit: 3, offset: 4 })).toEqual([
+      3_003, 3_103, 3_104,
+    ]);
+    // Only one of the famous shows was left in, so the named ones run on.
+    const query = 'beekeeping -evening -late -old';
+    expect(catalog.searchIds({ query })).toEqual([3_001, 3_101, 3_002, 3_003]);
+  });
+
+  it('is one list when only titles are searched', () => {
+    expect(catalog.searchIds({ query: 'quiz', searchIn: 'title' })).toEqual([
+      3_101, 3_102, 3_103, 3_104,
+    ]);
+  });
+});
+
 describe('a title that many shows share', () => {
   const titled = (count: number, first: number, title: string) =>
     Array.from({ length: count }, (_, i) =>
@@ -203,15 +250,15 @@ describe('a title that many shows share', () => {
     expect(found.at(-1)).toBe(2_201);
   });
 
-  it('is generic for 26, so the more popular show leads', () => {
+  it('is generic for 26, so a show that only mentions it has the second place', () => {
     const found = catalog.searchIds({ query: 'podcast' });
     expect(found).toHaveLength(27);
-    expect(found.slice(0, 2)).toEqual([2_201, 2_126]);
+    expect(found.slice(0, 2)).toEqual([2_126, 2_201]);
   });
 
   it('stays generic when a filter leaves 25 of them', () => {
     const found = catalog.searchIds({ query: 'podcast', excludeExplicit: true });
     expect(found).toHaveLength(26);
-    expect(found[0]).toBe(2_201);
+    expect(found[1]).toBe(2_201);
   });
 });

@@ -3,19 +3,18 @@
  * pass. Only the elements named in {@link ITEM_FIELDS} and {@link FEED_FIELDS}
  * are ever buffered, so an owner's or author's contact details cannot reach a
  * cache, a result, a log or an error.
- * @module src/services/feeds/feed-parser
+ * @module services/feeds/feed-parser
  */
 
 import { hash } from 'node:crypto';
 import { decodeXML, escapeText } from 'entities';
 import { type Handler, Parser } from 'htmlparser2';
-import { HTML_ELEMENTS } from '@/services/text/html.js';
+import { HTML_ELEMENTS, oneLine } from '@/services/text/html.js';
 import { httpUrl } from '@/services/text/http-url.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 import { TooLargeError } from '@/services/text/too-large-error.js';
 import { parseDate, parseSeconds } from './dates.js';
-import { oneLine } from './decode.js';
 import {
   type Audio,
   type Chapter,

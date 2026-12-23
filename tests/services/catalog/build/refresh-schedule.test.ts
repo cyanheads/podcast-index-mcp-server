@@ -16,6 +16,7 @@ import {
   type RefreshSchedule,
   startRefreshSchedule,
 } from '@/services/catalog/build/refresh-schedule.js';
+import { SCHEMA_VERSION } from '@/services/catalog/schema.js';
 import { storePaths, writeBuildState, writePointer } from '@/services/catalog/store-files.js';
 import { temporaryDirectory } from '../../../helpers/temporary-directory.js';
 
@@ -71,12 +72,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-/** Puts a store in place, so that nothing has to be built right away. */
-function haveStore(): void {
+/** Puts a store in place. One of the server's own version needs nothing built right away. */
+function haveStore(schema = SCHEMA_VERSION): void {
   const file = 'catalog-2026-12-19-0a1b2c3d.sqlite';
   writeFileSync(join(dataDir, file), '');
   writePointer(dataDir, {
-    schema: 1,
+    schema,
     file,
     snapshot_date: '2026-12-19',
     shows: 200,
@@ -175,11 +176,25 @@ describe('the log', () => {
     const [level, message, context] = aboutBuilds().at(-1) ?? [];
     expect([level, message]).toEqual([
       'error',
-      'Catalog build failed. The catalog in use is unchanged.',
+      'Catalog build failed. There is still no catalog this version can read.',
     ]);
     expect(JSON.stringify(context)).toContain(
       '"code":1,"signal":null,"step":"downloading","reason":"The archive download ended at 1 of 2 bytes."',
     );
+  });
+
+  it.each([
+    ['of this version', SCHEMA_VERSION, 'The catalog in use is unchanged.'],
+    ['of another', SCHEMA_VERSION - 1, 'There is still no catalog this version can read.'],
+  ])('says what a failed build leaves behind a catalog %s', async (_name, schema, left) => {
+    haveStore(schema);
+    await start();
+    // Only a catalog that cannot be read is built again right away.
+    expect(builds).toHaveLength(schema === SCHEMA_VERSION ? 0 : 1);
+    if (builds.length === 0) await nextDay();
+    builds[0]?.end(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(aboutBuilds().at(-1)?.[1]).toBe(`Catalog build failed. ${left}`);
   });
 
   it('says that a build was killed', async () => {

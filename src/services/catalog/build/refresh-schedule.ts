@@ -49,7 +49,9 @@ export async function startRefreshSchedule({
       else if (!stopping) {
         const state = readBuildState(dataDir);
         logger.error(
-          'Catalog build failed. The catalog in use is unchanged.',
+          findReadyStore(dataDir)
+            ? 'Catalog build failed. The catalog in use is unchanged.'
+            : 'Catalog build failed. There is still no catalog this version can read.',
           withExtra(context, { code, signal, step: state?.step, reason: state?.error }),
         );
       }

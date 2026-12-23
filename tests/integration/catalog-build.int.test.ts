@@ -266,7 +266,7 @@ it('Bun and Node build the same store from the same archive', async () => {
       expect(await outcomeOf(build)).toMatchObject({ outcome: 'built', pointer: { shows: 200 } });
       const db = openSqlite(findReadyStore(directory)?.path ?? '', { readonly: true });
       try {
-        const tables = ['show', 'facts', 'rank_group', 'url_key', 'recommendation', 'lookalike'];
+        const tables = ['show', 'facts', 'url_key', 'recommendation', 'lookalike'];
         const rows = [...tables, 'facet', 'meta'].map((table) => [
           table,
           db.prepare(`SELECT * FROM ${table} ORDER BY 1, 2`).all(),

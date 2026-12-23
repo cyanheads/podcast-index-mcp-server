@@ -91,9 +91,9 @@ function address(line: Line, label: string, from: 'images' | 'links'): string | 
 function readShow(title: Line, reader: Reader): Fields {
   const [facts, ratings, ids, links, artwork, ...more] = reader.lines();
   if (!links || !artwork || !ids) throw new Error(`A show with too few lines: ${title.text}`);
-  const { author, episodes, newest, oldest, added } = read(
+  const { author, episodes, newest, oldest, asOf, added } = read(
     facts,
-    /^Feed ID \d+ \| By (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given), oldest (?<oldest>\S+|not given) \| Added (?<added>\S+|not given)$/,
+    /^Feed ID \d+ \| By (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given), oldest (?<oldest>\S+|not given), as of (?<asOf>\S+|not given) \| Added (?<added>\S+|not given)$/,
   );
   const { popularity, recommended, explicit, language, categories } = read(
     ratings,
@@ -129,6 +129,7 @@ function readShow(title: Line, reader: Reader): Fields {
     episode_count: number(episodes),
     newest_episode: unlessNotGiven(newest),
     oldest_episode: unlessNotGiven(oldest),
+    episodes_as_of: unlessNotGiven(asOf),
     added: unlessNotGiven(added),
     popularity: number(popularity),
     recommended_by: number(recommended),
@@ -200,15 +201,16 @@ export function readLookups(blocks: readonly Block[]): Fields {
       ...(others && {
         other_match_count: number(read(others, /: (?<count>[\d,]+)$/).count),
         other_matches: reader.items().map((line) => {
-          const { author, newest } = read(
+          const { author, newest, asOf } = read(
             line,
-            /\(feed \d+\) by (?<author>.*) \| newest (?<newest>\S+|not given)$/,
+            /\(feed \d+\) by (?<author>.*) \| newest (?<newest>\S+|not given), as of (?<asOf>\S+|not given)$/,
           );
           return {
             feed_id: number(line.codes[0]),
             title: given(line.bold[0]),
             author: given(author),
             newest_episode: unlessNotGiven(newest),
+            episodes_as_of: unlessNotGiven(asOf),
           };
         }),
       }),
@@ -221,20 +223,21 @@ export function readLookups(blocks: readonly Block[]): Fields {
 /** A connected show, and what its list adds after the categories. */
 function readRelatedShow(line: Line): { details: string; show: Fields } {
   const [title = ''] = line.bold;
-  const { author, episodes, newest, popularity, recommended, language, categories, details } = read(
+  const { author, episodes, newest, asOf, popularity, recommended, ...rest } = read(
     { ...line, text: line.text.slice(title.length) },
-    /^ \(feed \d+\) by (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given) \| Popularity tier (?<popularity>\d+) \| Recommended by (?<recommended>[\d,]+) \| Language: (?<language>.*) \| Categories: (?<categories>.*?)(?: \| (?<details>(?:Shared recommenders|Added) .*))?$/,
+    /^ \(feed \d+\) by (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given), as of (?<asOf>\S+|not given) \| Popularity tier (?<popularity>\d+) \| Recommended by (?<recommended>[\d,]+) \| Language: (?<language>.*) \| Categories: (?<categories>.*?)(?: \| (?<details>(?:Shared recommenders|Added) .*))?$/,
   );
   return {
-    details: details ?? '',
+    details: rest.details ?? '',
     show: {
       feed_id: number(line.codes[0]),
       title: given(title),
       author: given(author),
-      language: given(language),
-      categories: listed(categories),
+      language: given(rest.language),
+      categories: listed(rest.categories),
       episode_count: number(episodes),
       newest_episode: unlessNotGiven(newest),
+      episodes_as_of: unlessNotGiven(asOf),
       popularity: number(popularity),
       recommended_by: number(recommended),
     },
@@ -362,7 +365,7 @@ export function readReference(blocks: readonly Block[]): Fields {
       ready: said.get('Ready') === 'yes',
       snapshot_date: unless('none', 'Catalog snapshot'),
       shows: number(unless('none', 'Shows')),
-      built_at: unless('never', 'Built at'),
+      built_at: unless('none', 'Built at'),
       build: said.get('Build'),
       build_step: said.get('Build step'),
       build_started_at: said.get('Build started at'),

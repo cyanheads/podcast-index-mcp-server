@@ -2,7 +2,7 @@
  * @fileoverview Feed dates and times of day. `Date.parse` accepts different
  * strings on different engines, so dates are read here. What cannot be read is
  * `undefined`, never a default.
- * @module src/services/feeds/dates
+ * @module services/feeds/dates
  */
 
 const MONTHS = 'jan feb mar apr may jun jul aug sep oct nov dec'.split(' ');

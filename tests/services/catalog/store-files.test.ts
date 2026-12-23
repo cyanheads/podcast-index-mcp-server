@@ -18,11 +18,13 @@ import {
 import { join } from 'node:path';
 import { z } from '@cyanheads/mcp-ts-core';
 import { beforeEach, describe, expect, it, onTestFinished } from 'vitest';
+import { SCHEMA_VERSION } from '@/services/catalog/schema.js';
 import {
   acquireBuildLock,
   BUILD_STEPS,
   type BuildLock,
   clearBuildState,
+  findOtherVersionStore,
   findReadyStore,
   isBuildRunning,
   readBuildState,
@@ -43,7 +45,7 @@ beforeEach(() => {
 });
 
 const pointer: StorePointer = {
-  schema: 1,
+  schema: SCHEMA_VERSION,
   file: 'catalog-2026-12-19-0a1b2c3d.sqlite',
   snapshot_date: '2026-12-19',
   shows: 200,
@@ -116,14 +118,29 @@ describe('current.json', () => {
   });
 
   it.each([
-    ['another schema version', { schema: 2 }],
-    ['an older schema version', { schema: 0 }],
+    ['a newer schema version', { schema: SCHEMA_VERSION + 1 }],
+    ['an older schema version', { schema: SCHEMA_VERSION - 1 }],
     ['no shows', { shows: 0 }],
   ])('is readable but makes nothing ready with %s', (_name, change) => {
     writeFileSync(join(dataDir, pointer.file), '');
     writePointer(dataDir, { ...pointer, ...change });
     expect(readPointer(dataDir)).toEqual({ ...pointer, ...change });
     expect(findReadyStore(dataDir)).toBeUndefined();
+  });
+
+  it('names a store built for another version, older or newer, while its file and its shows are there', () => {
+    expect(findOtherVersionStore(dataDir)).toBeUndefined();
+    writePointer(dataDir, { ...pointer, schema: SCHEMA_VERSION - 1 });
+    expect(findOtherVersionStore(dataDir)).toBeUndefined();
+    writeFileSync(join(dataDir, pointer.file), '');
+    for (const schema of [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1]) {
+      writePointer(dataDir, { ...pointer, schema });
+      expect(findOtherVersionStore(dataDir), `${schema}`).toEqual({ ...pointer, schema });
+      writePointer(dataDir, { ...pointer, schema, shows: 0 });
+      expect(findOtherVersionStore(dataDir), `${schema}`).toBeUndefined();
+    }
+    writePointer(dataDir, pointer);
+    expect(findOtherVersionStore(dataDir)).toBeUndefined();
   });
 
   it('makes nothing ready when the store is gone, or there is no pointer or directory', () => {

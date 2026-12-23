@@ -53,7 +53,7 @@ export function checkStore(
     const smallest = Math.max(minimumShows, Math.ceil(previousShows * SMALLEST_SHARE_OF_PREVIOUS));
     if (shows < smallest) {
       throw serviceUnavailable(
-        `The downloaded catalog holds only ${shows} shows, and at least ${smallest} were expected, so the upload is probably incomplete. The catalog in use was kept. Try again later.`,
+        `The downloaded catalog holds only ${shows} shows, and at least ${smallest} were expected, so the upload is probably incomplete. It was not put in use. Try again later.`,
         { reason: 'source_too_small' },
       );
     }

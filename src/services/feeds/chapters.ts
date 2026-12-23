@@ -1,11 +1,12 @@
 /**
  * @fileoverview Reads the Podcasting 2.0 JSON chapters file.
- * @module src/services/feeds/chapters
+ * @module services/feeds/chapters
  */
 
+import { oneLine } from '@/services/text/html.js';
 import { httpUrl } from '@/services/text/http-url.js';
 import { parseSeconds } from './dates.js';
-import { isRecord, oneLine } from './decode.js';
+import { isRecord } from './decode.js';
 import type { Chapter, ChaptersParseResult } from './types.js';
 
 /**

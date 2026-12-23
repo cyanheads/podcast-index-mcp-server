@@ -6,7 +6,7 @@
 
 import { decodeHTMLStrict } from 'entities';
 import { Tokenizer } from 'htmlparser2';
-import { cleanLines } from './normalize.js';
+import { cleanLines, collapseWhitespace } from './normalize.js';
 
 /** Line breaks a block element puts before and after itself: 1 starts a line, 2 a paragraph. */
 export const BLOCK_BREAKS: ReadonlyMap<string, 1 | 2> = new Map([
@@ -51,6 +51,11 @@ export function isHtml(text: string): boolean {
 /** `text` with its entities decoded. They can stand for control characters, which are dropped only now. */
 export function decodeText(text: string): string {
   return cleanLines(decodeHTMLStrict(text));
+}
+
+/** `text` as a single trimmed line, with any HTML entity left in it decoded. */
+export function oneLine(text: string): string {
+  return collapseWhitespace(text.includes('&') ? decodeHTMLStrict(text) : text);
 }
 
 /** What {@link scanHtml} reports. Names are lowercase, and entities are decoded. */

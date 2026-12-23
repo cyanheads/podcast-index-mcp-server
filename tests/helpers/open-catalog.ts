@@ -5,12 +5,12 @@
  */
 
 import { join } from 'node:path';
-import {
-  CatalogQueries,
-  type SearchControls,
-  type SearchRequest,
-  type SearchResult,
-} from '@/services/catalog/catalog-queries.js';
+import { CatalogQueries } from '@/services/catalog/catalog-queries.js';
+import type {
+  SearchControls,
+  SearchRequest,
+  SearchResult,
+} from '@/services/catalog/show-search.js';
 import { openSqlite, type SqliteDatabase } from '@/services/catalog/sqlite.js';
 import { parseQuery } from '@/services/text/query-parser.js';
 import { CatalogModel, type ModelSources } from './catalog-model.js';

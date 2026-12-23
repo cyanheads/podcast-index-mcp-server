@@ -10,15 +10,15 @@ import {
   foldKey,
   hash48,
   isSearchable,
-  joinApostrophes,
-  normalizeText,
+  nameSpellings,
+  titleKey,
 } from '@/services/text/normalize.js';
 
 /**
  * Raise on any change to the tables, the tags, a function below, or the text folding and language
  * normalizing they rest on (`services/text/`): a store of another version is not opened.
  */
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 
 /** Tables only. {@link CREATE_INDEXES} follows once the rows are in. */
 export const CREATE_TABLES = `
@@ -26,9 +26,9 @@ export const CREATE_TABLES = `
 CREATE TABLE show(pos INTEGER PRIMARY KEY, feed_id INTEGER NOT NULL, title TEXT, author TEXT, description TEXT,
   website TEXT, feed_url TEXT NOT NULL, original_url TEXT, image_url TEXT, guid BLOB, apple_id INTEGER,
   language TEXT, categories TEXT, title_hash INTEGER);
-CREATE TABLE facts(pos INTEGER PRIMARY KEY, newest INTEGER, oldest INTEGER, added INTEGER,
+-- newest, oldest and episodes hold as of as_of: when Podcast Index last stored the feed's episodes.
+CREATE TABLE facts(pos INTEGER PRIMARY KEY, newest INTEGER, oldest INTEGER, added INTEGER, as_of INTEGER,
   episodes INTEGER NOT NULL, popularity INTEGER NOT NULL, recommended_by INTEGER NOT NULL, explicit INTEGER NOT NULL);
-CREATE TABLE rank_group(first INTEGER PRIMARY KEY, last INTEGER NOT NULL, popularity INTEGER NOT NULL, recommended_by INTEGER NOT NULL);
 CREATE TABLE url_key(hash INTEGER NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY(hash, pos)) WITHOUT ROWID;
 CREATE TABLE recommendation(target INTEGER NOT NULL, source INTEGER NOT NULL, author INTEGER NOT NULL, PRIMARY KEY(target, source)) WITHOUT ROWID;
 -- The source names a as the likely original. a_is_original is 0 where the dates of the two shows speak against that.
@@ -65,7 +65,7 @@ export const LOOKALIKE_LABELS = [
 ] as const;
 export type LookalikeLabel = (typeof LOOKALIKE_LABELS)[number];
 
-/** Popularity as the default order and `rank_group` see it. One show holds 29 and would otherwise lead every list. */
+/** Popularity as the default order sees it. One show holds 29 and would otherwise lead every list. */
 export const MAX_RANKED_POPULARITY = 9;
 
 /** `show.categories` as a list. */
@@ -84,20 +84,17 @@ export function categoryKey(category: string): string {
 }
 
 /**
- * Stands between the two spellings of a name, so that no phrase runs from one into the other. A
+ * Stands between the spellings of a name, so that no phrase runs from one into the next. A
  * private-use character: FTS5 takes it for a word, and folding drops it from every query.
  */
 const SPELLING_BREAK = '\u{e000}';
 
 /**
- * The `title` or `author` column of `search`. An apostrophe splits a word, so `It's` is the words
- * `it` and `s`. A name that has one is followed by the same name without it, for people who type `its`.
+ * The `title` or `author` column of `search`: a name in every spelling people search for, the one as
+ * written first. `It's` is held as `it s` and `its`, and `Bees & Wax` as `bees wax` and `bees and wax`.
  */
 export function searchableName(name: string): string {
-  const joined = joinApostrophes(name);
-  return joined === name
-    ? normalizeText(name)
-    : `${normalizeText(name)} ${SPELLING_BREAK} ${normalizeText(joined)}`;
+  return nameSpellings(name).join(` ${SPELLING_BREAK} `);
 }
 
 /** On every show, so an expression of only exclusions has something to exclude from. */
@@ -143,9 +140,9 @@ export function showTags(show: {
   return tags.join(' ');
 }
 
-/** `show.title_hash`: equal for titles that fold alike. `null` when nothing in the title can be matched. */
+/** `show.title_hash`: equal for titles with one {@link titleKey}. `null` for a title without a letter or digit. */
 export function titleHash(title: string): number | null {
-  return isSearchable(title) ? hash48(foldKey(title)) : null;
+  return isSearchable(title) ? hash48(titleKey(title)) : null;
 }
 
 /** `recommendation.author`: one number per recommending author, and per feed where the author is blank. */

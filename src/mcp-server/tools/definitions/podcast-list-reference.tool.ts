@@ -7,6 +7,7 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { type CatalogStatus, getCatalogService } from '@/services/catalog/catalog-service.js';
+import { APPLE_ID_LINKS } from '@/services/catalog/show-reference.js';
 import { BUILD_STEPS } from '@/services/catalog/store-files.js';
 import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
 import {
@@ -46,6 +47,11 @@ const IDENTIFIERS = [
     notes: 'Also id1584274529, or the number alone: 70,000,000 and up is read as an Apple ID.',
   },
   {
+    form: 'Share link with an Apple ID',
+    example: 'https://pod.link/1584274529',
+    notes: `${Array.from(APPLE_ID_LINKS, ([host, beforeId]) => `${host}${beforeId}{apple_id}`).join(', ')}. A further path or a query string makes no difference. Any other address of these services is looked up as a feed URL; if that misses, find the show by title with podcast_search_shows.`,
+  },
+  {
     form: 'podcastindex.org link',
     example: 'https://podcastindex.org/podcast/920666',
     notes: 'The number at its end is the feed ID.',
@@ -63,13 +69,14 @@ const NOT_AVAILABLE = [
   'Shows live right now',
   'Play or download counts',
   'A search of every episode in the index at once',
+  'A complete list of shows that still publish: newest_episode and episode_count hold as of episodes_as_of, which can be months before the snapshot. podcast_list_episodes with limit 1 has the live values for shows you name',
 ];
 
 const HOW_TO_BUILD =
   'Run "npx -y @cyanheads/podcast-index-mcp-server mirror init" on the machine that runs this server, with the same PODCAST_INDEX_DATA_DIR if the server sets one, or "docker exec <container> bun dist/index.js mirror init" for a container.';
 
 /** What a caller should know about the build, or nothing when a catalog is there and none is running. */
-function buildNotice({ build, store }: CatalogStatus): string | undefined {
+function buildNotice({ build, otherVersion, store }: CatalogStatus): string | undefined {
   const serving = store ? 'The current catalog keeps answering meanwhile.' : undefined;
   switch (build.build) {
     case 'running':
@@ -82,7 +89,10 @@ function buildNotice({ build, store }: CatalogStatus): string | undefined {
         ? 'The last catalog build stopped before it finished. The earlier catalog still answers.'
         : `The last catalog build stopped before it finished, so no catalog is available. Start it again. ${HOW_TO_BUILD}`;
     case 'none':
-      return store ? undefined : `No catalog has been built yet. ${HOW_TO_BUILD}`;
+      if (store) return;
+      return otherVersion
+        ? `The catalog on this server was built for another version of it and has to be built again. ${HOW_TO_BUILD}`
+        : `No catalog has been built yet. ${HOW_TO_BUILD}`;
   }
 }
 
@@ -254,7 +264,7 @@ export const podcastListReference = tool(NAME, {
           `- Ready: ${coverage.ready ? 'yes' : 'no'}`,
           `- Catalog snapshot: ${coverage.snapshot_date ?? 'none'}`,
           `- Shows: ${coverage.shows?.toLocaleString('en-US') ?? 'none'}`,
-          `- Built at: ${coverage.built_at ?? 'never'}`,
+          `- Built at: ${coverage.built_at ?? 'none'}`,
           `- Build: ${coverage.build}`,
           ...(coverage.build_step === undefined ? [] : [`- Build step: ${coverage.build_step}`]),
           ...(coverage.build_started_at === undefined

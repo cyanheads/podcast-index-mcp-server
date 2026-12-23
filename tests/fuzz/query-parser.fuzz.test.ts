@@ -15,7 +15,7 @@ import {
   parseQuery,
 } from '@/services/text/query-parser.js';
 import { offsetsOf } from '../helpers/offsets.js';
-import { openSearchIndex } from '../helpers/search-index.js';
+import { nameFields, openSearchIndex } from '../helpers/search-index.js';
 
 const seed = 20_261_222;
 
@@ -46,6 +46,8 @@ const word = fc.oneof(
     ['™', '\u00ad', '\u2060', '\u200b', '\u200f', 'b', 'o'],
     ['می', '\u200c', 'ـ', 'شود'],
     ['у́', 'о', 'н̶', 'и', 'й', 'n̶'],
+    [...'łlŁøoØßsæaeœıiIþthᴀ', 'ǿ', 'ǽ'],
+    [...'ʻʼʿaiok', '’'],
   ].map((letters) => fc.string({ unit: fc.constantFrom(...letters), minLength: 1, maxLength: 3 })),
 );
 const textOf = (words: fc.Arbitrary<string>) =>
@@ -65,6 +67,11 @@ const queryOf = (words: fc.Arbitrary<string>) =>
       { minLength: 1, maxLength: 5 },
     )
     .map((pieces) => pieces.join(' '));
+/** A query and a name that draw on the same few words, `&`, "and" and an apostrophe among them. */
+const nameSearch = fc.array(word, { maxLength: 4, minLength: 2 }).chain((pool) => {
+  const words = fc.constantFrom(...pool, '&', 'and', 'AND', '＆', "a's", 'a&b');
+  return fc.tuple(queryOf(words), textOf(words));
+});
 /** A query and a two-field text that draw on the same few words. */
 const search = fc.array(word, { maxLength: 6, minLength: 3 }).chain((pool) => {
   const words = fc.constantFrom(...pool);
@@ -91,6 +98,42 @@ describe('random queries', () => {
     );
     // Agreement would mean little if nearly every query had the same answer.
     expect(Math.min(hits, misses)).toBeGreaterThan(100);
+  });
+
+  it('match the same names in SQLite and in memory, however these spell "and"', () => {
+    let hits = 0;
+    let misses = 0;
+    fc.assert(
+      fc.property(nameSearch, ([written, name]) => {
+        const terms = parsed(written);
+        if (!terms) return;
+        const inMemory = matchesText(terms, nameFields(name));
+        expect(index.matchesName(terms, name)).toBe(inMemory);
+        if (inMemory) hits++;
+        else misses++;
+      }),
+      { numRuns: 1_000, seed },
+    );
+    expect(Math.min(hits, misses)).toBeGreaterThan(100);
+  });
+
+  it('find a name by its own words, and by those with & and "and" exchanged', () => {
+    const names = fc.array(fc.oneof(word, fc.constantFrom('&', 'and')), { maxLength: 8 });
+    fc.assert(
+      fc.property(names, (words) => {
+        const name = words.join(' ');
+        const swapped = [
+          name,
+          words.map((one) => (one === '&' ? 'and' : one)).join(' '),
+          words.map((one) => (one === 'and' ? '&' : one)).join(' '),
+        ];
+        for (const written of swapped.flatMap((text) => [text, `"${text}"`])) {
+          const terms = parsed(written);
+          if (terms) expect(index.matchesName(terms, name), `${written} for ${name}`).toBe(true);
+        }
+      }),
+      { numRuns: 500, seed },
+    );
   });
 
   it('never reach SQLite as syntax, whatever characters they hold', () => {
@@ -152,6 +195,7 @@ describe('random texts', () => {
       ...[...'aé5 -™℠ﬁ½🎙🥕❤йиήςकガ東한ـ', '\ufe0f', '\u20e3', '\u200b', '\u200c', '\u200d'],
       ...['\u200f', '\u00ad', '\u2060', '\ufeff', '\u0301', '\u0336', 'مُ', 'שָׁ', 'กำ'],
       ...['ﾎﾞ', 'ｰ', '\u1112\u1161\u11ab', '\0', '\ud83d'],
+      ...['ß', 'Ł', 'æ', 'ʻ', 'ʼ', 'ᴀ', 'ŉ', '\u05b8', '\u0327'],
     );
     const anything = fc.oneof(
       fc.string({ maxLength: 20, unit: 'binary' }),
@@ -162,6 +206,7 @@ describe('random texts', () => {
       fc.property(anything, (original) => {
         const folded = foldText(original);
         const words = folded.text.split(' ').filter(Boolean);
+        expect(foldText(folded.text).text, 'folded twice').toBe(folded.text);
         expect(index.tokensOf(original)).toEqual(words);
         const offsets = offsetsOf(folded);
         expect(offsets).toHaveLength(words.length);

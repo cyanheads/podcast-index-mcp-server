@@ -22,8 +22,11 @@ export const HOSTILE_SHOWS: readonly SourceShow[] = [
   }),
   sourceShow({
     id: 7_002,
-    title: '<img src=x onerror=alert(1)> &amp; &lt;b&gt; &#42; &copy;',
-    itunesAuthor: '<a href="https://e.example">x</a><!-- c --><script>alert(1)</script>',
+    // Names whose character references stand for more markup. The catalog holds what they stand for.
+    title:
+      '<img src=x onerror=alert(1)> &amp; &lt;script&gt;alert(2)&lt;/script&gt; &#42;&#42;b&#42;&#42; &#96;c&#96; &#91;a&#93;(https://e.example) &#124;&#10;# h &copy;',
+    itunesAuthor:
+      '<a href="https://e.example">x</a><!-- c --><script>alert(1)</script> &lt;b&gt; &amp;lt;i&amp;gt;',
     description: 'Five &lt; six &amp; a < b > c, with *stars* and `ticks`.',
     podcastGuid: '&amp;<b>guid</b>',
     popularityScore: 8,
@@ -58,3 +61,16 @@ export const HOSTILE_SHOWS: readonly SourceShow[] = [
   sourceShow({ id: 7_006, title: '---', itunesAuthor: '===', description: '---\n===', link: 'e' }),
   sourceShow({ id: 7_007, title: '1. One', itunesAuthor: '+ plus', description: '    code' }),
 ];
+
+/**
+ * The title and author the catalog has to answer with: as published, except that the character
+ * references of 7002 are read. The one written twice over is text that still looks like one.
+ */
+export function namesRead({ id, itunesAuthor, title }: SourceShow) {
+  if (id !== 7_002) return { author: itunesAuthor, title };
+  return {
+    author: '<a href="https://e.example">x</a><!-- c --><script>alert(1)</script> <b> &lt;i&gt;',
+    title:
+      '<img src=x onerror=alert(1)> & <script>alert(2)</script> **b** `c` [a](https://e.example) | # h ©',
+  };
+}

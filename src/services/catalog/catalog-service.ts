@@ -7,16 +7,18 @@
 
 import { McpError, serviceUnavailable, timeout } from '@cyanheads/mcp-ts-core/errors';
 import { siblingModule, WorkerClient, WorkerDeadlineError } from '@/services/worker-client.js';
-import type { PageRequest, SearchRequest } from './catalog-queries.js';
 import type { CatalogOperations, CatalogWorkerRequest, StoreMissing } from './catalog-worker.js';
 import type { FacetKind } from './schema.js';
 import type { ShowReference } from './show-reference.js';
+import type { SearchRequest } from './show-search.js';
 import {
   type BuildStatus,
+  findOtherVersionStore,
   findReadyStore,
   type ReadyStore,
   type StorePointer,
 } from './store-files.js';
+import type { PageRequest } from './store-reader.js';
 
 const WORKERS = 2;
 
@@ -45,6 +47,8 @@ type Answer<Operation extends keyof CatalogOperations> = Dated<
 /** Whether there is a catalog to query, and what its build is doing. */
 export interface CatalogStatus {
   build: BuildStatus;
+  /** Set when the only catalog here was built for another version of the server. */
+  otherVersion?: StorePointer;
   store?: StorePointer;
 }
 
@@ -105,11 +109,12 @@ export class CatalogService {
   /** Answers with or without a catalog. */
   async status(signal: AbortSignal): Promise<CatalogStatus> {
     const store = this.#liveStore()?.pointer;
+    const otherVersion = store ? undefined : findOtherVersionStore(this.#dataDir);
     const build = await this.#ask<BuildStatus>(
       { operation: 'build_status', dataDir: this.#dataDir },
       withDeadline(signal),
     );
-    return { build, ...(store && { store }) };
+    return { build, ...(otherVersion && { otherVersion }), ...(store && { store }) };
   }
 
   /** Stops the workers and refuses further queries. */
@@ -126,9 +131,13 @@ export class CatalogService {
     const deadline = withDeadline(signal);
     const run = async (store: ReadyStore | undefined): Promise<Answer<Operation>> => {
       if (!store) {
-        throw serviceUnavailable('No complete podcast catalog is available on this server yet.', {
-          reason: 'catalog_not_ready',
-        });
+        throw notReady(
+          await this.#ask<BuildStatus>(
+            { operation: 'build_status', dataDir: this.#dataDir },
+            deadline,
+          ),
+          findOtherVersionStore(this.#dataDir) !== undefined,
+        );
       }
       return {
         result: await this.#ask(
@@ -180,6 +189,44 @@ export class CatalogService {
     } catch {
       /** An unreadable pointer is reported by the next query, which looks again. */
     }
+  }
+}
+
+/**
+ * Why there is no catalog to query. While a build runs the answer is to wait, so the hint takes the
+ * place of the one the tools declare, which says how to start a build.
+ */
+function notReady(status: BuildStatus, hasOtherVersion: boolean): McpError {
+  const reason = 'catalog_not_ready';
+  switch (status.build) {
+    case 'running': {
+      const { state } = status;
+      const progress = state
+        ? ` The build started at ${state.started_at} and is at the step "${state.step}".`
+        : '';
+      return serviceUnavailable(
+        `The podcast catalog of this server is still being built.${progress}`,
+        {
+          reason,
+          retryable: true,
+          recovery: {
+            hint: 'Do not start another build. Call this tool again in a few minutes; podcast_list_reference with topic coverage shows the step the build is at.',
+          },
+        },
+      );
+    }
+    case 'failed':
+      return serviceUnavailable(
+        `No complete podcast catalog is available on this server: its last build stopped at the step "${status.state.step}".`,
+        { reason },
+      );
+    case 'none':
+      return serviceUnavailable(
+        hasOtherVersion
+          ? 'The podcast catalog on this server was built for another version of it and has to be built again.'
+          : 'No complete podcast catalog is available on this server yet.',
+        { reason },
+      );
   }
 }
 

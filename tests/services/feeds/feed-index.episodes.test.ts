@@ -219,6 +219,52 @@ describe('a query', () => {
     ]);
     expect(where('day OR interview OR rest -obrell').map(([id]) => id)).toEqual(['title', 'notes']);
   });
+
+  it('finds a title or a name with & by "and", and the reverse, and notes only as written', () => {
+    const xml = rss(`<item><guid>amp</guid><title>LIVE Q&amp;A</title></item>
+<item><guid>word</guid><title>Salt and Smoke</title></item>
+<item><guid>name</guid><title>Talk</title><podcast:person>Bo &amp; Ana's Studio</podcast:person></item>
+<item><guid>notes</guid><title>The rest</title><description>A live Q&amp;A on salt &amp; smoke.</description></item>`);
+    const where = (query: string) =>
+      list(xml, { query }).rows.map(({ id, matchedIn }) => [id, matchedIn]);
+    expect(where('"live q and a"')).toEqual([['amp', ['title']]]);
+    expect(where('"live q&a"')).toEqual([
+      ['amp', ['title']],
+      ['notes', ['notes']],
+    ]);
+    expect(where('"salt & smoke"')).toEqual([
+      ['word', ['title']],
+      ['notes', ['notes']],
+    ]);
+    expect(where('"salt and smoke"')).toEqual([['word', ['title']]]);
+    expect(where('"bo and anas studio"')).toEqual([['name', ['people']]]);
+    // Two spellings of one name are two fields, so no phrase runs from one into the next.
+    expect(where('"a live"')).toEqual([['notes', ['notes']]]);
+    expect(where('live OR salt OR talk -and').map(([id]) => id)).toEqual(['notes']);
+  });
+
+  it('takes the show’s credits in every spelling too', () => {
+    const xml = rss(`<podcast:person>Bo &amp; Ana</podcast:person>
+<item><guid>a</guid><title>Bees</title></item>`);
+    expect(ids({ query: '"bo and ana" bees' }, xml)).toEqual(['a']);
+    expect(ids({ query: 'bees -and' }, xml)).toEqual([]);
+  });
+
+  it('finds a letter that no accent makes by the one typed for it, and the reverse', () => {
+    const xml =
+      rss(`<item><guid>pl</guid><title>Działalność</title><description>Zarabiać na życie.</description></item>
+<item><guid>de</guid><title>Die STRASSE</title><description>Weiße Bienen und die Straße.</description></item>
+<item><guid>person</guid><title>Talk</title><podcast:person>Søren Bjørnsson</podcast:person></item>`);
+    const where = (query: string) =>
+      list(xml, { query }).rows.map(({ id, matchedIn }) => [id, matchedIn]);
+    for (const query of ['działalność', 'dzialalnosc', 'DZIAŁALNOŚĆ']) {
+      expect(where(query), query).toEqual([['pl', ['title']]]);
+    }
+    for (const query of ['straße', 'strasse']) {
+      expect(where(query), query).toEqual([['de', ['title', 'notes']]]);
+    }
+    expect(where('"soren bjornsson"')).toEqual([['person', ['people']]]);
+  });
 });
 
 describe('episodes looked up by ID', () => {
@@ -300,6 +346,7 @@ describe('the details of a show', () => {
     expect(ask(HIVE_HOUR, { operation: 'details' })).toEqual({
       episodesInFeed: 4,
       funding: [],
+      newestMs: WEDNESDAY,
       people: [{ name: 'Ana Example', role: 'host' }],
       trailers: [],
     });
@@ -317,6 +364,33 @@ describe('the details of a show', () => {
       people: [],
       trailers: [{ publishedMs: MONDAY, title: 'Soon', url: 'https://example.com/t.mp3' }],
     });
+  });
+});
+
+describe('the newest date in the details of a show', () => {
+  const newestOf = (items: string) => ask(rss(items), { operation: 'details' }).newestMs;
+  const monday = '<item><guid>m</guid><pubDate>Mon, 04 Mar 2024 10:00:00 GMT</pubDate></item>';
+  const wednesday = '<item><guid>w</guid><pubDate>Wed, 06 Mar 2024 10:00:00 GMT</pubDate></item>';
+  const undated = '<item><guid>u</guid><title>Undated</title></item>';
+
+  it('is that of the newest episode, wherever the feed lists it', () => {
+    for (const items of [
+      wednesday + monday,
+      monday + wednesday,
+      undated + monday + wednesday + undated,
+    ]) {
+      expect(newestOf(items), items).toBe(WEDNESDAY);
+    }
+  });
+
+  it('is not there when no episode has one', () => {
+    for (const items of [
+      '',
+      undated,
+      `${undated}<item><guid>x</guid><pubDate>soon</pubDate></item>`,
+    ]) {
+      expect(ask(rss(items), { operation: 'details' }), items).not.toHaveProperty('newestMs');
+    }
   });
 });
 

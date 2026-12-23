@@ -25,10 +25,13 @@ import {
   episodeLines,
   episodeSchema,
   FEED_STATUS_TEXT,
+  httpStatusField,
+  httpStatusSchema,
   isoDay,
   isoTime,
   noFeedRead,
   staleNotice,
+  statusText,
   toEpisodeRow,
   unreadFeedsAdvice,
   unreadFeedsText,
@@ -59,7 +62,9 @@ const listedEpisodeSchema = episodeSchema
     matched_in: z
       .array(z.enum(MATCH_FIELDS))
       .optional()
-      .describe('Where words of the query were found. Present with query.'),
+      .describe(
+        'Where words of the query were found. people are the episode’s own credits, or the show’s regular ones when it has none. Present with query.',
+      ),
     excerpt: z
       .string()
       .optional()
@@ -78,6 +83,7 @@ const feedSchema = z
     status: z
       .enum([...FEED_STATUSES, 'not_in_catalog'])
       .describe(`${FEED_STATUS_TEXT} not_in_catalog: the reference matched no show.`),
+    http_status: httpStatusSchema,
     episodes_in_feed: wholeNumberSchema()
       .optional()
       .describe('Episodes the feed lists now. A publisher may list only recent ones.'),
@@ -117,20 +123,22 @@ function toListedRow(episode: ListedEpisode): z.infer<typeof listedEpisodeSchema
 
 function toFeedRow(show: Show, report: FeedReport): Omit<z.infer<typeof feedSchema>, 'input'> {
   const title = report.title ?? show.title;
-  return {
+  const row = {
     feed_id: show.feed_id,
     ...(title !== undefined && { title }),
     feed_url: show.feed_url,
     status: report.status,
-    ...(wasRead(report) && {
-      episodes_in_feed: report.episodesInFeed,
-      ...(report.newestMs !== undefined && { newest_in_feed: isoDay(report.newestMs) }),
-      ...(report.oldestMs !== undefined && { oldest_in_feed: isoDay(report.oldestMs) }),
-      episodes_with_transcript: report.episodesWithTranscript,
-      episodes_with_chapters: report.episodesWithChapters,
-      matches: report.matches,
-      read_at: isoTime(report.readAtMs),
-    }),
+  };
+  if (!wasRead(report)) return { ...row, ...httpStatusField(report.httpStatus) };
+  return {
+    ...row,
+    episodes_in_feed: report.episodesInFeed,
+    ...(report.newestMs !== undefined && { newest_in_feed: isoDay(report.newestMs) }),
+    ...(report.oldestMs !== undefined && { oldest_in_feed: isoDay(report.oldestMs) }),
+    episodes_with_transcript: report.episodesWithTranscript,
+    episodes_with_chapters: report.episodesWithChapters,
+    matches: report.matches,
+    read_at: isoTime(report.readAtMs),
   };
 }
 
@@ -197,7 +205,7 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
         escapeMarkdownInline(feed.input),
         feed.feed_id === undefined ? 'Not given' : code(feed.feed_id),
         feed.feed_url === undefined ? 'Not given' : cell(markdownLink('Feed', feed.feed_url)),
-        feed.status,
+        statusText(feed.status, feed.http_status),
         count(feed.episodes_in_feed),
         count(feed.episodes_with_transcript),
         count(feed.episodes_with_chapters),
@@ -223,7 +231,7 @@ export const podcastListEpisodes = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Words that must all match in the title, show notes or credited names, ignoring case and accents. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: "jane goodall" OR chimpanzees. Omit to list every episode.',
+        'Words that must all match in the title, show notes or credited names, ignoring case and accents. Each matches only in the form typed: chimpanzee does not find chimpanzees, so join the forms with OR. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: "jane goodall" OR chimpanzees. Omit to list every episode.',
       ),
     since: z
       .string()
@@ -320,7 +328,7 @@ export const podcastListEpisodes = tool(NAME, {
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'The feed of every show asked for could not be read.',
       recovery:
-        'Call the tool again in a minute, unless the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
+        'Call the tool again in a minute, unless the host answered with a lasting HTTP error such as 404, or the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
       retryable: true,
     },
   ],

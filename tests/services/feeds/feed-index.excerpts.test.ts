@@ -106,6 +106,14 @@ describe('an excerpt', () => {
     expect(excerpt.length).toBeLessThanOrEqual(240);
   });
 
+  it('finds the match where it is after letters that are read as two', () => {
+    // The 400 characters before the match are 700 once folded.
+    const html = `${'ßæß '.repeat(100)}magnetic hive ${'word '.repeat(60)}`;
+    const excerpt = excerptOf(html, 'magnetic') ?? '';
+    expect(excerpt).toMatch(/^…(?:ßæß ){18,20}magnetic hive (?:word ){20,40}word…$/);
+    expect(excerptOf(html, 'ssaess')).toMatch(/^(?:ßæß ){50,60}ßæß…$/);
+  });
+
   it('is the opening when the match is in the title alone', () => {
     const notes = `<description><![CDATA[${LINK} ${'word '.repeat(80)}]]></description>`;
     const { excerpt, matchedIn } = rowOf(`<title>Magnetic</title>${notes}`, 'magnetic');

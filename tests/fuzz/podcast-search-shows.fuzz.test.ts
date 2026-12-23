@@ -87,7 +87,9 @@ describe('a random search', () => {
         expect(structured.next_offset).toBe(
           page.length > 0 && end < matches.length ? end : undefined,
         );
-        expect(structured.notice === undefined).toBe(page.length > 0);
+        /** The first page of a search by that date says which shows it can leave out. */
+        const warns = offset === 0 && filters.includes('publishedSince');
+        expect(structured.notice === undefined).toBe(page.length > 0 && !warns);
         expect(structured.no_match === undefined).toBe(matches.length > 0);
         for (const filter of matches.length === 0 ? filters : []) {
           expect(structured.no_match?.without_filter).toContainEqual({

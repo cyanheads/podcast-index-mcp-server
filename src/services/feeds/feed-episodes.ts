@@ -9,7 +9,7 @@ import {
   collapseWhitespace,
   type FoldedText,
   foldText,
-  joinApostrophes,
+  nameSpellings,
 } from '@/services/text/normalize.js';
 import { firstTerm, holds, matchesText, type ParsedQuery } from '@/services/text/query-parser.js';
 import type { Checkpoint } from '@/services/worker-client.js';
@@ -68,6 +68,7 @@ export function detailsOf({
   people,
   trailers,
 }: ParsedFeed): FeedDetails {
+  const { newestMs } = dateRangeOf(episodes);
   return {
     episodesInFeed: episodes.length,
     funding,
@@ -76,6 +77,7 @@ export function detailsOf({
     ...(license && { license }),
     ...(location && { location }),
     ...(medium && { medium }),
+    ...(newestMs !== undefined && { newestMs }),
   };
 }
 
@@ -178,21 +180,22 @@ function toSummary(episode: ParsedEpisode): FeedRow {
 
 // Listing and searching episodes
 
+/** Folded text to look for terms in. */
+type SearchedText = Pick<FoldedText, 'text'>;
+
 /**
  * An episode's own searchable text. Each name is a field of its own, so no phrase runs from one to
- * the next, and so is the second spelling that {@link spellingsOf} gives a name or a title.
+ * the next, and so is each further spelling that {@link spellingsOf} gives a name or a title.
  */
 interface EpisodeText {
-  names: readonly FoldedText[];
+  names: readonly SearchedText[];
   notes: FoldedText;
-  titles: readonly FoldedText[];
+  titles: readonly SearchedText[];
 }
 
-/** A title or name as written and, as the catalog's index has it too, without its apostrophes. */
-function spellingsOf(name: string): FoldedText[] {
-  const joined = joinApostrophes(name);
-  return joined === name ? [foldText(name)] : [foldText(name), foldText(joined)];
-}
+/** A title or name in every spelling the catalog's index has for one. */
+const spellingsOf = (name: string): SearchedText[] =>
+  nameSpellings(name).map((spelling) => ({ text: ` ${spelling} ` }));
 
 const namesOf = (people: readonly Credit[]) => people.flatMap(({ name }) => spellingsOf(name));
 
@@ -295,7 +298,7 @@ function explain(
   const terms = groups.flat();
   const { notes } = episode;
   const text = textOf(episode);
-  const isIn = (fields: readonly FoldedText[]) =>
+  const isIn = (fields: readonly SearchedText[]) =>
     fields.some((field) => terms.some((term) => holds(field, term)));
   const found = {
     notes: isIn([text.notes]),

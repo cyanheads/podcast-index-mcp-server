@@ -278,7 +278,7 @@ export const podcastGetEpisodes = tool(NAME, {
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'The feed of every episode asked for could not be read.',
       recovery:
-        'Call the tool again in a minute, unless the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
+        'Call the tool again in a minute, unless the host answered with a lasting HTTP error such as 404, or the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
       retryable: true,
     },
   ],
@@ -297,7 +297,7 @@ export const podcastGetEpisodes = tool(NAME, {
     );
     const unread = entries.flatMap((entry) =>
       'answer' in entry && entry.answer.status === 'feed_unavailable'
-        ? [{ feedId: entry.feed.feedId, status: entry.answer.reason }]
+        ? [{ feedId: entry.feed.feedId, ...entry.answer.feed }]
         : [],
     );
     if (unread.length === entries.length) {

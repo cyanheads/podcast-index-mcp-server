@@ -103,12 +103,27 @@ export function writePointer(dataDir: string, pointer: StorePointer): void {
   writeJsonFile(storePaths(dataDir).pointer, pointer);
 }
 
-/** The live store, or `undefined` when there is none this version can read. */
-export function findReadyStore(dataDir: string): ReadyStore | undefined {
+/** The store `current.json` names, of any version, when it holds shows and its file is there. */
+function findStore(dataDir: string): ReadyStore | undefined {
   const pointer = readPointer(dataDir);
-  if (pointer?.schema !== SCHEMA_VERSION || pointer.shows === 0) return;
+  if (!pointer || pointer.shows === 0) return;
   const path = join(dataDir, pointer.file);
   return existsSync(path) ? { path, pointer } : undefined;
+}
+
+/** The live store, or `undefined` when there is none this version can read. */
+export function findReadyStore(dataDir: string): ReadyStore | undefined {
+  const store = findStore(dataDir);
+  return store?.pointer.schema === SCHEMA_VERSION ? store : undefined;
+}
+
+/**
+ * What `current.json` says of a store that is there but was built for an older or a newer version of
+ * the server, as after an upgrade. It cannot be opened, and is not the same as having none.
+ */
+export function findOtherVersionStore(dataDir: string): StorePointer | undefined {
+  const pointer = findStore(dataDir)?.pointer;
+  return pointer?.schema === SCHEMA_VERSION ? undefined : pointer;
 }
 
 /** The steps of a build, in order. */

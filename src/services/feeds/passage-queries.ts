@@ -14,6 +14,7 @@ import {
   type PassageSearch,
   type TranscriptPage,
 } from './feed-operations.js';
+import { timesOf } from './transcript-speakers.js';
 import type { Passage, PassageCue } from './types.js';
 
 export function readPassages(
@@ -37,8 +38,9 @@ export function readPassages(
 }
 
 /**
- * The passage a moment falls in: the last to start by then, before one that starts later. In
- * a file joined from several, whose clock starts over, that is the first such passage.
+ * The passage a moment falls in: the last to start by then, before one that starts later, and the
+ * first of several that start at once, as the voices of one caption do. In a file joined from
+ * several, whose clock starts over, that is the first such passage.
  */
 function passageAt(passages: readonly Passage[], second: number): number {
   let current = 0;
@@ -48,7 +50,7 @@ function passageAt(passages: readonly Passage[], second: number): number {
     const isPast = startS > second && currentS <= second;
     const startsOver = startS < currentS && currentS <= second && second < endS;
     if (isPast || startsOver) return current;
-    if (startS <= second) current = index;
+    if (startS <= second && startS !== passages[current]?.startS) current = index;
   }
   return current;
 }
@@ -126,13 +128,17 @@ function countTerms(
 
 function joinPassages(first: Passage, second: Passage | undefined): Passage {
   if (!second) return first;
-  const shift = first.text.length + 1;
-  const { endS, ...rest } = first;
+  const { cues, speaker, startS, text } = first;
+  const shift = text.length + 1;
+  /** An end before any start in the first is from a clock that started over, as in a joined file. */
+  const latestStartS = Math.max(...cues.map((cue) => cue.startS ?? 0));
+  const { endS } = timesOf(latestStartS, second.endS);
   return {
-    ...rest,
-    cues: [...first.cues, ...second.cues.map((cue) => ({ ...cue, offset: cue.offset + shift }))],
-    text: `${first.text} ${second.text}`,
-    ...(second.endS !== undefined && { endS: second.endS }),
+    cues: [...cues, ...second.cues.map((cue) => ({ ...cue, offset: cue.offset + shift }))],
+    text: `${text} ${second.text}`,
+    ...(endS !== undefined && { endS }),
+    ...(speaker && { speaker }),
+    ...(startS !== undefined && { startS }),
   };
 }
 
@@ -146,6 +152,7 @@ function toMatch(
     passage,
     text,
     ...(endS !== undefined && { endS }),
+    ...(startS !== undefined && { passageStartS: startS }),
     ...(speaker && { speaker }),
     ...(at !== undefined && { startS: at }),
   };

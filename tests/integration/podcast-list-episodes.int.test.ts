@@ -120,6 +120,9 @@ describe('a call that fails', () => {
     ['is too large', [TOO_LARGE], /50 MB/],
     ['is no feed', [A_PAGE], /something other than a podcast feed/],
     ['are too large and no feed', [TOO_LARGE, A_PAGE], /50 MB.*something other than/],
+    ['is refused', [{ status: 403 }], /its host answered with HTTP 403\b/],
+    ['is not there', [{ status: 404 }], /its host answered with HTTP 404\b/],
+    ['is gone for good, and one is no feed', [{ status: 410 }, A_PAGE], /HTTP 410\b.*other than/],
   ])('and would again, since every feed %s', async (_name, replies, causes) => {
     const ids = replies.map((_, index) => 7_001 + index);
     serveShows(Object.fromEntries(replies.map((reply, index) => [7_001 + index, reply])));
@@ -137,7 +140,12 @@ describe('a call that fails', () => {
 
   it.each([
     ['does not answer', [NO_CONNECTION]],
-    ['answers with an error', [{ status: 503 }]],
+    ['was waited for too long by its host', [{ status: 408 }]],
+    ['was asked for too early', [{ status: 425 }]],
+    ['is asked for too often', [{ status: 429 }]],
+    ['has a host that fails', [{ status: 500 }]],
+    ['has a host that is down', [{ status: 503 }]],
+    ['has a host that is down, and another is gone', [{ status: 503 }, { status: 404 }]],
     ['is cut off', [CUT_OFF]],
     ['is cut off, and another is too large', [CUT_OFF, TOO_LARGE]],
     ['is no feed, and another does not answer', [A_PAGE, NO_CONNECTION]],
@@ -162,7 +170,7 @@ describe('a call that fails', () => {
     );
     expect(failure).toMatchObject({ reason: 'feed_unavailable', retryable: true });
     expect(failure.message).toContain(
-      'feed 7001 (its host did not answer in full within 10 seconds, or',
+      'feed 7001 (its host could not be reached, sent nothing for 10 seconds, or took more than 25)',
     );
     expect(failure.message).not.toMatch(/no time/);
     expect(failure.hint).toMatch(/^Call again in a minute\. If it repeats, podcast_get_related/);
@@ -223,10 +231,13 @@ describe('several shows', () => {
     expect(structured.feeds[1]).toEqual({
       feed_id: 7002,
       feed_url: feedUrl(7002),
+      http_status: 503,
       input: '7002',
       status: 'unreachable',
       title: 'Down',
     });
+    // Nor an HTTP status where the host gave no answer.
+    expect(structured.feeds.map((feed) => 'http_status' in feed).indexOf(true, 2)).toBe(-1);
     expect(structured.feeds[6]).toEqual({ input: '7999', status: 'not_in_catalog' });
     expect(structured.episodes.map(({ episode }) => episode)).toEqual(['7001/g1']);
     expect(structured.total).toBe(1);
@@ -234,11 +245,15 @@ describe('several shows', () => {
     expect(notice).toMatch(/^2 of 8 references matched no show .*2026-12-19.*podcast_search_shows/);
     expect(notice).toMatch(/5 feeds could not be read, so any matching episodes there are missing/);
     for (const id of [7002, 7003, 7004, 7005, 7006]) expect(notice).toContain(`feed ${id} (`);
-    expect(notice).toMatch(/again in a minute for the rest, not for a feed that is too large/);
+    expect(notice).toMatch(/again in a minute for feed 7002, feed 7003, feed 7005; that will not/);
     expect(notice).not.toMatch(/No episode matches/);
 
     const rows = tableRows(blocks);
-    expect(rows.map((row) => row.Status?.text)).toEqual(structured.feeds.map((f) => f.status));
+    expect(rows.map((row) => row.Status?.text)).toEqual([
+      'ok',
+      'unreachable, HTTP 503',
+      ...structured.feeds.slice(2).map(({ status }) => status),
+    ]);
     expect(rows.map((row) => row.Matches?.text)).toEqual(['1', ...Array(7).fill('Not given')]);
   });
 
@@ -658,6 +673,52 @@ it('says how it read a query that is not as written', async () => {
   expect(notice).toMatch(/\bOR\b/);
 });
 
+describe('a word of the query', () => {
+  const find = async (query: string) => {
+    serveShows({
+      7001: rss(
+        item('forms', { day: '2024-03-01', title: 'For beekeepers' }) +
+          item('letters', { day: '2024-02-01', title: 'Mała Straße Q&A' }) +
+          item('star', { day: '2024-01-01', title: 'Sh*t beekeep say' }),
+      ),
+    });
+    const { blocks, notice, structured } = await ask(podcastListEpisodes, {
+      query,
+      shows: ['7001'],
+    });
+    const text = textOf(blocks);
+    return { ids: structured.episodes.map(({ episode }) => episode), notice, text };
+  };
+
+  it('matches only in the form typed, as the description says, until the forms are joined', async () => {
+    expect((await find('beekeeper')).ids).toEqual([]);
+    expect((await find('beekeeper OR beekeepers')).ids).toEqual(['7001/forms']);
+  });
+
+  it('that ends in * is said to be no wildcard, found or not', async () => {
+    const says =
+      'A * is not a wildcard: join the forms of a word with OR, or give each its own minus.';
+    const found = await find('beekeep*');
+    expect(found.ids).toEqual(['7001/star']);
+    expect(found.notice).toBe(says);
+    const missed = await find('keep*');
+    expect(missed.ids).toEqual([]);
+    expect(missed.notice).toMatch(/^A \* is not a wildcard: .* No episode matches\. /);
+    // One inside a word is punctuation.
+    expect(await find('sh*t')).toMatchObject({ ids: ['7001/star'], notice: undefined });
+  });
+
+  it.each(['Mała', 'mala', 'STRASSE', 'Straße', '"q and a"', '"q&a"'])(
+    'finds the episode, and shows its title as published: %s',
+    async (query) => {
+      const { ids, notice, text } = await find(query);
+      expect(ids).toEqual(['7001/letters']);
+      expect(notice).toBeUndefined();
+      expect(text).toContain('Mała Straße Q&A');
+    },
+  );
+});
+
 describe('both surfaces', () => {
   it('carry the same episodes and feeds, whatever the publisher wrote', async () => {
     const link = 'https://e.example/a|b\\c?x=<1>&y=(2)';
@@ -794,6 +855,7 @@ it('publishes whole numbers as plain integers', () => {
       'total',
       'next_offset',
       'feeds.feed_id',
+      'feeds.http_status',
       'feeds.episodes_in_feed',
       'feeds.episodes_with_transcript',
       'feeds.episodes_with_chapters',

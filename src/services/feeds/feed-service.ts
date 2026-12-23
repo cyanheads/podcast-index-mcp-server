@@ -21,6 +21,7 @@ import {
   type FailedTranscript,
   type FeedCopy,
   type FeedDetailsResult,
+  type FeedFailure,
   type FeedReference,
   type FeedReport,
   type ListedEpisode,
@@ -30,15 +31,15 @@ import {
   type TranscriptSearch,
   type TranscriptSearchRequest,
 } from './feed-operations.js';
-import { type FileCall, type FileReading, PublisherFiles } from './publisher-files.js';
+import {
+  type FileCall,
+  type FileFailure,
+  type FileReading,
+  PublisherFiles,
+} from './publisher-files.js';
 import { RequestBudget } from './request-slots.js';
 import { chooseTranscripts } from './transcript-choice.js';
-import {
-  FEED_FAILURE_REASONS,
-  type FeedFailureReason,
-  TRANSCRIPT_FAILURE_REASONS,
-  type TranscriptFailureReason,
-} from './types.js';
+import { FEED_FAILURE_REASONS, TRANSCRIPT_FAILURE_REASONS } from './types.js';
 
 /** An episode has a few formats at most, and a feed that lists thousands must not aim them at a host. */
 const MAX_TRANSCRIPT_FILES = 5;
@@ -111,7 +112,7 @@ export class FeedService {
       const reading = readings[index] as FileReading<'list'>;
       const title = (reading.ok && reading.answer.title) || catalogTitle;
       const whose = { feedId, ...(title && { title }) };
-      if (!reading.ok) return { ...whose, status: feedFailure(reading.reason) };
+      if (!reading.ok) return { ...whose, ...toFeedFailure(reading) };
       for (const row of reading.answer.rows) {
         rows.push({ ...row, feedId, ...(title && { showTitle: title }) });
       }
@@ -162,7 +163,7 @@ export class FeedService {
         const reading = await this.#files.read(feedFile(feed), { operation: 'details' }, fileCall);
         return reading.ok
           ? { feedId, ...copyOf(reading), ...reading.answer }
-          : { feedId, status: feedFailure(reading.reason) };
+          : { feedId, ...toFeedFailure(reading) };
       }),
     );
   }
@@ -271,7 +272,13 @@ export class FeedService {
         const source = { format, url, ...(spoken && { language: spoken }) };
         return { ...heading, ...content, failed, source, status };
       }
-      failed.push({ reason: transcriptFailure(reading.reason), url, ...(type && { type }) });
+      const { httpStatus, reason } = reading;
+      failed.push({
+        reason: narrow(reason, TRANSCRIPT_FAILURE_REASONS),
+        url,
+        ...(httpStatus !== undefined && { httpStatus }),
+        ...(type && { type }),
+      });
     }
     return { ...heading, failed, status: 'unavailable' };
   }
@@ -293,7 +300,7 @@ function toLookup(
   index: number,
   reference: FeedReference,
 ): FoundEpisode | EpisodeMiss {
-  if (!reading.ok) return { reason: feedFailure(reading.reason), status: 'feed_unavailable' };
+  if (!reading.ok) return { feed: toFeedFailure(reading), status: 'feed_unavailable' };
   const { episodes, episodesInFeed, language, oldestMs, title } = reading.answer;
   const feed = copyOf(reading);
   const episode = episodes[index];
@@ -317,16 +324,20 @@ function toLookup(
   };
 }
 
-/** Narrows a reason to those a feed can have. Any other would be a fault in the reader. */
-function feedFailure(reason: FileFailureReason): FeedFailureReason {
-  const known = FEED_FAILURE_REASONS.find((candidate) => candidate === reason);
-  if (!known) throw new Error(`A feed cannot be "${reason}".`);
-  return known;
+function toFeedFailure({ httpStatus, reason }: FileFailure): FeedFailure {
+  return {
+    status: narrow(reason, FEED_FAILURE_REASONS),
+    ...(httpStatus !== undefined && { httpStatus }),
+  };
 }
 
-function transcriptFailure(reason: FileFailureReason): TranscriptFailureReason {
-  const known = TRANSCRIPT_FAILURE_REASONS.find((candidate) => candidate === reason);
-  if (!known) throw new Error(`A transcript cannot be "${reason}".`);
+/** Narrows a reason to those this kind of file can have. Any other would be a fault in the reader. */
+function narrow<Reason extends FileFailureReason>(
+  reason: FileFailureReason,
+  possible: readonly Reason[],
+): Reason {
+  const known = possible.find((candidate) => candidate === reason);
+  if (!known) throw new Error(`This file cannot be "${reason}".`);
   return known;
 }
 

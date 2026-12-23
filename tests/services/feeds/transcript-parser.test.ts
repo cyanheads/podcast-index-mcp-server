@@ -808,6 +808,22 @@ describe('passages', () => {
     ]);
   });
 
+  it('have no end when the only one given is before their start', () => {
+    expect(
+      json([
+        { start: 30, text: 'a' },
+        { end: 9, text: 'b' },
+      ]),
+    ).toEqual([[30, null, null, 'a b']]);
+    expect(
+      json([
+        { start: 30, text: 'a' },
+        { end: 9, text: 'b' },
+        { end: 40, text: 'c' },
+      ]),
+    ).toEqual([[30, 40, null, 'a b c']]);
+  });
+
   it('run for up to 60 seconds', () => {
     expect(
       vtt('00:00.000 --> 00:30.000\na\n\n00:30.000 --> 01:00.000\nb\n\n01:00.000 --> 01:01.000\nc'),

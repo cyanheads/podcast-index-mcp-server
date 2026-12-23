@@ -9,11 +9,12 @@ import { writeFileSync } from 'node:fs';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { podcastSearchShows } from '@/mcp-server/tools/definitions/podcast-search-shows.tool.js';
+import { acquireBuildLock, writeBuildState } from '@/services/catalog/store-files.js';
 import { CatalogModel, NEW_YEAR } from '../helpers/catalog-model.js';
 import { readSearch } from '../helpers/catalog-text.js';
 import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
-import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
+import { HOSTILE_SHOWS, namesRead } from '../helpers/hostile-shows.js';
 import { numbersIn } from '../helpers/output-schemas.js';
 import { installStore } from '../helpers/small-store.js';
 import {
@@ -158,6 +159,20 @@ it('finds a title typed without its apostrophe, and gives it as published', asyn
   }
 });
 
+it('takes NOT as a word when a show has the query as its title, and says how it was read', async () => {
+  const title = 'Do This, NOT That: Sales Tips';
+  await serveCatalog({ shows: [sourceShow({ id: 7_003, title }), SHOWS.hiveHour] });
+
+  const whole = await search({ query: title });
+  expect(whole.structured).toMatchObject({ total: 1, shows: [{ feed_id: 7_003 }] });
+  expect(whole.structured.notice).toBe(
+    'A show has exactly this title, so NOT was searched for as a word. To leave a word out, put a minus before it.',
+  );
+  const start = await search({ query: 'Do This, NOT That' });
+  expect(start.structured).toMatchObject({ total: 0, shows: [] });
+  expect(start.structured.notice).toMatch(/^NOT was read as a minus on the term after it\. /);
+});
+
 it('flags the later of two feeds as the copy, and not the one that was listed first', async () => {
   await serveCatalog({
     // Listed in the order of their IDs.
@@ -224,6 +239,185 @@ describe('a date the source does not give', () => {
   });
 });
 
+describe('a start date past the snapshot', () => {
+  /** The store's snapshot is of 2026-12-19. One show claims an episode from the year after. */
+  const shows = [
+    sourceShow({ id: 1 }),
+    sourceShow({ id: 2, newestItemPubdate: NEW_YEAR + 400 * 86_400 }),
+  ];
+  const late = /later than the catalog snapshot of 2026-12-19.*podcast_list_episodes/;
+
+  it('is said, so that the shows dated in the future do not pass for all there are', async () => {
+    await serveCatalog({ shows });
+    const { structured } = await search({ published_since: '2026-12-20' });
+    expect(idsOf(structured.shows)).toEqual([2]);
+    expect(structured.notice).toMatch(late);
+    expect(structured.notice).toMatch(/^published_since is /);
+    const both = await search({ added_since: '2027', published_since: '2026-12-20' });
+    expect(both.structured.total).toBe(0);
+    expect(both.structured.notice).toMatch(/^published_since and added_since are /);
+  });
+
+  it('is not one on the day of the snapshot', async () => {
+    await serveCatalog({ shows });
+    const { structured } = await search({ published_since: '2026-12-19' });
+    expect(idsOf(structured.shows)).toEqual([2]);
+    expect(structured.notice).not.toMatch(late);
+    expect((await search({ added_since: '2026-12-19' })).structured.notice).not.toMatch(late);
+  });
+});
+
+it('says as of when a show’s dates and count hold, or that nobody knows', async () => {
+  const day = 86_400;
+  await serveCatalog({
+    shows: [
+      sourceShow({
+        id: 1,
+        episodeCount: 311,
+        newestItemPubdate: NEW_YEAR + 95 * day,
+        oldestItemPubdate: NEW_YEAR - 843 * day,
+        lastUpdate: NEW_YEAR + 105 * day,
+      }),
+      sourceShow({ id: 2, episodeCount: 311, lastUpdate: 0 }),
+      // From before the show was listed, so not when its episodes were stored.
+      sourceShow({ id: 3, episodeCount: 311, createdOn: NEW_YEAR, lastUpdate: NEW_YEAR - day }),
+    ],
+  });
+  const result = await search({});
+  const { shows } = result.structured;
+  expect(shows.map((show) => [show.feed_id, show.episodes_as_of])).toEqual([
+    [1, '2026-04-16'],
+    [3, undefined],
+    [2, undefined],
+  ]);
+  for (const show of shows.slice(1)) expect(show).not.toHaveProperty('episodes_as_of');
+  const lines = result.text.split(' | ').filter((part) => part.startsWith('311 episodes'));
+  expect(lines).toEqual([
+    '311 episodes, newest 2026-04-06, oldest 2023-09-11, as of 2026-04-16',
+    '311 episodes, newest 2026-01-01, oldest 2023-04-07, as of not given',
+    '311 episodes, newest 2026-01-01, oldest 2023-04-07, as of not given',
+  ]);
+  expect(readSearch(blocksOf(result))).toEqual(result.structured);
+});
+
+describe('published_since, which compares dates that can be months old,', () => {
+  const day = 86_400;
+  const old = NEW_YEAR + 10 * day;
+  const recent = NEW_YEAR + 200 * day;
+  /** What a search that may leave out shows says of it, and what it says of those it did leave out. */
+  const CAN_LEAVE_OUT =
+    'published_since can leave out shows that still publish, as newest_episode can be months old. To check one, find it without published_since and send its feed_id to podcast_list_episodes with limit 1.';
+  const CHECK_IT =
+    'newest_episode can be months old, so podcast_list_episodes with limit 1 and the feed_id shows whether it still publishes.';
+  const CHECK_THEM =
+    'newest_episode can be months old, so podcast_list_episodes with limit 1 and their feed_id values shows which still publish.';
+
+  serveTogether({
+    shows: [
+      sourceShow({ id: 1, title: 'Hive Weekly', newestItemPubdate: old }),
+      sourceShow({ id: 2, title: 'Hive Hourly', newestItemPubdate: old, language: 'de' }),
+      sourceShow({
+        id: 3,
+        title: 'Hive Yearly',
+        description: 'Not weekly.',
+        newestItemPubdate: recent,
+      }),
+      sourceShow({
+        id: 4,
+        title: 'Hive Daily',
+        description: 'Not weekly.',
+        newestItemPubdate: recent,
+      }),
+    ],
+  });
+  const since = '2026-06-01';
+  const noticeOf = async (input: Input, total: number) => {
+    const result = await search(input);
+    expect(result.structured.total).toBe(total);
+    expect(readSearch(blocksOf(result))).toEqual(result.structured);
+    return result.structured.notice;
+  };
+
+  it('says that shows can be missing, on the first page alone', async () => {
+    expect(await noticeOf({ published_since: since }, 2)).toBe(CAN_LEAVE_OUT);
+    expect(await noticeOf({ published_since: since, limit: 1 }, 2)).toBe(CAN_LEAVE_OUT);
+    expect(await noticeOf({ published_since: since, limit: 1, offset: 1 }, 2)).toBeUndefined();
+    expect(await noticeOf({ published_since: since, offset: 2 }, 2)).toBe(
+      'Offset 2 is past the last of 2 matching shows. The last page starts at offset 0.',
+    );
+  });
+
+  it('says so beside added_since and after a query was reread', async () => {
+    expect(await noticeOf({ published_since: since, added_since: '2020' }, 2)).toBe(CAN_LEAVE_OUT);
+    const reread = await noticeOf({ query: '"hive daily', published_since: since }, 1);
+    expect(reread).toMatch(/^.*unclosed quote.* published_since can leave out/i);
+    expect(reread?.endsWith(CAN_LEAVE_OUT)).toBe(true);
+  });
+
+  it('says nothing where it was not sent, a search ordered by that date included', async () => {
+    expect(await noticeOf({}, 4)).toBeUndefined();
+    expect(await noticeOf({ sort: 'newest_episode' }, 4)).toBeUndefined();
+    expect(await noticeOf({ added_since: '2020' }, 4)).toBeUndefined();
+  });
+
+  it('says how to check the shows it left out, when leaving it out finds the most', async () => {
+    expect(await noticeOf({ query: '"hive weekly"', published_since: since }, 0)).toBe(
+      `No show matches. 1 show matches without published_since: search again without it. ${CHECK_IT}`,
+    );
+    expect(await noticeOf({ query: 'hourly OR "hive weekly"', published_since: since }, 0)).toBe(
+      `No show matches. 2 shows match without published_since: search again without it. ${CHECK_THEM}`,
+    );
+  });
+
+  it('says that shows can be missing when another change finds the most', async () => {
+    expect(await noticeOf({ languages: ['de'], published_since: since }, 0)).toBe(
+      `No show matches. 2 shows match without languages: search again without it. ${CAN_LEAVE_OUT}`,
+    );
+    const inTitles: Input = { query: 'weekly', search_in: 'title', published_since: since };
+    expect(await noticeOf(inTitles, 0)).toBe(
+      `No show matches in its title alone. 2 shows match in any field: search again with search_in "all". ${CAN_LEAVE_OUT}`,
+    );
+  });
+
+  it('is not blamed for a zero that is there without it too', async () => {
+    for (const query of ['hive nosuchword', 'hourly yearly']) {
+      const notice = await noticeOf({ query, published_since: since }, 0);
+      expect(notice, query).toBe(await noticeOf({ query }, 0));
+      expect(notice, query).not.toMatch(/months old/);
+    }
+    const empty: Input = { query: 'hourly', languages: ['en'], published_since: since };
+    expect(await noticeOf(empty, 0)).toBe(
+      'No show matches, and leaving out any one filter finds none either. Search again with fewer filters.',
+    );
+    // On a later page, the first one has said it.
+    expect(await noticeOf({ query: '"hive weekly"', published_since: since, offset: 5 }, 0)).toBe(
+      'No show matches. 1 show matches without published_since: search again without it.',
+    );
+  });
+
+  it('says that shows can be missing when the counts took too long', async () => {
+    vi.useFakeTimers({ now: 0, toFake: ['Date'] });
+    const { structured } = await search({ query: '"hive weekly"', published_since: since });
+    expect(structured).not.toHaveProperty('no_match');
+    expect(structured.notice).toBe(
+      `No show matches. Leave out a word or a filter and search again. ${CAN_LEAVE_OUT}`,
+    );
+    const { structured: other } = await search({ query: '"hive weekly"', languages: ['de'] });
+    expect(other.notice).toBe('No show matches. Leave out a word or a filter and search again.');
+  });
+
+  it('adds nothing to the notice of a date past the snapshot', async () => {
+    const late = (field: string) =>
+      `${field} is later than the catalog snapshot of 2026-12-19, which holds nothing newer. Use a date up to then; for what shows have published since, call podcast_list_episodes, which reads their feeds live.`;
+    expect(await noticeOf({ published_since: '2026-12-20' }, 0)).toBe(
+      `${late('published_since')} No show matches. 4 shows match without published_since: search again without it.`,
+    );
+    expect(await noticeOf({ published_since: since, added_since: '2026-12-20' }, 0)).toBe(
+      `${late('added_since')} No show matches. 2 shows match without added_since: search again without it.`,
+    );
+  });
+});
+
 it('without a catalog, says how to build one', async () => {
   serveDirectory(temporaryDirectory());
   const { code, data } = await failTool(podcastSearchShows, { query: 'hive' });
@@ -231,6 +425,38 @@ it('without a catalog, says how to build one', async () => {
   expect(data.reason).toBe('catalog_not_ready');
   expect(data).not.toHaveProperty('retryable');
   expect(data.recovery.hint).toMatch(/\bmirror init\b.*podcast_list_reference\b.*\bcoverage\b/);
+});
+
+describe('without a catalog, when a build', () => {
+  const state = { started_at: '2026-12-22T05:00:00.000Z', step: 'loading' } as const;
+
+  it('is running, says to wait for it and not to start another', async () => {
+    const dataDir = temporaryDirectory();
+    const lock = acquireBuildLock(dataDir);
+    try {
+      writeBuildState(dataDir, state);
+      serveDirectory(dataDir);
+      const { data, message } = await failTool(podcastSearchShows, { query: 'hive' });
+      expect(data).toMatchObject({ reason: 'catalog_not_ready', retryable: true });
+      expect(data.recovery.hint).toMatch(/^Do not start another build\..*again in a few minutes/);
+      expect(data.recovery.hint).not.toContain('mirror init');
+      expect(message).toMatch(/still being built.*2026-12-22T05:00:00.000Z.*"loading"/);
+    } finally {
+      lock?.release();
+    }
+  });
+
+  it('stopped before its end, says where and how to start it again', async () => {
+    const dataDir = temporaryDirectory();
+    acquireBuildLock(dataDir)?.release();
+    writeBuildState(dataDir, { ...state, error: 'The disk is full.' });
+    serveDirectory(dataDir);
+    const { data, message } = await failTool(podcastSearchShows, { query: 'hive' });
+    expect(data.reason).toBe('catalog_not_ready');
+    expect(data).not.toHaveProperty('retryable');
+    expect(data.recovery.hint).toContain('mirror init');
+    expect(message).toMatch(/last build stopped at the step "loading"/);
+  });
 });
 
 it('with a damaged catalog, says how to check it', async () => {
@@ -274,6 +500,7 @@ describe('over the made-up shows', () => {
 
       const optional = ['title', 'author', 'description', 'website', 'image_url', 'podcast_guid'];
       optional.push('apple_id', 'apple_url', 'language', 'newest_episode', 'oldest_episode');
+      optional.push('episodes_as_of');
       for (const field of [...optional, 'added', 'copy_of']) {
         const having = structured.shows.filter((show) => field in show).length;
         expect(having, field).toBeGreaterThan(0);
@@ -281,13 +508,14 @@ describe('over the made-up shows', () => {
       }
     });
 
-    it('carry hostile text as it was published', async () => {
-      const { structured } = await search({ limit: 750 });
-      for (const { id, ...source } of HOSTILE_SHOWS) {
-        const show = structured.shows.find((one) => one.feed_id === id);
+    it('carry hostile text as it was published, and names with their references read', async () => {
+      const result = await search({ limit: 750 });
+      const { structured } = result;
+      expect(readSearch(blocksOf(result))).toEqual(structured);
+      for (const source of HOSTILE_SHOWS) {
+        const show = structured.shows.find((one) => one.feed_id === source.id);
         expect(show, source.title ?? '').toMatchObject({
-          title: source.title,
-          author: source.itunesAuthor,
+          ...namesRead(source),
           website: source.link,
           feed_url: source.url,
           image_url: source.imageUrl,
@@ -498,6 +726,7 @@ describe('over the made-up shows', () => {
         ['hive OR', /\bOR\b.*ignored/],
         ['hive AND hour', /\bAND\b.*space/],
         ['"hive hour', /unclosed quote/i],
+        ['hive*', /^A \* is not a wildcard/],
       ] as const) {
         const { structured } = await search({ query });
         expect(structured.total, query).toBeGreaterThan(0);

@@ -56,9 +56,11 @@ export interface FeedCopy {
 
 /**
  * Why there is no copy of a feed. `timed_out` is the call running out of time, for a feed still
- * waiting its turn too. A host that outlasts the limit of its own request is `unreachable`.
+ * waiting its turn too. A host that outlasts the limits of its own request is `unreachable`.
  */
 export interface FeedFailure {
+  /** What the host answered, when that is why the feed is `unreachable`. */
+  httpStatus?: number;
   status: FeedFailureReason;
 }
 
@@ -167,7 +169,7 @@ export interface EpisodeListing {
 /** An episode there is nothing to say about: its feed no longer lists it, or could not be read. */
 export type EpisodeMiss =
   | { episodesInFeed: number; feed: FeedCopy; oldestMs?: number; status: 'not_listed' }
-  | { reason: FeedFailureReason; status: 'feed_unavailable' };
+  | { feed: FeedFailure; status: 'feed_unavailable' };
 
 export interface EpisodesRequest {
   episodes: readonly EpisodeReference[];
@@ -209,6 +211,8 @@ export interface FeedDetails {
   license?: License;
   location?: Location;
   medium?: string;
+  /** The newest date in the feed. Absent when no episode has one. */
+  newestMs?: number;
   people: Credit[];
   trailers: Trailer[];
 }
@@ -227,6 +231,8 @@ export interface TranscriptSource {
 
 /** A declared transcript file that could not be read. */
 export interface FailedTranscript {
+  /** What the host answered, when that is why the file is `unreachable`. */
+  httpStatus?: number;
   reason: TranscriptFailureReason;
   type?: string;
   url: string;
@@ -267,9 +273,12 @@ export interface TranscriptSearchRequest {
 
 /** One passage that matches the whole query. */
 export interface PassageMatch {
+  /** The end of its passage, or of the second of two that a phrase runs across. */
   endS?: number;
   /** The index of its passage, or of the first of two that a phrase runs across. */
   passage: number;
+  /** Where that passage begins. Given exactly when `startS` is, and never later. */
+  passageStartS?: number;
   speaker?: string;
   /** Where the earliest matched term begins: the start of its cue or word, else the last time given before it. */
   startS?: number;

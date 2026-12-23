@@ -28,6 +28,8 @@ export interface SourceShow {
   /** A person's name in the real catalog, which must not reach the store. See {@link OWNER_MARK}. */
   itunesOwnerName: string;
   language: string | null;
+  /** When Podcast Index last stored the feed's episodes. */
+  lastUpdate: SqliteValue | bigint;
   link: string | null;
   newestItemPubdate: SqliteValue | bigint;
   oldestItemPubdate: SqliteValue | bigint;
@@ -70,6 +72,7 @@ export function sourceShow(show: Partial<SourceShow> & { id: number }): SourceSh
     itunesId: 1_500_000_000 + id,
     itunesOwnerName: `${OWNER_MARK}${id}`,
     language: 'en',
+    lastUpdate: NEW_YEAR + 120 * DAY + id,
     link: `https://shows.example.com/${id}`,
     newestItemPubdate: NEW_YEAR + id * 60,
     oldestItemPubdate: NEW_YEAR - 1_000 * DAY,
@@ -180,7 +183,7 @@ export const SHOWS = {
   // Apple IDs: one shared by three feeds, and one that is another show's feed ID.
   appleSharedFirst: sourceShow({ id: 301, itunesId: SHARED_APPLE_ID, popularityScore: 2 }),
   appleSharedSecond: sourceShow({ id: 302, itunesId: SHARED_APPLE_ID, popularityScore: 1 }),
-  appleSharedThird: sourceShow({ id: 303, itunesId: SHARED_APPLE_ID }),
+  appleSharedThird: sourceShow({ id: 303, itunesId: SHARED_APPLE_ID, lastUpdate: 0 }),
   feedIdTwin: sourceShow({ id: 304 }),
   appleIdTwin: sourceShow({ id: 305, itunesId: 304 }),
 
@@ -218,6 +221,7 @@ export const SHOWS = {
     categories: [],
     newestItemPubdate: 0,
     oldestItemPubdate: 0,
+    lastUpdate: 0,
     episodeCount: 0,
   }),
   whitespace: sourceShow({
@@ -245,6 +249,7 @@ export const SHOWS = {
     explicit: null,
     newestItemPubdate: null,
     oldestItemPubdate: null,
+    lastUpdate: null,
     episodeCount: null,
     popularityScore: null,
     createdOn: null,
@@ -283,6 +288,7 @@ export const SHOWS = {
     episodeCount: 'many',
     newestItemPubdate: 'soon',
     oldestItemPubdate: 'long ago',
+    lastUpdate: 'just now',
     popularityScore: 'high',
     createdOn: '',
   }),
@@ -293,6 +299,7 @@ export const SHOWS = {
     episodeCount: -1,
     newestItemPubdate: -1,
     oldestItemPubdate: -1,
+    lastUpdate: -1,
     popularityScore: -1,
     createdOn: -1,
   }),
@@ -301,14 +308,25 @@ export const SHOWS = {
     episodeCount: 9_007_199_254_740_993n,
     newestItemPubdate: 9_223_372_036_854_775_807n,
     oldestItemPubdate: 9_007_199_254_740_992n,
+    lastUpdate: 9_223_372_036_854_775_807n,
     createdOn: 9_007_199_254_740_991n,
   }),
-  fractions: sourceShow({ id: 354, episodeCount: 12.5, newestItemPubdate: 1.5 }),
+  fractions: sourceShow({
+    id: 354,
+    episodeCount: 12.5,
+    newestItemPubdate: 1.5,
+    lastUpdate: 1_767_225_600.5,
+  }),
   /** SQLite turns digits written to a number column into a number. */
   digits: sourceShow({ id: 355, episodeCount: '42', itunesId: '1500000355' }),
 
   /** "No date", as software writes it, and the first second that is a date. */
-  epochDates: sourceShow({ id: 356, newestItemPubdate: 86_400, oldestItemPubdate: 1 }),
+  epochDates: sourceShow({
+    id: 356,
+    newestItemPubdate: 86_400,
+    oldestItemPubdate: 1,
+    lastUpdate: 86_400,
+  }),
   epochNextDay: sourceShow({ id: 357, newestItemPubdate: 86_401, oldestItemPubdate: 86_401 }),
 
   // Feeds that no longer answer.
@@ -351,11 +369,11 @@ export const SHOWS = {
   categoriesGaps: sourceShow({ id: 395, categories: ['', 'Technology', '', '', 'Tech News'] }),
   categoriesNone: sourceShow({ id: 396, categories: [] }),
 
-  // Who recommends whom is in `RECOMMENDATIONS`.
+  // Who recommends whom is in `RECOMMENDATIONS`. For 504, 512 and 601 nobody knows as of when.
   recommended: sourceShow({ id: 501, title: 'Well Regarded', itunesAuthor: 'Host House' }),
   recommenderCafe: sourceShow({ id: 502, itunesAuthor: 'Café Studio' }),
   recommenderCafeAgain: sourceShow({ id: 503, itunesAuthor: 'CAFE STUDIO.' }),
-  recommenderOther: sourceShow({ id: 504, itunesAuthor: 'Other Studio' }),
+  recommenderOther: sourceShow({ id: 504, itunesAuthor: 'Other Studio', lastUpdate: 0 }),
   recommenderBlankFirst: sourceShow({ id: 505, itunesAuthor: '' }),
   recommenderBlankSecond: sourceShow({ id: 506, itunesAuthor: '' }),
   recommendedSibling: sourceShow({ id: 507, itunesAuthor: 'host house' }),
@@ -363,7 +381,7 @@ export const SHOWS = {
 
   // Labelled pairs, in `LOOKALIKES`.
   copyA: sourceShow({ id: 511, title: 'Mirror Hive', popularityScore: 5 }),
-  copyB: sourceShow({ id: 512, title: 'Mirror Hive' }),
+  copyB: sourceShow({ id: 512, title: 'Mirror Hive', lastUpdate: 0 }),
   migratedA: sourceShow({ id: 513, title: 'Moving Hive' }),
   migratedB: sourceShow({ id: 514, title: 'Moving Hive' }),
   mirrorA: sourceShow({ id: 515, title: 'Two Doors' }),
@@ -374,7 +392,12 @@ export const SHOWS = {
   unclearB: sourceShow({ id: 520, title: 'Perhaps Alike, Perhaps Not' }),
 
   // The top of the default order: popularity counts as 9 at most, so the newest of these leads.
-  mostPopular: sourceShow({ id: 601, title: 'Off the Scale', popularityScore: 29 }),
+  mostPopular: sourceShow({
+    id: 601,
+    title: 'Off the Scale',
+    popularityScore: 29,
+    lastUpdate: 0,
+  }),
   topNewest: sourceShow({ id: 602, title: 'Fresh at Nine', popularityScore: 9 }),
   topOlder: sourceShow({
     id: 603,

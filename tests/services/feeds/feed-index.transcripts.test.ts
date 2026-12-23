@@ -123,6 +123,11 @@ describe('a page from a moment', () => {
     expect(read(late, { fromS: 5_000, limit: 5 })).not.toHaveProperty('nextOffset');
   });
 
+  it('begins at the first of the passages that start together', () => {
+    const chorus = vtt([0, 10, 'Ana: one'], [10, 20, 'Bo: two'], [10, 20, 'Ana: three']);
+    expect([9, 10, 15, 30].map((second) => from(chorus, second))).toEqual([0, 1, 1, 1]);
+  });
+
   it('between two passages begins at the one before', () => {
     const gap = vtt([0, 10, 'Ana: one'], [60, 70, 'Bo: two'], [70, 80, 'Ana: three']);
     expect([10, 30, 59.9, 60].map((second) => from(gap, second))).toEqual([0, 0, 0, 1]);
@@ -168,6 +173,7 @@ describe('a match', () => {
         {
           endS: 50,
           passage: 0,
+          passageStartS: 0,
           speaker: 'Ana',
           startS: 20,
           text: 'Welcome to the show about bees. Today the pacific is calm.',
@@ -189,6 +195,7 @@ describe('a match', () => {
       {
         endS: 5.5,
         passage: 0,
+        passageStartS: 0,
         speaker: 'SPEAKER_00',
         startS: 2,
         text: 'we need high pressure in there',
@@ -199,6 +206,73 @@ describe('a match', () => {
   it('has no time or speaker when the file gives none', () => {
     const { matches } = search('Bees are calm.', 'calm', 1, 'text/plain');
     expect(matches).toEqual([{ passage: 0, text: 'Bees are calm.' }]);
+  });
+
+  /** Bo speaks first. Ana's passage begins at 0:58, and she says "smoke" at 1:35. */
+  it.each([
+    [
+      'vtt',
+      'text/vtt',
+      vtt([0, 58, 'Bo: Hello.'], [58, 95, 'Ana: Good evening.'], [95, 114, 'Ana: With smoke.']),
+    ],
+    [
+      'srt',
+      'application/srt',
+      [
+        '1\n00:00:00,000 --> 00:00:58,000\nBo: Hello.',
+        '2\n00:00:58,000 --> 00:01:35,000\nAna: Good evening.',
+        '3\n00:01:35,000 --> 00:01:54,000\nAna: With smoke.',
+      ].join('\n\n'),
+    ],
+    [
+      'json',
+      'application/json',
+      JSON.stringify({
+        segments: [
+          { body: 'Hello.', endTime: 58, speaker: 'Bo', startTime: 0 },
+          { body: 'Good evening.', endTime: 95, speaker: 'Ana', startTime: 58 },
+          { body: 'With smoke.', endTime: 114, speaker: 'Ana', startTime: 95 },
+        ],
+      }),
+    ],
+    [
+      'html',
+      'text/html',
+      [
+        '<cite>Bo:</cite><time>0:00</time><p>Hello.</p>',
+        '<cite>Ana:</cite><time>0:58</time><p>Good evening.</p>',
+        '<cite>Ana:</cite><time>1:35</time><p>With smoke.</p>',
+      ].join(''),
+    ],
+    [
+      'text',
+      'text/plain',
+      '[00:00] Bo: Hello.\n[00:58] Ana: Good evening.\n[01:35] Ana: With smoke.',
+    ],
+  ])('in %s has the start of its passage too, as a page gives it', (format, type, text) => {
+    const found = search(text, 'smoke', 1, type);
+    expect(found).toMatchObject({
+      format,
+      matches: [{ passage: 1, passageStartS: 58, startS: 95 }],
+    });
+    expect(read(text, { limit: 1, offset: 1 }, type).passages[0]?.startS).toBe(58);
+  });
+
+  it('in the first words of its passage has both times, and they are equal', () => {
+    expect(search(TALK, 'measure').matches).toMatchObject([{ passageStartS: 50, startS: 50 }]);
+    // The file gives no time for the word itself, so it has that of the passage.
+    const segments = [{ body: 'Hello there.', endTime: 9, startTime: 4 }, { body: 'With smoke.' }];
+    const json = JSON.stringify({ segments });
+    expect(search(json, 'smoke', 1, 'application/json').matches).toMatchObject([
+      { passageStartS: 4, startS: 4 },
+    ]);
+  });
+
+  it('has neither time when the file gives only an end', () => {
+    const json = JSON.stringify({ segments: [{ body: 'With smoke.', endTime: 9 }] });
+    expect(search(json, 'smoke', 1, 'application/json').matches).toEqual([
+      { endS: 9, passage: 0, text: 'With smoke.' },
+    ]);
   });
 
   it('needs all of the query in one passage, and none of what it excludes', () => {
@@ -248,6 +322,7 @@ describe('a phrase', () => {
         {
           endS: 80,
           passage: 0,
+          passageStartS: 0,
           speaker: 'Ana',
           startS: 30,
           text: 'the sea is calm and high pressure every day',
@@ -264,6 +339,36 @@ describe('a phrase', () => {
     expect(search(cut, '"high pressure" -sea').totalMatches).toBe(0);
     // Without such a phrase, words still have to meet in one passage.
     expect(search(cut, 'sea day').totalMatches).toBe(0);
+  });
+
+  it('that begins where no time is given has only the end', () => {
+    const segments = [{ body: 'calm and high' }, { body: 'pressure', endTime: 49, startTime: 40 }];
+    const json = JSON.stringify({ segments });
+    expect(search(json, '"high pressure"', 1, 'application/json').matches).toEqual([
+      { endS: 49, passage: 0, text: 'calm and high pressure' },
+    ]);
+  });
+
+  it('that ends on a clock that started over has no end', () => {
+    const early = [
+      [5, 10, 'Ana: the sea is calm'],
+      [30, 50, 'Ana: and high'],
+    ] as const satisfies Parameters<typeof vtt>;
+    const across = (...cues: Parameters<typeof vtt>) =>
+      search(vtt(...cues), '"high pressure"').matches;
+    const text = 'the sea is calm and high pressure';
+    const [passage, speaker] = [0, 'Ana'];
+
+    expect(across([3_000, 3_050, 'Ana: calm and high'], [0, 20, 'Ana: pressure'])).toEqual([
+      { passage, passageStartS: 3_000, speaker, startS: 3_000, text: 'calm and high pressure' },
+    ]);
+    // After the passage begins, and still before the words are said.
+    expect(across(...early, [0, 29, 'Ana: pressure'])).toEqual([
+      { passage, passageStartS: 5, speaker, startS: 30, text },
+    ]);
+    expect(across(...early, [70, 71, 'Ana: pressure'])).toEqual([
+      { endS: 71, passage, passageStartS: 5, speaker, startS: 30, text },
+    ]);
   });
 
   it('never runs from one speaker to another', () => {
@@ -296,7 +401,7 @@ describe('a phrase', () => {
   it('may be a word of a script without spaces', () => {
     const japanese = vtt([0, 50, '今日は東'], [50, 80, '京の話']);
     expect(search(japanese, '東京').matches).toEqual([
-      { endS: 80, passage: 0, startS: 0, text: '今日は東 京の話' },
+      { endS: 80, passage: 0, passageStartS: 0, startS: 0, text: '今日は東 京の話' },
     ]);
   });
 });

@@ -90,6 +90,7 @@ describe('a call that fails', () => {
     ['is too large', [TOO_LARGE], /50 MB/],
     ['is no feed', [A_PAGE], /something other than a podcast feed/],
     ['are too large and no feed', [TOO_LARGE, A_PAGE], /50 MB.*something other than/],
+    ['is not there', [{ status: 404 }], /its host answered with HTTP 404\b/],
   ])('and would again, since every feed %s', async (_name, replies, causes) => {
     const ids = replies.map((_, index) => 7_001 + index);
     serveShows(Object.fromEntries(replies.map((reply, index) => [7_001 + index, reply])));
@@ -108,7 +109,7 @@ describe('a call that fails', () => {
   it.each([
     ['does not answer', [NO_CONNECTION]],
     ['is cut off', [CUT_OFF]],
-    ['answers with an error, and another is too large', [{ status: 503 }, TOO_LARGE]],
+    ['has a host that is down, and another is too large', [{ status: 503 }, TOO_LARGE]],
   ])('and may not again, since a feed %s', async (_name, replies) => {
     const ids = replies.map((_, index) => 7_001 + index);
     serveShows(Object.fromEntries(replies.map((reply, index) => [7_001 + index, reply])));
@@ -150,6 +151,7 @@ describe('an episode that is not returned', () => {
       7005: CUT_OFF,
       7006: A_PAGE,
       7007: rss(item('undated')),
+      7008: { status: 410 },
     });
     const episodes = [
       '7001/new',
@@ -162,6 +164,7 @@ describe('an episode that is not returned', () => {
       '7007/gone',
       '7999/x',
       'not one',
+      '7008/x',
     ];
     const { blocks, notice, structured } = await outlastRequest(served, feedUrl(7003), () =>
       ask(podcastGetEpisodes, { episodes }),
@@ -178,6 +181,7 @@ describe('an episode that is not returned', () => {
       ['7007/gone', false, 'not_listed'],
       ['7999/x', false, 'not_in_catalog'],
       ['not one', false, 'invalid_reference'],
+      ['7008/x', false, 'feed_unavailable'],
     ]);
     const guidance = results.map((result) => result.guidance ?? '');
     expect(guidance[0]).toBe('');
@@ -189,18 +193,23 @@ describe('an episode that is not returned', () => {
     expect(guidance[9]).toMatch(/\{feed_id\}\/\{guid\}.*podcast_list_episodes/);
 
     // A feed that was not read says nothing about the episode, and only some are worth another call.
-    const silent = /its host did not answer in full within 10 seconds/;
-    const causes = [/answered with an error/, silent, /50 MB/, /broke off/, /something other than/];
-    const again = [true, true, false, true, false];
-    for (const [index, cause] of causes.entries()) {
-      const text = guidance[index + 2] ?? '';
+    const unread: [position: number, feedId: number, cause: RegExp, again: boolean][] = [
+      [2, 7002, /its host answered with HTTP 503\b/, true],
+      [3, 7003, /its host .*sent nothing for 10 seconds/, true],
+      [4, 7004, /50 MB/, false],
+      [5, 7005, /broke off/, true],
+      [6, 7006, /something other than/, false],
+      [10, 7008, /its host answered with HTTP 410\b/, false],
+    ];
+    for (const [position, feedId, cause, again] of unread) {
+      const text = guidance[position] ?? '';
       expect(text).toMatch(/says nothing about the episode/);
-      expect(text).toContain(`feed ${7_002 + index} (`);
+      expect(text).toContain(`feed ${feedId} (`);
       expect(text).toMatch(cause);
-      expect(/\bcall again in a minute\b/i.test(text), text).toBe(again[index]);
+      expect(/\bcall again in a minute\b/i.test(text), text).toBe(again);
       expect(text).not.toMatch(/does not list/);
     }
-    expect(notice).toMatch(/^9 of 10 episodes were not found: see guidance on those results\.$/);
+    expect(notice).toMatch(/^10 of 11 episodes were not found: see guidance on those results\.$/);
 
     const shown = sections(blocks, 2);
     for (const [index, result] of results.entries()) {

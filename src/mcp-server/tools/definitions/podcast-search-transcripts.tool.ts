@@ -21,9 +21,9 @@ import {
   episodeMissGuidance,
   failedFormatsSection,
   listSection,
+  matchBlock,
   noFeedRead,
   noTranscriptGuidance,
-  passageBlock,
   passageSchema,
   staleNotice,
   toPassage,
@@ -84,10 +84,22 @@ const resultSchema = z
               .number()
               .optional()
               .describe(
-                'When the first matched word is said, in seconds: the start of its cue. Cite this one.',
+                'When the first matched word is said, in seconds: the start of its cue. Cite this for the matched words.',
+              ),
+            passage_start_s: z
+              .number()
+              .optional()
+              .describe(
+                'Where the passage, and so text, begins, in seconds: its start_s in podcast_get_transcript. Cite this for the opening words.',
+              ),
+            end_s: z
+              .number()
+              .optional()
+              .describe(
+                'End of the passage, in seconds, or of the next one when a phrase runs into it.',
               ),
             passage: wholeNumberSchema().describe(
-              'Index of the passage, usable as offset in podcast_get_transcript.',
+              'Index of the passage, usable as offset in podcast_get_transcript. When a phrase runs into the next passage, this is the first of the two, and text and end_s cover both.',
             ),
           })
           .describe('One matching passage.'),
@@ -154,7 +166,11 @@ function toResult(entry: AnsweredEpisode<TranscriptSearch>, language: string | u
         ...heading,
         ...toTranscript(answer.failed, answer.source),
         total_matches: answer.totalMatches,
-        matches: answer.matches.map((match) => ({ ...toPassage(match), passage: match.passage })),
+        matches: answer.matches.map(({ passage, passageStartS, ...match }) => ({
+          ...toPassage(match),
+          ...(passageStartS !== undefined && { passage_start_s: passageStartS }),
+          passage,
+        })),
         ...(answer.noMatch && { no_match: answer.noMatch }),
       };
   }
@@ -178,13 +194,16 @@ function zeroNotice(results: readonly Result[], hasExclusion: boolean): string |
   const terms = [...counts]
     .filter(([, counted]) => counted.length === empty.length)
     .map(([word, counted]) => ({
+      /** Whether one call can return every passage with it: the maximum is per transcript. */
+      isListable: counted.every(({ passages }) => passages <= MAX_MATCHES),
       passages: counted.reduce((sum, { passages }) => sum + passages, 0),
       word,
     }));
   const present = terms
     .filter(({ passages }) => passages > 0)
     .toSorted((a, b) => a.passages - b.passages);
-  const [rarest] = present;
+  /** A word in more passages, such as "and", would bring up any part of the episode. */
+  const rarest = present.find(({ isListable }) => isListable);
   const missing = terms.filter(({ passages }) => passages === 0).map(({ word }) => word);
   const phrases = missing.filter((term) => term.includes(' '));
   const absent = missing.filter((term) => !term.includes(' '));
@@ -192,6 +211,13 @@ function zeroNotice(results: readonly Result[], hasExclusion: boolean): string |
   const apart = phrases.filter((phrase) =>
     phrase.split(' ').every((part) => present.some(({ word }) => word === part)),
   );
+  const next = [
+    ...(rarest && terms.length > 1 ? [`for "${rarest.word}" alone`] : []),
+    ...(apart.length > 0 ? [`for ${quoted(apart)} without the quotes`] : []),
+    ...(!rarest && apart.length === 0 && absent.length === 0 && present.length > 1
+      ? ['for one of them with a rarer word said near it']
+      : []),
+  ];
   const where =
     searched.length === 1
       ? 'No passage of the transcript'
@@ -213,11 +239,7 @@ function zeroNotice(results: readonly Result[], hasExclusion: boolean): string |
           `${quoted(absent)} ${absent.length === 1 ? 'is' : 'are'} in none: transcripts misspell names, so try another spelling or a word said near it.`,
         ]
       : []),
-    ...(rarest && terms.length > 1
-      ? [
-          `Search again for "${rarest.word}" alone${apart.length > 0 ? `, or for ${quoted(apart)} without the quotes` : ''}.`,
-        ]
-      : []),
+    ...(next.length > 0 ? [`Search again ${next.join(', or ')}.`] : []),
     ...(hasExclusion ? ['Passages with an excluded word were left out: try without them.'] : []),
   ].join(' ');
 }
@@ -225,7 +247,7 @@ function zeroNotice(results: readonly Result[], hasExclusion: boolean): string |
 export const podcastSearchTranscripts = tool(NAME, {
   title: 'Search Podcast Transcripts',
   description:
-    'Find where something was said in up to 25 episodes that publish a transcript. Takes episode values from podcast_list_episodes, whose has_transcript filter lists the episodes that can be searched. Returns the first matching passages (up to a minute each), with speaker label, time and the transcript’s URL to cite. Zero matches means no single passage holds all the words, not that they were never said; no_match counts each alone. no_transcript and unavailable mean nothing was searched. To read on around a match, call podcast_get_transcript with its start_s as from_s.',
+    'Find where something was said in up to 25 episodes that publish a transcript. Takes episode values from podcast_list_episodes, whose has_transcript filter lists the episodes that can be searched. Returns the first matching passages (up to a minute each), with speaker label, the times of the match and of its passage, and the transcript’s URL to cite. Zero matches means no single passage holds all the words, not that they were never said; no_match counts each alone. no_transcript and unavailable mean nothing was searched. To read on from a match, call podcast_get_transcript with its start_s as from_s; for what came before it, set offset to its passage number less one or two.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -233,7 +255,7 @@ export const podcastSearchTranscripts = tool(NAME, {
     query: z
       .string()
       .describe(
-        'Words that must all be said within one passage, ignoring case and accents, so one to three distinctive words find the most. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: varroa OR "mite treatment".',
+        'Words that must all be said within one passage, ignoring case and accents, so one to three distinctive words find the most. Each matches only in the form typed: mite does not find mites, so join the forms with OR. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: varroa OR "mite treatment".',
       ),
     language: z
       .string()
@@ -293,7 +315,7 @@ export const podcastSearchTranscripts = tool(NAME, {
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'The feed of every episode asked for could not be read.',
       recovery:
-        'Call the tool again in a minute, unless the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
+        'Call the tool again in a minute, unless the host answered with a lasting HTTP error such as 404, or the feed is too large or is not a podcast feed. podcast_get_related_shows may list another feed of the same show.',
       retryable: true,
     },
   ],
@@ -321,7 +343,7 @@ export const podcastSearchTranscripts = tool(NAME, {
     );
     const answered = entries.filter((entry) => 'answer' in entry);
     const unread = answered.flatMap(({ answer, feed }) =>
-      answer.status === 'feed_unavailable' ? [{ feedId: feed.feedId, status: answer.reason }] : [],
+      answer.status === 'feed_unavailable' ? [{ feedId: feed.feedId, ...answer.feed }] : [],
     );
     if (unread.length === entries.length) {
       throw ctx.fail('feed_unavailable', ...noFeedRead(unread));
@@ -381,9 +403,7 @@ export const podcastSearchTranscripts = tool(NAME, {
             : []),
           ...(result.guidance === undefined ? [] : [escapeMarkdownInline(result.guidance)]),
         ].join('\n'),
-        ...result.matches.map(({ passage, ...match }) =>
-          passageBlock({ ...match, index: passage }),
-        ),
+        ...result.matches.map(matchBlock),
         ...(result.no_match
           ? [
               listSection(

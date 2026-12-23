@@ -3,7 +3,7 @@
  * Everything here is plain, structured-clonable data: it is cached inside the
  * feed worker and rows of it cross the thread. A field the publisher left out,
  * or wrote unreadably, is absent; no parser fills one in.
- * @module src/services/feeds/types
+ * @module services/feeds/types
  */
 
 /** Why a feed could not be read. The parser reports the last three; fetching reports the rest, and a body over its cap. */

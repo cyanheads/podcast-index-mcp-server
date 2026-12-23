@@ -23,6 +23,7 @@ import {
   readBuildStatus,
   storePaths,
   writeBuildState,
+  writePointer,
 } from '@/services/catalog/store-files.js';
 import {
   CatalogHost,
@@ -105,7 +106,7 @@ describe.each(['bun', 'node'] as const)('under %s', (runtime) => {
       expect(cli.lines).toContain('Sorting 200 shows. This prints nothing for several minutes.');
       expect(cli.lines.at(-1)).toBe('Checking the new store.');
       expect(cli.stderr).toContain(
-        'The catalog build failed: The downloaded catalog holds only 200 shows, and at least 1000000 were expected, so the upload is probably incomplete. The catalog in use was kept. Try again later.\n',
+        'The catalog build failed: The downloaded catalog holds only 200 shows, and at least 1000000 were expected, so the upload is probably incomplete. It was not put in use. Try again later.\n',
       );
       expect(findReadyStore(dataDir)?.pointer).toEqual(before);
       expect(host.requests.every(({ userAgent }) => userAgent?.startsWith('podcast-index-'))).toBe(
@@ -205,6 +206,30 @@ describe.each(['bun', 'node'] as const)('under %s', (runtime) => {
       expect(server.stderr).not.toMatch(/^\s+at .+:\d+:\d+\)?$/m);
       expect(server.lines).toEqual([]);
       expect(host.requests).toEqual([]);
+    });
+
+    it('logs which directory it reads, and whether a catalog is there', async () => {
+      const logs = join(home, 'logs');
+      mkdirSync(logs);
+      const env = { LOGS_DIR: logs, MCP_TRANSPORT_TYPE: 'stdio' };
+      const logged = (server: TestProcess) => [server.stderr, contents(logs)].join('\n');
+      const without = start([], { env });
+      await without.until(() => logged(without).includes(`No podcast catalog in ${dataDir}.`));
+
+      installCopy(dataDir, oldStore, '2026-12-26');
+      const server = start([], { env });
+      await server.until(() =>
+        logged(server).includes(`Podcast catalog of 2026-12-26 in ${dataDir}.`),
+      );
+
+      const { pointer } = installCopy(dataDir, oldStore, '2026-12-25');
+      writePointer(dataDir, { ...pointer, schema: pointer.schema - 1 });
+      const upgraded = start([], { env });
+      await upgraded.until(() =>
+        logged(upgraded).includes(
+          `The podcast catalog of 2026-12-25 in ${dataDir} was built for another version of this server and has to be built again.`,
+        ),
+      );
     });
 
     it('serves its guide from any working directory', async () => {

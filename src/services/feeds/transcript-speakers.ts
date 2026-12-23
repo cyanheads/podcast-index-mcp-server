@@ -3,7 +3,7 @@
  * text: finds what may be a label at the start of a line, then settles from the
  * whole file which labels are speakers. Where that stays open, the words are
  * credited to nobody, never to whoever spoke before.
- * @module src/services/feeds/transcript-speakers
+ * @module services/feeds/transcript-speakers
  */
 
 import { parseClock } from './dates.js';

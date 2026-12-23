@@ -9,11 +9,13 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { podcastListReference } from '@/mcp-server/tools/definitions/podcast-list-reference.tool.js';
 import { podcastSearchShows } from '@/mcp-server/tools/definitions/podcast-search-shows.tool.js';
+import { SCHEMA_VERSION } from '@/services/catalog/schema.js';
 import { parseShowReference } from '@/services/catalog/show-reference.js';
 import {
   acquireBuildLock,
   type BuildState,
   writeBuildState,
+  writePointer,
 } from '@/services/catalog/store-files.js';
 import { CatalogModel } from '../helpers/catalog-model.js';
 import { readReference } from '../helpers/catalog-text.js';
@@ -110,6 +112,7 @@ describe('without a catalog', () => {
       ['Podcast GUID', 'podcast_guid'],
       ['Feed URL', 'feed_url'],
       ['Apple Podcasts ID or link', 'apple_id'],
+      ['Share link with an Apple ID', 'apple_id'],
       ['podcastindex.org link', 'feed_id'],
     ]);
     const episode = identifiers.find(({ form }) => form === 'Episode');
@@ -120,6 +123,24 @@ describe('without a catalog', () => {
     expect(notesOf('Podcast GUID')).toMatch(/\bOnly a GUID in the form of a UUID\b.*\bfeed_id\b/);
     expect(parseShowReference('hive-text-guid').kind).toBe('unrecognized');
     expect(notesOf('Feed URL')).toMatch(/\bhost, path and query string must match\b/);
+    const shareLinks =
+      notesOf('Share link with an Apple ID')?.match(/[\w.]+\/[\w/]*\{apple_id\}/g) ?? [];
+    expect(shareLinks.toSorted()).toEqual([
+      'castro.fm/itunes/{apple_id}',
+      'episodes.fm/{apple_id}',
+      'overcast.fm/itunes{apple_id}',
+      'pca.st/itunes/{apple_id}',
+      'plinkhq.com/i/{apple_id}',
+      'pod.link/{apple_id}',
+      'podcastrepublic.net/podcast/{apple_id}',
+      'podfollow.com/{apple_id}',
+    ]);
+    for (const shareLink of shareLinks) {
+      expect(parseShowReference(shareLink.replace('{apple_id}', '1056838077')), shareLink).toEqual({
+        kind: 'apple_id',
+        appleId: 1_056_838_077,
+      });
+    }
     expect(readReference(blocksOf(result))).toEqual(result.structured);
   });
 });
@@ -135,14 +156,19 @@ describe('coverage', () => {
   };
 
   /** A data directory, with a catalog of two shows or without, and a build that runs or has stopped. */
-  async function serve(options: { build?: 'failed' | 'running'; catalog: boolean }) {
+  async function serve(options: {
+    build?: 'failed' | 'running';
+    catalog: boolean;
+    schema?: number;
+  }) {
     const dataDir = temporaryDirectory();
     if (options.catalog) {
-      await installStore(dataDir, {
+      const { pointer } = await installStore(dataDir, {
         builtAt: new Date('2026-12-14T05:00:00.000Z'),
         shows: [SHOWS.hiveHour, SHOWS.latin],
         snapshotDate: '2026-12-12',
       });
+      writePointer(dataDir, { ...pointer, schema: options.schema ?? pointer.schema });
     }
     if (options.build) {
       const lock = acquireBuildLock(dataDir);
@@ -205,6 +231,33 @@ describe('coverage', () => {
       expect(told ?? '').not.toContain('mirror init');
     }
     expect(readReference(blocksOf(result))).toEqual(result.structured);
+  });
+
+  it.each([
+    [
+      undefined,
+      /^The catalog on this server was built for another version of it and has to be built again\. .*\bmirror init\b/,
+    ],
+    ['running', /^A catalog build is running\. Search works as soon as it finishes/],
+    ['failed', /\bstopped before it finished\b.*\bno catalog is available\b.*\bmirror init\b/],
+  ] as const)('with a catalog of another version and a build that is %s', async (build, notice) => {
+    for (const schema of [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1]) {
+      await serve({ catalog: true, schema, ...(build && { build }) });
+      const result = await list({ topic: 'coverage' });
+      expect(result.structured.coverage).toMatchObject({ ready: false, build: build ?? 'none' });
+      expect(result.structured.coverage).not.toHaveProperty('snapshot_date');
+      expect(result.structured.notice).toMatch(notice);
+      expect(result.text).toContain('- Built at: none');
+      expect(readReference(blocksOf(result))).toEqual(result.structured);
+    }
+  });
+
+  it('says that the catalog cannot tell which shows still publish', async () => {
+    await serve({ catalog: true });
+    const { structured } = await list({ topic: 'coverage' });
+    expect(structured.coverage?.not_available).toContain(
+      'A complete list of shows that still publish: newest_episode and episode_count hold as of episodes_as_of, which can be months before the snapshot. podcast_list_episodes with limit 1 has the live values for shows you name',
+    );
   });
 });
 

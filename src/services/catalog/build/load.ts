@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises';
 import { z } from '@cyanheads/mcp-ts-core';
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import papaparse from 'papaparse';
-import { isHtml } from '@/services/text/html.js';
+import { isHtml, oneLine } from '@/services/text/html.js';
 import { normalizeLanguage } from '@/services/text/language-names.js';
 import { cleanLines, collapseWhitespace, normalizeText } from '@/services/text/normalize.js';
 import { notesToMarkdown } from '@/services/text/notes-markdown.js';
@@ -133,6 +133,8 @@ export async function readLookalikes(
 interface SourceShow {
   added: number;
   appleId: number;
+  /** When Podcast Index last stored the feed's episodes. A later read that finds none newer leaves it. */
+  asOf: number;
   author: string;
   categories: string;
   description: string;
@@ -164,6 +166,12 @@ const LAST_DATE = 253_402_300_799;
 const date = (column: string) =>
   `iif(typeof(${column}) = 'integer' AND ${column} BETWEEN 86401 AND ${LAST_DATE}, ${column}, 0)`;
 
+/**
+ * When Podcast Index last stored the episodes. For one show in a thousand, all listed when the
+ * catalog began in 2020, the column holds an older date that is no such moment.
+ */
+const STORED_AT = `iif(${date('lastUpdate')} < ${date('createdOn')}, 0, ${date('lastUpdate')})`;
+
 const SOURCE_CATEGORIES = Array.from(
   { length: 10 },
   (_, index) => `nullif(${text(`category${index + 1}`)}, '')`,
@@ -180,7 +188,7 @@ const SELECT_SHOWS = `
     ${text('originalUrl')} AS originalUrl, ${text('imageUrl')} AS imageUrl, ${text('podcastGuid')} AS guid,
     ${integer('itunesId')} AS appleId, ${text('language')} AS language, ${integer('explicit')} AS explicit,
     ${integer('episodeCount')} AS episodes, ${date('newestItemPubdate')} AS newest,
-    ${date('oldestItemPubdate')} AS oldest, ${date('createdOn')} AS added,
+    ${date('oldestItemPubdate')} AS oldest, ${date('createdOn')} AS added, ${STORED_AT} AS asOf,
     ${integer('popularityScore')} AS popularity, coalesce(r.shows, 0) AS recommendedBy,
     concat_ws('|', ${SOURCE_CATEGORIES}) AS categories
   FROM podcasts p NOT INDEXED LEFT JOIN temp.recommended r ON r.id = p.id
@@ -228,7 +236,7 @@ function loadRecommendations(
     let author = authors.get(feedId);
     if (author === undefined) {
       const row = findAuthor.get<{ author: string }>(feedId);
-      author = row ? authorIdentity(row.author, feedId) : null;
+      author = row ? authorIdentity(oneLine(row.author), feedId) : null;
       authors.set(feedId, author);
     }
     return author;
@@ -316,9 +324,9 @@ const addressOrNull = (value: string) => textOrNull(value.replace(/\p{Cc}+/gu, '
 const numberOrNull = (value: number) => value || null;
 
 /**
- * A description with its HTML as Markdown, its line endings as LF and no control characters. Left as it is, its tags would be found as words:
- * `style` or `target` in every tenth show that has one. The source cuts descriptions at 1,000
- * characters, which can leave the start of a tag at the end.
+ * A description with its HTML as Markdown, its line endings as LF and no control characters. Left
+ * as it is, its tags would be found as words: `style` or `target` in every tenth show that has one.
+ * The source cuts descriptions at 1,000 characters, which can leave the start of a tag at the end.
  */
 function readDescription(text: string): string {
   return isHtml(text) ? notesToMarkdown(text.replace(/<\/?$/, '')) : cleanLines(text);
@@ -332,11 +340,10 @@ function loadShows(
   report: (line: string) => void,
 ): number {
   const insertShow = store.prepare(`INSERT INTO show VALUES (${Array(14).fill('?').join(', ')})`);
-  const insertFacts = store.prepare('INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  const insertFacts = store.prepare('INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insertText = store.prepare(
     'INSERT INTO search(rowid, title, author, description, tags) VALUES (?, ?, ?, ?, ?)',
   );
-  const insertGroup = store.prepare('INSERT INTO rank_group VALUES (?, ?, ?, ?)');
   const facets: Record<FacetKind, Map<string, number>> = {
     category: new Map(),
     language: new Map(),
@@ -345,30 +352,21 @@ function loadShows(
     facets[kind].set(value, (facets[kind].get(value) ?? 0) + 1);
   const urlKeys = new UrlKeys(sourceRows * 2);
 
-  let group: { first: number; popularity: number; recommendedBy: number } | undefined;
   let pos = 0;
-  const closeGroup = () => {
-    if (group) insertGroup.run(group.first, pos, group.popularity, group.recommendedBy);
-  };
-
   for (const row of source.prepare(SELECT_SHOWS).iterate<SourceShow>()) {
-    const popularity = Math.min(row.popularity, MAX_RANKED_POPULARITY);
-    if (group?.popularity !== popularity || group.recommendedBy !== row.recommendedBy) {
-      closeGroup();
-      group = { first: pos + 1, popularity, recommendedBy: row.recommendedBy };
-    }
     pos++;
-
     const categories = [...new Set(splitCategories(row.categories))];
     const language = normalizeLanguage(row.language) || null;
     const originalUrl = row.originalUrl === row.feedUrl ? null : textOrNull(row.originalUrl);
     const guid = lineOrNull(row.guid);
+    /** What is shown, hashed and indexed alike: as an episode's title is read, entities decoded. */
+    const [title, author] = [oneLine(row.title), oneLine(row.author)];
     const description = readDescription(row.description);
     insertShow.run(
       pos,
       row.feedId,
-      lineOrNull(row.title),
-      lineOrNull(row.author),
+      title || null,
+      author || null,
       textOrNull(description),
       addressOrNull(row.website),
       row.feedUrl,
@@ -378,13 +376,14 @@ function loadShows(
       numberOrNull(row.appleId),
       language,
       joinCategories(categories),
-      titleHash(row.title),
+      titleHash(title),
     );
     insertFacts.run(
       pos,
       numberOrNull(row.newest),
       numberOrNull(row.oldest),
       numberOrNull(row.added),
+      numberOrNull(row.asOf),
       row.episodes,
       row.popularity,
       row.recommendedBy,
@@ -392,8 +391,8 @@ function loadShows(
     );
     insertText.run(
       pos,
-      searchableName(row.title),
-      searchableName(row.author),
+      searchableName(title),
+      searchableName(author),
       normalizeText(description),
       showTags({ categories, language, explicit: row.explicit > 0 }),
     );
@@ -406,7 +405,6 @@ function loadShows(
       report(`  ${pos.toLocaleString('en-US')} of ${sourceRows.toLocaleString('en-US')} shows`);
     }
   }
-  closeGroup();
   urlKeys.write(store);
 
   const insertFacet = store.prepare('INSERT INTO facet VALUES (?, ?, ?)');

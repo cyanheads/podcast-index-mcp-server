@@ -112,7 +112,8 @@ describe('a call that fails', () => {
     ['are too large and no feed', [TOO_LARGE, '<html></html>'], false],
     ['does not answer', [NO_CONNECTION], true],
     ['is cut off', [feed.slice(0, 400)], true],
-    ['is no feed, and another answers with an error', ['<html></html>', { status: 500 }], true],
+    ['is no feed, and another has a host that fails', ['<html></html>', { status: 500 }], true],
+    ['is no feed, and another is gone', ['<html></html>', { status: 404 }], false],
   ])('has only feeds of which one %s', async (_name, replies, retryable) => {
     const ids = replies.map((_, index) => 7_001 + index);
     serveShows(Object.fromEntries(replies.map((reply, index) => [7_001 + index, reply])));
@@ -224,19 +225,35 @@ describe('an episode that was not searched', () => {
     expect(notice).not.toMatch(/No passage|whole query/);
   });
 
-  it.each<[string, Reply[], string[], boolean]>([
-    ['hold no text', ['WEBVTT\n\n'], ['empty'], false],
-    ['are no transcript', ['<html><body><p>Sign in</p></body></html>'], ['unreadable'], false],
-    ['are too large', [TOO_LARGE], ['too_large'], false],
+  it.each<[string, Reply[], { http_status?: number; reason: string }[], boolean]>([
+    ['hold no text', ['WEBVTT\n\n'], [{ reason: 'empty' }], false],
+    [
+      'are no transcript',
+      ['<html><body><p>Sign in</p></body></html>'],
+      [{ reason: 'unreadable' }],
+      false,
+    ],
+    ['are too large', [TOO_LARGE], [{ reason: 'too_large' }], false],
     [
       'fail in all three ways',
       ['WEBVTT\n\n', '%PDF-1.7', TOO_LARGE],
-      ['empty', 'unreadable', 'too_large'],
+      [{ reason: 'empty' }, { reason: 'unreadable' }, { reason: 'too_large' }],
       false,
     ],
-    ['do not answer', [NO_CONNECTION], ['unreachable'], true],
-    ['are gone, or hold no text', ['WEBVTT\n\n', { status: 404 }], ['empty', 'unreachable'], true],
-  ])('because its files %s, says whether to call again', async (_n, replies, reasons, again) => {
+    ['do not answer', [NO_CONNECTION], [{ reason: 'unreachable' }], true],
+    [
+      'are gone, or hold no text',
+      ['WEBVTT\n\n', { status: 404 }],
+      [{ reason: 'empty' }, { http_status: 404, reason: 'unreachable' }],
+      false,
+    ],
+    [
+      'are asked for too often',
+      [{ status: 429 }],
+      [{ http_status: 429, reason: 'unreachable' }],
+      true,
+    ],
+  ])('because its files %s, says whether to call again', async (_n, replies, failures, again) => {
     const urls = replies.map((_, index) => `https://t.example/${index}.vtt`);
     const { host } = serveShows({
       7001: rss(item('g1', { rest: urls.map((url) => transcriptLink(url, 'text/vtt')).join('') })),
@@ -249,7 +266,7 @@ describe('an episode that was not searched', () => {
     const [result] = structured.results;
     expect(result?.status).toBe('unavailable');
     expect(result?.failed_formats).toEqual(
-      reasons.map((reason, index) => ({ reason, type: 'text/vtt', url: urls[index] })),
+      failures.map((failure, index) => ({ ...failure, type: 'text/vtt', url: urls[index] })),
     );
     expect(result).not.toHaveProperty('source_url');
     expect(result?.guidance).toMatch(/podcast_get_episodes with include_chapters true/);
@@ -300,6 +317,7 @@ describe('a transcript that was searched', () => {
             {
               end_s: 20,
               passage: 0,
+              passage_start_s: 0,
               speaker: 'Mara',
               start_s: 10,
               text: 'Good evening. We open the hive with smoke.',
@@ -307,6 +325,7 @@ describe('a transcript that was searched', () => {
             {
               end_s: 40,
               passage: 2,
+              passage_start_s: 30,
               speaker: 'Mara',
               start_s: 30,
               text: 'Smoke first, honey later.',
@@ -323,8 +342,63 @@ describe('a transcript that was searched', () => {
     expect(notice).toBeUndefined();
     const [section = []] = sections(blocks, 2);
     expect(notShown(structured.results[0] ?? {}, section, ['matches.text'])).toEqual([]);
-    expect(textOf(section)).toContain('0:00:10 (10 s) to 0:00:20 (20 s) · passage 0');
+    const lines = textOf(section).split('\n');
+    expect(lines).toContain(
+      'Mara · match at 0:00:10 (10 s) · passage 0, 0:00:00 (0 s) to 0:00:20 (20 s)',
+    );
+    // Both times are there although they are the same.
+    expect(lines).toContain(
+      'Mara · match at 0:00:30 (30 s) · passage 2, 0:00:30 (30 s) to 0:00:40 (40 s)',
+    );
     expect(textOf(section)).toContain('2 matching passages');
+  });
+
+  it.each([
+    [
+      'a start and no end',
+      'text/plain',
+      '[00:58] Mara: Good evening.\n[01:35] Mara: With smoke.',
+      { passage: 0, passage_start_s: 58, start_s: 95 },
+      'Mara · match at 0:01:35 (95 s) · passage 0, 0:00:58 (58 s) to end not given',
+    ],
+    [
+      'an end and no start',
+      'application/json',
+      JSON.stringify({ segments: [{ body: 'With smoke.', endTime: 9 }] }),
+      { end_s: 9, passage: 0 },
+      'Speaker not given · match time not given · passage 0, start not given to 0:00:09 (9 s)',
+    ],
+    [
+      'no times',
+      'text/plain',
+      'Mara: Good evening.\nMara: With smoke.',
+      { passage: 0 },
+      'Mara · no times · passage 0',
+    ],
+    [
+      'a phrase that runs into the next passage',
+      'text/vtt',
+      'WEBVTT\n\n00:10.000 --> 00:50.000\n<v Mara>First with\n\n00:50.000 --> 01:40.500\n<v Mara>smoke, then honey.',
+      { end_s: 100.5, passage: 0, passage_start_s: 10, start_s: 10 },
+      'Mara · match at 0:00:10 (10 s) · passage 0, 0:00:10 (10 s) to 0:01:40 (100.5 s)',
+    ],
+  ])('with %s shows on both surfaces what the file gives', async (...row) => {
+    const [, type, file, times, heading] = row;
+    const url = 'https://t.example/one';
+    const { host } = serveShows({ 7001: rss(item('g1', { rest: transcriptLink(url, type) })) });
+    host.serve(url, file);
+    const { blocks, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: heading.includes('100.5') ? '"with smoke"' : 'smoke',
+    });
+    const [result] = structured.results;
+    const { speaker: _speaker, text: _text, ...given } = result?.matches[0] ?? {};
+    expect(given).toEqual(times);
+    expect(textOf(blocks).split('\n')).toContain(heading);
+    expect(notShown(result ?? {}, blocks, ['matches.text'])).toEqual([]);
+
+    const page = await ask(podcastGetTranscript, { episode: '7001/g1', limit: 1, offset: 0 });
+    expect(page.structured.passages[0]?.start_s).toBe(result?.matches[0]?.passage_start_s);
   });
 
   it('is the file that can be read, after those that cannot', async () => {
@@ -368,6 +442,24 @@ describe('a transcript that was searched', () => {
       });
       expect(structured.results[0]?.source_url, language).toBe(`https://t.example/${source}.vtt`);
     }
+  });
+
+  it('gives the time of the word found, after letters that are read as two', async () => {
+    const { host } = serveShows({ 7001: feed });
+    // One voice, so one passage: the last words are in its second cue, ten seconds in.
+    host.serve(FILE, vtt(['A', 'Weiße Bjørnæ, große Straße.'], ['A', 'Mite and Łódź.']));
+    const find = async (query: string) => {
+      const input = { episodes: ['7001/g1'], query };
+      const { notice, structured } = await ask(podcastSearchTranscripts, input);
+      return { at: structured.results[0]?.matches?.map(({ start_s }) => start_s), notice };
+    };
+    expect(await find('lodz')).toEqual({ at: [10], notice: undefined });
+    expect(await find('strasse')).toEqual({ at: [0], notice: undefined });
+    expect(await find('mite*')).toEqual({
+      at: [10],
+      notice:
+        'A * is not a wildcard: join the forms of a word with OR, or give each its own minus.',
+    });
   });
 
   it('is searched once for an episode named twice', async () => {
@@ -449,6 +541,73 @@ describe('a search without a match', () => {
     expect(notice).toMatch(/excluded word were left out/);
     const words = listUnder(blocks, 'Passages that hold each word on its own');
     expect(words.map(({ text }) => text)).toEqual(['smoke: 3', 'honey: 1', 'drone: 0']);
+  });
+
+  /** Searches an episode for each of these transcripts, and reads which word the notice names next. */
+  async function searchFor(query: string, ...transcripts: string[]) {
+    const urls = transcripts.map((_, index) => `https://t.example/${index}.vtt`);
+    const items = urls.map((url, index) => item(`g${index}`, { rest: transcriptLink(url) }));
+    const { host } = serveShows({ 7001: rss(items.join('')) });
+    for (const [index, file] of transcripts.entries()) host.serve(urls[index] as string, file);
+    const episodes = urls.map((_, index) => `7001/g${index}`);
+    const search = (words: string) =>
+      ask(podcastSearchTranscripts, { episodes, matches_per_episode: 20, query: words });
+    const { notice = '' } = await search(query);
+    const next = /Search again for "(\w+)" alone/.exec(notice)?.[1];
+    return { next, notice, search };
+  }
+
+  it('names a word to search for next while one call can return all it is in', async () => {
+    const { next, search } = await searchFor('honey and', passagesOf('and', 20));
+    expect(next).toBe('and');
+    const { notice, structured } = await search('and');
+    expect(structured.results[0]).toMatchObject({ total_matches: 20 });
+    expect(structured.results[0]?.matches).toHaveLength(20);
+    expect(notice).toBeUndefined();
+  });
+
+  it('names no word that is in more passages than one call returns', async () => {
+    const { notice } = await searchFor('honey and', passagesOf('and', 21));
+    expect(notice).toMatch(
+      /Alone, "and" is in 21 passages\. "honey" is in none: .*said near it\.$/,
+    );
+  });
+
+  it('asks that of each transcript, since a call returns so many of each', async () => {
+    const all = await searchFor('honey and', passagesOf('and', 20), passagesOf('and', 20));
+    expect(all.next).toBe('and');
+    const { structured } = await all.search('and');
+    expect(structured.results.map(({ matches }) => matches.length)).toEqual([20, 20]);
+    // One more than a call returns of the first, though both together are fewer than 40.
+    const most = await searchFor('honey and', passagesOf('and', 21), passagesOf('and', 1));
+    expect(most.notice).toContain('"and" is in 22 passages');
+    expect(most.next).toBeUndefined();
+  });
+
+  it('passes over a rarer word that no call can return whole', async () => {
+    const { next, notice } = await searchFor(
+      'smoke and',
+      vtt(
+        ...Array.from({ length: 33 }, (_, i) => [`V${i % 2}`, i < 21 ? 'and' : 'smoke'] as const),
+      ),
+      passagesOf('smoke', 12),
+    );
+    expect(notice).toContain('"and" is in 21 passages and "smoke" is in 24 passages');
+    expect(next).toBe('smoke');
+  });
+
+  it('for words that are each said too often asks for a rarer one beside them', async () => {
+    const often = vtt(
+      ...Array.from({ length: 42 }, (_, i) => [`V${i % 2}`, i < 21 ? 'and' : 'smoke'] as const),
+    );
+    const apart = await searchFor('smoke and', often);
+    expect(apart.notice).toMatch(
+      /"smoke" is in 21 passages and "and" is in 21 passages\. Search again for one of them with a rarer word said near it\.$/,
+    );
+    const phrase = await searchFor('"smoke and"', often);
+    expect(phrase.notice).toMatch(
+      /21 passages\. Search again for "smoke and" without the quotes\.$/,
+    );
   });
 
   it('for one word has nothing left to suggest but another spelling', async () => {
@@ -704,10 +863,15 @@ it('takes no contact of an owner or author from a feed', async () => {
 it('publishes whole numbers as plain integers', () => {
   expect(numbersIn(podcastSearchTranscripts.output)).toEqual({
     ...plainIntegers(
+      'results.failed_formats.http_status',
       'results.total_matches',
       'results.matches.passage',
       'results.no_match.passages',
     ),
-    ...plainNumbers('results.matches.end_s', 'results.matches.start_s'),
+    ...plainNumbers(
+      'results.matches.end_s',
+      'results.matches.passage_start_s',
+      'results.matches.start_s',
+    ),
   });
 });

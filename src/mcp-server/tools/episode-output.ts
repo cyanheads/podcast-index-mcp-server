@@ -207,10 +207,34 @@ export function placeAndTermsLine(
   return `Location: ${place?.join(', ') ?? 'Not given'} | License: ${terms?.join(', ') ?? 'Not given'}`;
 }
 
+// Files a host refused
+
+export const httpStatusSchema = wholeNumberSchema()
+  .optional()
+  .describe(
+    'With unreachable, the HTTP error the host answered with. 408, 425, 429 and 5xx may pass; any other will not. Absent when it gave no answer.',
+  );
+
+/** `http_status`, to spread into a row: left out when no HTTP error was the reason. */
+export const httpStatusField = (httpStatus: number | undefined) =>
+  httpStatus === undefined ? {} : { http_status: httpStatus };
+
+/** The statuses below 500 that say to come back later: too slow, too early, too many requests. */
+const PASSING_STATUSES: ReadonlySet<number> = new Set([408, 425, 429]);
+
+/** Whether a host's answer means that it would answer the same again. */
+const isLastingAnswer = (httpStatus: number | undefined) =>
+  httpStatus !== undefined && httpStatus < 500 && !PASSING_STATUSES.has(httpStatus);
+
+/** `unreachable, HTTP 404`, or the status alone. */
+export function statusText(status: string, httpStatus: number | undefined): string {
+  return httpStatus === undefined ? status : `${status}, HTTP ${httpStatus}`;
+}
+
 // Feeds that could not be read, or not just now
 
 const FEED_PROBLEMS: Readonly<Record<FeedFailureReason, string>> = {
-  unreachable: 'its host did not answer in full within 10 seconds, or answered with an error',
+  unreachable: 'its host could not be reached, sent nothing for 10 seconds, or took more than 25',
   timed_out: 'there was no time left to read it',
   too_large:
     'it is over this server’s limit of 50 MB, 50,000 episodes, a million characters in one episode or 10 seconds of parsing',
@@ -220,7 +244,7 @@ const FEED_PROBLEMS: Readonly<Record<FeedFailureReason, string>> = {
 
 /** What each status of a feed says, for the schemas that carry one. */
 export const FEED_STATUS_TEXT =
-  'ok: read within the last 15 minutes. stale: an older copy, from read_at. Not read: unreachable (no full answer within 10 seconds, or an HTTP error), timed_out (this call’s 30 seconds ran out first), too_large (over 50 MB, 50,000 episodes, a million characters in one episode or 10 seconds of parsing), truncated, not_a_feed.';
+  'ok: read within the last 15 minutes. stale: an older copy, from read_at. Not read: unreachable (no connection, nothing sent for 10 seconds, not complete after 25, or the HTTP error in http_status), timed_out (this call’s 30 seconds ran out first), too_large (over 50 MB, 50,000 episodes, a million characters in one episode or 10 seconds of parsing), truncated (the document broke off before its end), not_a_feed (the address returns something else).';
 
 /** A feed there is no copy of. */
 export type UnreadFeed = FeedFailure & { feedId: number };
@@ -234,21 +258,29 @@ export function wasRead<Report extends FeedCopy | FeedFailure>(
 
 /** Each feed once, with what went wrong. */
 export function unreadFeedsText(feeds: readonly UnreadFeed[]): string {
-  return [...new Map(feeds.map(({ feedId, status }) => [feedId, status]))]
-    .map(([feedId, status]) => `feed ${feedId} (${FEED_PROBLEMS[status]})`)
-    .join(', ');
+  const problems = new Map(
+    feeds.map(({ feedId, httpStatus, status }) => [
+      feedId,
+      httpStatus === undefined
+        ? FEED_PROBLEMS[status]
+        : `its host answered with HTTP ${httpStatus}`,
+    ]),
+  );
+  return Array.from(problems, ([feedId, problem]) => `feed ${feedId} (${problem})`).join(', ');
 }
 
 /** Whether calling again would end the same way. */
-const isLasting = ({ status }: UnreadFeed) => status === 'too_large' || status === 'not_a_feed';
+const isLasting = ({ httpStatus, status }: UnreadFeed) =>
+  status === 'too_large' || status === 'not_a_feed' || isLastingAnswer(httpStatus);
 
 const OTHER_FEED = 'podcast_get_related_shows may list another feed of the same show.';
 
 /** What to do about feeds that could not be read: some may answer later, others will not. */
 export function unreadFeedsAdvice(feeds: readonly UnreadFeed[]): string {
-  if (feeds.every(isLasting)) return `Calling again will not change that. ${OTHER_FEED}`;
+  const passing = new Set(feeds.filter((feed) => !isLasting(feed)).map(({ feedId }) => feedId));
+  if (passing.size === 0) return `Calling again will not change that. ${OTHER_FEED}`;
   return feeds.some(isLasting)
-    ? `Call again in a minute for the rest, not for a feed that is too large or is none. ${OTHER_FEED}`
+    ? `Call again in a minute for ${Array.from(passing, (feedId) => `feed ${feedId}`).join(', ')}; that will not change the others. ${OTHER_FEED}`
     : `Call again in a minute. If it repeats, ${OTHER_FEED}`;
 }
 
@@ -279,7 +311,7 @@ export function staleNotice(
 /** What to tell a caller whose episode was looked for in its feed and not returned. */
 export function episodeMissGuidance(feedId: number, miss: EpisodeMiss): string {
   if (miss.status === 'feed_unavailable') {
-    const feeds = [{ feedId, status: miss.reason }];
+    const feeds = [{ feedId, ...miss.feed }];
     return `The show’s feed could not be read, which says nothing about the episode: ${unreadFeedsText(feeds)}. ${unreadFeedsAdvice(feeds)}`;
   }
   const { episodesInFeed, feed, oldestMs } = miss;
@@ -304,8 +336,9 @@ export const transcriptSchema = z.object({
           reason: z
             .enum(TRANSCRIPT_FAILURE_REASONS)
             .describe(
-              'empty: it holds no text. unreadable: it is not a transcript. unreachable: no full answer within 10 seconds, or an HTTP error. timed_out: this call’s 30 seconds ran out first. too_large: over 10 MB, 250,000 captions or lines, or 10 seconds of parsing.',
+              'empty: it holds no text. unreadable: it is not a transcript. unreachable: no connection, nothing sent for 10 seconds, not complete after 25, or the HTTP error in http_status. timed_out: this call’s 30 seconds ran out first. too_large: over 10 MB, 250,000 captions or lines, or 10 seconds of parsing.',
             ),
+          http_status: httpStatusSchema,
         })
         .describe('One file.'),
     )
@@ -326,7 +359,12 @@ export function toTranscript(
       ...(source.language !== undefined && { language: source.language }),
       source_url: source.url,
     }),
-    ...(failed.length > 0 && { failed_formats: [...failed] }),
+    ...(failed.length > 0 && {
+      failed_formats: failed.map(({ httpStatus, ...file }) => ({
+        ...file,
+        ...httpStatusField(httpStatus),
+      })),
+    }),
   };
 }
 
@@ -343,8 +381,12 @@ export function failedFormatsSection({ failed_formats: failed }: Transcript): st
     : [
         listSection(
           'Transcript files that could not be read',
-          failed.map(({ reason, type, url }) =>
-            [markdownLink('File', url), `Type: ${nameText(type)}`, `Reason: ${reason}`].join(' | '),
+          failed.map(({ http_status: httpStatus, reason, type, url }) =>
+            [
+              markdownLink('File', url),
+              `Type: ${nameText(type)}`,
+              `Reason: ${statusText(reason, httpStatus)}`,
+            ].join(' | '),
           ),
         ),
       ];
@@ -355,7 +397,10 @@ export function unreadTranscriptAdvice(failed: readonly FailedTranscript[]): {
   hint: string;
   retryable: boolean;
 } {
-  const retryable = failed.some(({ reason }) => reason === 'unreachable' || reason === 'timed_out');
+  const retryable = failed.some(
+    ({ httpStatus, reason }) =>
+      reason === 'timed_out' || (reason === 'unreachable' && !isLastingAnswer(httpStatus)),
+  );
   const notes =
     'all podcast_get_episodes with include_chapters true for the show notes and chapters.';
   return { hint: retryable ? `Call again in a minute, or c${notes}` : `C${notes}`, retryable };
@@ -399,13 +444,43 @@ export function toPassage({
   };
 }
 
-/** A passage under its speaker, its times and its index. */
-export function passageBlock(passage: z.infer<typeof passageSchema> & { index: number }): string {
-  const { end_s: endS, index, speaker, start_s: startS, text } = passage;
+/** From when to when a passage runs, or nothing when the file gives neither. */
+function spanText(startS: number | undefined, endS: number | undefined): string | undefined {
+  if (startS === undefined && endS === undefined) return;
   const start = startS === undefined ? 'start not given' : timeText(startS);
   const end = endS === undefined ? 'end not given' : timeText(endS);
-  return [
-    `${speaker === undefined ? 'Speaker not given' : `**${escapeMarkdownInline(speaker)}**`} · ${startS === undefined && endS === undefined ? 'no times' : `${start} to ${end}`} · passage ${index}`,
-    block(text),
-  ].join('\n');
+  return `${start} to ${end}`;
+}
+
+/** What was said, under a line with who said it and these details. */
+function speechBlock(
+  { speaker, text }: Pick<z.infer<typeof passageSchema>, 'speaker' | 'text'>,
+  ...details: readonly string[]
+): string {
+  const by = speaker === undefined ? 'Speaker not given' : `**${escapeMarkdownInline(speaker)}**`;
+  return [[by, ...details].join(' · '), block(text)].join('\n');
+}
+
+/** A passage under its speaker, its times and its index. */
+export function passageBlock(passage: z.infer<typeof passageSchema> & { index: number }): string {
+  const { end_s: endS, index, start_s: startS } = passage;
+  return speechBlock(passage, spanText(startS, endS) ?? 'no times', `passage ${index}`);
+}
+
+/**
+ * A passage with the words a search looked for, under its speaker, the time of those words, its
+ * index and its own times.
+ */
+export function matchBlock(
+  match: z.infer<typeof passageSchema> & { passage: number; passage_start_s?: number | undefined },
+): string {
+  const { end_s: endS, passage, passage_start_s: passageStartS, start_s: startS } = match;
+  const span = spanText(passageStartS, endS);
+  return span === undefined
+    ? speechBlock(match, 'no times', `passage ${passage}`)
+    : speechBlock(
+        match,
+        startS === undefined ? 'match time not given' : `match at ${timeText(startS)}`,
+        `passage ${passage}, ${span}`,
+      );
 }

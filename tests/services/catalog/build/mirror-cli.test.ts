@@ -9,6 +9,7 @@ import { copyFileSync, readFileSync, truncateSync, writeFileSync } from 'node:fs
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { publishStore } from '@/services/catalog/build/publish.js';
+import { SCHEMA_VERSION } from '@/services/catalog/schema.js';
 import { openSqlite } from '@/services/catalog/sqlite.js';
 import { writePointer } from '@/services/catalog/store-files.js';
 import { buildStore } from '../../../helpers/small-store.js';
@@ -88,22 +89,32 @@ describe('mirror verify', () => {
     });
   });
 
-  it('exits 1 when there is no store, or none this version reads', async () => {
-    const missing = {
+  it('exits 1 when there is no store, or one built for another version', async () => {
+    const BUILD =
+      '"npx -y @cyanheads/podcast-index-mcp-server mirror init", or for a container with "docker exec <container> bun dist/index.js mirror init"';
+    const failure = (stderr: string) => ({
       code: 1,
-      stderr:
-        'There is no catalog this version can read. Build one with "npx -y @cyanheads/podcast-index-mcp-server mirror init", or for a container with "docker exec <container> bun dist/index.js mirror init".\n',
+      stderr: `${stderr}\n`,
       stdout: `data directory: ${dataDir}\n`,
-    };
+    });
+    const missing = failure(`There is no catalog this version can read. Build one with ${BUILD}.`);
     await expect(mirror('verify')).resolves.toEqual(missing);
     const file = install().slice(dataDir.length + 1);
-    writePointer(dataDir, {
-      schema: 0,
+    const pointer = {
       file,
       snapshot_date: '2026-12-19',
       shows: 200,
       built_at: '2026-12-20T06:00:00.000Z',
-    });
+    };
+    for (const schema of [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1]) {
+      writePointer(dataDir, { ...pointer, schema });
+      await expect(mirror('verify')).resolves.toEqual(
+        failure(
+          `The catalog of 2026-12-19 was built for another version of this server. Build it again with ${BUILD}.`,
+        ),
+      );
+    }
+    writePointer(dataDir, { ...pointer, file: 'catalog-gone.sqlite', schema: SCHEMA_VERSION - 1 });
     await expect(mirror('verify')).resolves.toEqual(missing);
   });
 

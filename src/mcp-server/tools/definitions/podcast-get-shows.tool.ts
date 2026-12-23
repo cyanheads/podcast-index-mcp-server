@@ -13,6 +13,9 @@ import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.
 import { toFeedReference } from '../episode-input.js';
 import {
   FEED_STATUS_TEXT,
+  httpStatusField,
+  httpStatusSchema,
+  isoDay,
   isoTime,
   licenseSchema,
   listSection,
@@ -21,6 +24,7 @@ import {
   personText,
   placeAndTermsLine,
   staleNotice,
+  statusText,
   unreadFeedsAdvice,
   unreadFeedsText,
   wasRead,
@@ -28,6 +32,7 @@ import {
 import { wholeNumberSchema } from '../limits.js';
 import { NO_SHOW_REFERENCE, readShowInputs, showsSchema } from '../show-input.js';
 import {
+  asOfText,
   code,
   deferredLine,
   deferredNotice,
@@ -47,10 +52,17 @@ const MAX_FEEDS = 10;
 
 const feedDetailsSchema = z.object({
   status: z.enum(FEED_STATUSES).describe(FEED_STATUS_TEXT),
+  http_status: httpStatusSchema,
   read_at: z.string().optional().describe('When the feed was read, ISO 8601 UTC.'),
   episodes_in_feed: wholeNumberSchema()
     .optional()
     .describe('Episodes the feed lists now. A publisher may list only recent ones.'),
+  newest_in_feed: z
+    .string()
+    .optional()
+    .describe(
+      'UTC date of the newest episode the feed lists, YYYY-MM-DD. Absent when none has a date.',
+    ),
   people: peopleSchema
     .optional()
     .describe('Hosts and others the show credits. Empty when the feed credits nobody.'),
@@ -87,12 +99,13 @@ const feedDetailsSchema = z.object({
 type FeedDetails = z.infer<typeof feedDetailsSchema>;
 
 function toFeedDetails(result: FeedDetailsResult): FeedDetails {
-  if (!wasRead(result)) return { status: result.status };
-  const { episodesInFeed, funding, license, location, medium, people, readAtMs, status } = result;
+  if (!wasRead(result)) return { status: result.status, ...httpStatusField(result.httpStatus) };
+  const { funding, license, location, medium, newestMs, people, status } = result;
   return {
     status,
-    read_at: isoTime(readAtMs),
-    episodes_in_feed: episodesInFeed,
+    read_at: isoTime(result.readAtMs),
+    episodes_in_feed: result.episodesInFeed,
+    ...(newestMs !== undefined && { newest_in_feed: isoDay(newestMs) }),
     people,
     funding,
     ...(medium !== undefined && { medium }),
@@ -111,9 +124,10 @@ function feedSection(feed: FeedDetails): string {
     [
       '### From the feed',
       [
-        `Status: ${feed.status}`,
+        `Status: ${statusText(feed.status, feed.http_status)}`,
         `Read at: ${feed.read_at ?? 'Not given'}`,
         `Episodes in feed: ${feed.episodes_in_feed?.toLocaleString('en-US') ?? 'Not given'}`,
+        `Newest in feed: ${feed.newest_in_feed ?? 'Not given'}`,
         `Medium: ${nameText(feed.medium)}`,
       ].join(' | '),
       placeAndTermsLine(feed.location, feed.license),
@@ -144,7 +158,7 @@ function feedSection(feed: FeedDetails): string {
 export const podcastGetShows = tool('podcast_get_shows', {
   title: 'Get Podcasts',
   description:
-    'Look up podcasts by feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link, up to 100 at once. Returns each show’s catalog record, including whether the feed is probably a copy of another show. Set feed_details to also read the first 10 shows’ own feeds for hosts, funding links, medium, license, location, trailers and the live episode count. To find a show by name, use podcast_search_shows; for its episodes, send feed_id in shows to podcast_list_episodes.',
+    'Look up podcasts by feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link, up to 100 at once. Returns each show’s catalog record, including whether the feed is probably a copy of another show. Set feed_details to also read the first 10 shows’ own feeds for hosts, funding links, medium, license, location, trailers, and the live episode count and newest date. To find a show by name, use podcast_search_shows; for its episodes, send feed_id in shows to podcast_list_episodes.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -179,7 +193,13 @@ export const podcastGetShows = tool('podcast_get_shows', {
             other_matches: z
               .array(
                 showSchema
-                  .pick({ feed_id: true, title: true, author: true, newest_episode: true })
+                  .pick({
+                    feed_id: true,
+                    title: true,
+                    author: true,
+                    newest_episode: true,
+                    episodes_as_of: true,
+                  })
                   .describe('One further feed.'),
               )
               .optional()
@@ -326,7 +346,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
                 '',
                 ...result.other_matches.map(
                   (other) =>
-                    `- **${nameText(other.title)}** (feed ${code(other.feed_id)}) by ${nameText(other.author)} | newest ${other.newest_episode ?? 'not given'}`,
+                    `- **${nameText(other.title)}** (feed ${code(other.feed_id)}) by ${nameText(other.author)} | newest ${other.newest_episode ?? 'not given'}, ${asOfText(other)}`,
                 ),
               ]
             : []),

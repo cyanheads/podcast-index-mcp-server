@@ -8,12 +8,11 @@
 import type {
   AlsoRecommendedShow,
   OtherFeed,
-  SearchField,
-  SearchSort,
   ShowList,
 } from '@/services/catalog/catalog-queries.js';
 import type { LookalikeLabel } from '@/services/catalog/schema.js';
 import type { RelatedShow, Show } from '@/services/catalog/show-record.js';
+import type { SearchField, SearchSort } from '@/services/catalog/show-search.js';
 import {
   LOOKALIKES,
   RECOMMENDATIONS,
@@ -27,7 +26,7 @@ export interface ModelTerms {
   /** Every group has to match, by any of its terms. */
   all?: readonly (readonly string[])[];
   none?: readonly string[];
-  /** The whole query, when it is plain words or one phrase. */
+  /** The whole query with `&` as "and", when it is plain words or one phrase. */
   title?: string;
 }
 
@@ -55,26 +54,55 @@ const SHARED_TITLE_LIMIT = 25;
 
 export const dayOf = (seconds: number) => new Date(seconds * 1_000).toISOString().slice(0, 10);
 
+/** What people type for the letters of European alphabets that are no plain letter with an accent. */
+const TYPED: Record<string, string> = {
+  ...{ ł: 'l', ø: 'o', đ: 'd', ð: 'd', ı: 'i', ə: 'e' },
+  ...{ ß: 'ss', æ: 'ae', œ: 'oe', þ: 'th' },
+};
+
 /** Text as ` word word `, so that a term is a substring. */
 export function wordsOf(text: string | null): string {
-  const plain = (text ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-  return ` ${(plain.toLowerCase().match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).join(' ')} `;
+  const plain = (text ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[łøđðıəßæœþ]/g, (letter) => TYPED[letter] ?? letter)
+    .replace(/[ʻʼ]/g, ' ');
+  return ` ${(plain.match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).join(' ')} `;
 }
 
+/** A title as whole titles are compared: `&` is the word "and". */
+const titleWordsOf = (title: string | null) => wordsOf((title ?? '').replaceAll('&', ' and '));
+
 /**
- * A title or author as published, and as somebody types it who leaves its apostrophes out. An
- * elision such as `d'une` stays: nobody writes `dune` for it.
+ * A title or author as published, and as somebody types it who writes "and" for its `&`, leaves
+ * both out, or leaves its apostrophes out. An elision such as `d'une` stays: nobody writes `dune`
+ * for it.
  */
 function spellingsOf(name: string | null): string[] {
   const joined = (name ?? '').replace(
-    /([\p{L}\p{N}]+)['’](?=(\p{L}))/gu,
+    /([\p{L}\p{N}]+)['’ʻʼ](?=(\p{L}))/gu,
     (written, before: string, next: string) =>
       /^(?:[cdjlmnst]|qu)$/i.test(before) && /[aeiouyh]/i.test(next) ? written : before,
   );
-  return [wordsOf(name), wordsOf(joined)];
+  return [name, joined].flatMap((text) => [
+    wordsOf(text),
+    titleWordsOf(text),
+    titleWordsOf(text).replace(/ and(?= )/g, ''),
+  ]);
 }
 
-const oneLine = (text: string | null) => (text ?? '').replace(/[\s\p{Cc}]+/gu, ' ').trim();
+/** The character references that the made-up names are written with, beside the numbered ones. */
+const REFERENCES: Record<string, string> = { amp: '&', copy: '©', gt: '>', lt: '<' };
+
+/** A title or author on one line, each character reference in it read once. */
+const nameOf = (text: string | null) =>
+  (text ?? '')
+    .replace(/&(?:#(\d+)|([a-z]+));/g, (written, code?: string, name = '') =>
+      code ? String.fromCodePoint(Number(code)) : (REFERENCES[name] ?? written),
+    )
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
 const address = (text: string | null) => (text ?? '').replace(/\p{Cc}+/gu, '').trim();
 
 /** A number column's value when it is a whole number a double holds, else 0. Digits become a number on storing. */
@@ -201,9 +229,9 @@ export class CatalogModel {
   /** The feed IDs of every match, in order. */
   search({ keeps = () => true, searchIn = 'all', sort = 'best', terms = {} }: ModelSearch) {
     const { all = [], none = [], title } = terms;
-    const fieldsOf = ({ source }: ModelRow, among: SearchField | 'names') => {
-      const names = spellingsOf(source.title);
-      const authors = spellingsOf(source.itunesAuthor);
+    const fieldsOf = ({ show, source }: ModelRow, among: SearchField | 'names') => {
+      const names = spellingsOf(show.title ?? null);
+      const authors = spellingsOf(show.author ?? null);
       return {
         all: [...names, ...authors, wordsOf(source.description)],
         author: authors,
@@ -220,34 +248,39 @@ export class CatalogModel {
       const fields = fieldsOf(row, searchIn);
       return hasAll(fields) && !none.some((term) => has(fields, term)) && keeps(row);
     });
-    const isTitled = ({ source }: ModelRow) =>
-      title !== undefined && wordsOf(source.title) === ` ${title} `;
+    const isTitled = ({ show }: ModelRow) =>
+      title !== undefined && titleWordsOf(show.title ?? null) === ` ${title} `;
     const pins = searchIn !== 'author' && this.rows.filter(isTitled).length <= SHARED_TITLE_LIMIT;
-    const isDescribedOnly = (row: ModelRow) =>
-      searchIn === 'all' && !hasAll(fieldsOf(row, 'names'));
-    /** Smaller comes first, number by number. Ties stay in the default order. */
-    const place = (row: ModelRow): number[] => {
-      const { recommended_by: recommended } = row.show;
-      if (sort === 'newest_episode') return [-row.newest];
-      if (sort === 'recently_added') return [-row.added];
-      if (sort === 'most_recommended') return [-recommended];
-      if (pins && isTitled(row)) return [0];
-      return [1, -tierOf(row), -recommended, isDescribedOnly(row) ? 1 : 0];
+    const idsOf = (rows: readonly ModelRow[]) => rows.map(({ source }) => source.id);
+    /** Ties stay in the default order. */
+    const sortedBy = (value: (row: ModelRow) => number) =>
+      idsOf(matches.toSorted((a, b) => value(b) - value(a)));
+    if (sort === 'newest_episode') return sortedBy((row) => row.newest);
+    if (sort === 'recently_added') return sortedBy((row) => row.added);
+    if (sort === 'most_recommended') return sortedBy((row) => row.show.recommended_by);
+
+    const lists: Record<'named' | 'other' | 'pinned', ModelRow[]> = {
+      named: [],
+      other: [],
+      pinned: [],
     };
-    return matches
-      .map((row) => ({ id: row.source.id, place: place(row) }))
-      .sort((a, b) => {
-        const differs = a.place.findIndex((value, i) => value !== (b.place[i] ?? 0));
-        return differs === -1 ? 0 : (a.place[differs] ?? 0) - (b.place[differs] ?? 0);
-      })
-      .map(({ id }) => id);
+    for (const row of matches) {
+      const isNamed = searchIn !== 'all' || hasAll(fieldsOf(row, 'names'));
+      lists[pins && isTitled(row) ? 'pinned' : isNamed ? 'named' : 'other'].push(row);
+    }
+    const { named, other, pinned } = lists;
+    const turns = Array.from({ length: Math.max(named.length, other.length) }, (_, turn) => [
+      ...named.slice(turn, turn + 1),
+      ...other.slice(turn, turn + 1),
+    ]);
+    return idsOf([...pinned, ...turns.flat()]);
   }
 
   related(feedId: number): RelatedShow {
     const { show } = this.row(feedId);
-    const { author, language, newest_episode, title } = show;
+    const { author, episodes_as_of, language, newest_episode, title } = show;
     return {
-      ...given({ author, language, newest_episode, title }),
+      ...given({ author, episodes_as_of, language, newest_episode, title }),
       feed_id: feedId,
       categories: show.categories,
       episode_count: show.episode_count,
@@ -339,17 +372,20 @@ function toRow(source: SourceShow): ModelRow {
   const newest = dateOf(source.newestItemPubdate);
   const oldest = dateOf(source.oldestItemPubdate);
   const added = dateOf(source.createdOn);
+  const stored = dateOf(source.lastUpdate);
+  /** Nobody stores the episodes of a show that is yet to be listed. */
+  const asOf = stored >= added ? stored : 0;
   const appleId = wholeNumber(source.itunesId);
-  const author = wordsOf(source.itunesAuthor).trim();
+  const author = nameOf(source.itunesAuthor);
   return {
     added,
-    authorIdentity: author || `feed ${source.id}`,
+    authorIdentity: wordsOf(author).trim() || `feed ${source.id}`,
     newest,
     source,
     show: {
       ...given({
-        title: oneLine(source.title),
-        author: oneLine(source.itunesAuthor),
+        title: nameOf(source.title),
+        author,
         description: (source.description ?? '').trim(),
         website: address(source.link),
         image_url: address(source.imageUrl),
@@ -359,6 +395,7 @@ function toRow(source: SourceShow): ModelRow {
         language: languageOf(source.language),
         newest_episode: newest && dayOf(newest),
         oldest_episode: oldest && dayOf(oldest),
+        episodes_as_of: asOf && dayOf(asOf),
         added: added && dayOf(added),
       }),
       feed_id: source.id,

@@ -40,6 +40,7 @@ const RECOMMENDED_BY = new Map([
 interface StoredShow {
   added: number | null;
   apple_id: number | null;
+  as_of: number | null;
   author: string | null;
   categories: string | null;
   description: string | null;
@@ -132,26 +133,6 @@ describe('the default order', () => {
   it('puts the lower feed ID first when all else is equal', () => {
     expect(stored(SHOWS.tiedLater).pos).toBe(stored(SHOWS.tiedEarlier).pos + 1);
   });
-
-  it('is divided into groups of equal popularity and recommendations, without a gap', () => {
-    const groups = db
-      .prepare('SELECT first, last, popularity, recommended_by FROM rank_group ORDER BY first')
-      .all<{ first: number; last: number; popularity: number; recommended_by: number }>();
-    const expected: { first: number; last: number; popularity: number; recommended_by: number }[] =
-      [];
-    for (const [i, show] of [...SOURCE_SHOWS].sort(compareRank).entries()) {
-      const [popularity, recommended_by] = rankOf(show);
-      const group = expected.at(-1);
-      if (group?.popularity === popularity && group.recommended_by === recommended_by) {
-        group.last = i + 1;
-      } else expected.push({ first: i + 1, last: i + 1, popularity, recommended_by });
-    }
-    expect(groups.map((group) => ({ ...group }))).toEqual(expected);
-    expect(expected.slice(0, 2)).toEqual([
-      { first: 1, last: 2, popularity: 9, recommended_by: 1 },
-      { first: 3, last: 3, popularity: 9, recommended_by: 0 },
-    ]);
-  });
 });
 
 describe('a show', () => {
@@ -172,6 +153,7 @@ describe('a show', () => {
       newest: 1_767_231_660,
       oldest: 1_680_825_600,
       added: 1_594_425_701,
+      as_of: 1_777_593_701,
     });
     for (const show of [
       SHOWS.hindi,
@@ -257,6 +239,7 @@ describe('a number the source does not hold as one', () => {
   const unknown = {
     added: null,
     apple_id: null,
+    as_of: null,
     episodes: 0,
     explicit: 0,
     newest: null,
@@ -274,37 +257,71 @@ describe('a number the source does not hold as one', () => {
       newest: null,
       oldest: null,
       added: null,
+      as_of: null,
     });
   });
 
   it('is unknown when it is a fraction', () => {
-    expect(stored(SHOWS.fractions)).toMatchObject({ episodes: 0, newest: null });
+    expect(stored(SHOWS.fractions)).toMatchObject({ episodes: 0, newest: null, as_of: null });
   });
 
   it('is no date within a day of the epoch', () => {
-    expect(stored(SHOWS.epochDates)).toMatchObject({ newest: null, oldest: null });
+    expect(stored(SHOWS.epochDates)).toMatchObject({ newest: null, oldest: null, as_of: null });
     expect(stored(SHOWS.epochNextDay)).toMatchObject({ newest: 86_401, oldest: 86_401 });
+    expect(stored(SHOWS.blank)).toMatchObject({ newest: null, oldest: null, as_of: null });
+  });
+
+  it('is no moment the episodes were stored when Podcast Index had yet to list the show', async () => {
+    const listed = 1_596_752_679;
+    const path = join(directory, 'imported.sqlite');
+    const shows = [
+      { createdOn: listed, lastUpdate: 1_442_206_800, as_of: null },
+      { createdOn: listed, lastUpdate: 1_490_115, as_of: null },
+      { createdOn: listed, lastUpdate: listed - 1, as_of: null },
+      { createdOn: listed, lastUpdate: listed, as_of: listed },
+      { createdOn: listed, lastUpdate: listed + 1, as_of: listed + 1 },
+      { createdOn: 0, lastUpdate: 1_442_206_800, as_of: 1_442_206_800 },
+      { createdOn: 0, lastUpdate: 86_401, as_of: 86_401 },
+      { createdOn: 0, lastUpdate: 86_400, as_of: null },
+      { createdOn: 0, lastUpdate: 0, as_of: null },
+    ];
+    await buildStore(path, {
+      shows: shows.map(({ createdOn, lastUpdate }, i) =>
+        sourceShow({ id: i + 1, createdOn, lastUpdate }),
+      ),
+    });
+    const store = openSqlite(path, { readonly: true });
+    const rows = store
+      .prepare('SELECT as_of FROM show JOIN facts USING (pos) ORDER BY feed_id')
+      .all<{ as_of: number | null }>();
+    store.close();
+    expect(rows.map(({ as_of }) => as_of)).toEqual(shows.map(({ as_of }) => as_of));
   });
 
   it('is no date in milliseconds, nor past the year 9999, and does not lead its group', async () => {
     const path = join(directory, 'dates.sqlite');
     const shows = [
-      sourceShow({ id: 1, newestItemPubdate: 1_767_225_600_000, createdOn: 1_767_225_600_000 }),
-      sourceShow({ id: 2, newestItemPubdate: 253_402_300_800 }),
-      sourceShow({ id: 3, newestItemPubdate: 253_402_300_799 }),
+      sourceShow({
+        id: 1,
+        newestItemPubdate: 1_767_225_600_000,
+        createdOn: 1_767_225_600_000,
+        lastUpdate: 1_767_225_600_000,
+      }),
+      sourceShow({ id: 2, newestItemPubdate: 253_402_300_800, lastUpdate: 253_402_300_800 }),
+      sourceShow({ id: 3, newestItemPubdate: 253_402_300_799, lastUpdate: 253_402_300_799 }),
       sourceShow({ id: 4, newestItemPubdate: 1_767_225_600, createdOn: 1_767_225_600 }),
     ];
     await buildStore(path, { shows });
     const store = openSqlite(path, { readonly: true });
     const rows = store
-      .prepare('SELECT feed_id, newest, added FROM show JOIN facts USING (pos) ORDER BY pos')
+      .prepare('SELECT feed_id, newest, added, as_of FROM show JOIN facts USING (pos) ORDER BY pos')
       .all();
     store.close();
     expect(rows).toMatchObject([
-      { feed_id: 3, newest: 253_402_300_799 },
-      { feed_id: 4, newest: 1_767_225_600, added: 1_767_225_600 },
-      { feed_id: 1, newest: null, added: null },
-      { feed_id: 2, newest: null },
+      { feed_id: 3, newest: 253_402_300_799, as_of: 253_402_300_799 },
+      { feed_id: 4, newest: 1_767_225_600, added: 1_767_225_600, as_of: 1_777_593_604 },
+      { feed_id: 1, newest: null, added: null, as_of: null },
+      { feed_id: 2, newest: null, as_of: null },
     ]);
   });
 
@@ -508,6 +525,86 @@ it('a line break inside a GUID is a space, and a line feed in a description, whi
   expect(row).toEqual({ description: 'One[31m.\nTwo.\nThree\t.', guid: 'hive guid' });
 });
 
+describe('a title or author with an HTML entity left in it', () => {
+  const names: [written: string, stored: string][] = [
+    ['Pick &amp; Roll', 'Pick & Roll'],
+    ['Radio &quot;LA PALOMA&quot;', 'Radio "LA PALOMA"'],
+    ['Dave&#039;s Lounge', "Dave's Lounge"],
+    ['Diccionario de Sue&ntilde;os', 'Diccionario de Sueños'],
+    ['&#19981;&#21073;', '不剑'],
+    ['One&nbsp;&#10; line', 'One line'],
+    // Written twice over, it is an entity still, as an episode's title would be.
+    ['Bo &amp;amp; Ana', 'Bo &amp; Ana'],
+    // These only look like one.
+    ['AT&T; live', 'AT&T; live'],
+    ['R&B', 'R&B'],
+    ['Salt & Smoke', 'Salt & Smoke'],
+    ['Tips &amp Tricks', 'Tips &amp Tricks'],
+    ['Fish &chips; more', 'Fish &chips; more'],
+  ];
+  const storePath = join(directory, 'entities.sqlite');
+  let entities: SqliteDatabase;
+
+  beforeAll(async () => {
+    await buildStore(storePath, {
+      shows: names.flatMap(([written], index) => [
+        sourceShow({ id: index + 1, title: written, itunesAuthor: 'Studio' }),
+        sourceShow({ id: index + 101, title: 'Show', itunesAuthor: written }),
+      ]),
+    });
+    entities = openSqlite(storePath, { readonly: true });
+  });
+  afterAll(() => entities.close());
+
+  it('is stored and hashed as the text it stands for', () => {
+    const rows = entities
+      .prepare('SELECT feed_id, title, author, title_hash FROM show ORDER BY feed_id')
+      .all<{ author: string; feed_id: number; title: string; title_hash: number }>();
+    const titled = rows.filter(({ feed_id }) => feed_id < 100);
+    expect(titled.map(({ title }) => title)).toEqual(names.map(([, stored]) => stored));
+    expect(titled.map(({ title_hash }) => title_hash)).toEqual(
+      names.map(([, stored]) => titleHash(stored)),
+    );
+    expect(rows.slice(titled.length).map(({ author }) => author)).toEqual(
+      names.map(([, stored]) => stored),
+    );
+  });
+
+  it.each([
+    ['title : "pick and roll"', [1]],
+    ['author : "pick and roll"', [101]],
+    ['title : "amp"', [7, 11]],
+    ['title : "quot"', []],
+    ['title : "daves lounge"', [3]],
+    ['title : "suenos"', [4]],
+  ])('is found by its words and not by the name of the entity: %s', (expression, expected) => {
+    const rows = entities
+      .prepare(
+        'SELECT feed_id FROM search JOIN show ON pos = search.rowid WHERE search MATCH ? ORDER BY feed_id',
+      )
+      .all<{ feed_id: number }>(expression);
+    expect(rows.map(({ feed_id }) => feed_id)).toEqual(expected);
+  });
+});
+
+it('counts an author once whose name one show holds with an entity and another without', async () => {
+  const path = join(directory, 'entity-authors.sqlite');
+  await buildStore(path, {
+    shows: [
+      sourceShow({ id: 1 }),
+      sourceShow({ id: 2, itunesAuthor: 'Bo &amp; Ana' }),
+      sourceShow({ id: 3, itunesAuthor: 'Bo & Ana' }),
+    ],
+    recommendations: [{ feedId: 1, sources: [{ feedId: 2 }, { feedId: 3 }] }],
+  });
+  const store = openSqlite(path, { readonly: true });
+  const counted = store
+    .prepare('SELECT recommended_by FROM facts JOIN show USING (pos) WHERE feed_id = 1')
+    .get();
+  store.close();
+  expect(counted).toEqual({ recommended_by: 1 });
+});
+
 describe('a description that holds HTML', () => {
   const described = [
     '<p style="color:red">Honey <strong>bees</strong>.</p><p>See <a href="https://hive.example.com/a?b=1&amp;c=2" target="_blank">the hive</a></p>',
@@ -615,14 +712,17 @@ describe('the text index', () => {
       words.set(key, [...(words.get(key) ?? []), term]);
     }
     reader.close();
-    /** Up to the second spelling of a name with an apostrophe, which has a test of its own. */
+    /** Up to the second spelling of a name that has several, which have a test of their own. */
     const published = (key: string) => words.get(key)?.join(' ').split(' \ue000 ')[0] ?? '';
     for (const show of SOURCE_SHOWS) {
       const { pos } = stored(show);
       expect(published(`${pos} title`)).toBe(foldKey(show.title ?? ''));
       expect(published(`${pos} author`)).toBe(foldKey(show.itunesAuthor ?? ''));
     }
-    expect(words.get(`${stored(SHOWS.latin).pos} title`)).toEqual(['cafe', 'creme', 'croissants']);
+    expect(words.get(`${stored(SHOWS.latin).pos} title`)?.join(' ')).toBe(
+      'cafe creme croissants \ue000 cafe creme and croissants',
+    );
+    expect(words.get(`${stored(SHOWS.latin).pos} author`)).toEqual(['atelier', 'brulee']);
   });
 
   it('holds a title and an author again without their apostrophes, apart from the first spelling', async () => {
@@ -700,7 +800,7 @@ describe('the finished file', () => {
   it('says what it is', () => {
     const meta = db.prepare('SELECT key, value FROM meta ORDER BY key').all<object>();
     expect(meta.map((row) => ({ ...row }))).toEqual([
-      { key: 'schema', value: '1' },
+      { key: 'schema', value: '2' },
       { key: 'shows', value: '200' },
       { key: 'snapshot_date', value: '2026-12-19' },
     ]);

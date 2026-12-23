@@ -10,13 +10,12 @@ import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 import {
   CatalogQueries,
-  type SearchControls,
-  type SearchSort,
   type ShowConnections,
   type ShowLookup,
 } from '@/services/catalog/catalog-queries.js';
 import { LOOKALIKE_LABELS, titleHash, urlHash } from '@/services/catalog/schema.js';
 import type { ShowReference } from '@/services/catalog/show-reference.js';
+import type { SearchControls, SearchSort } from '@/services/catalog/show-search.js';
 import { openSqlite, type SqliteDatabase } from '@/services/catalog/sqlite.js';
 import { NEW_YEAR } from '../../helpers/catalog-model.js';
 import { errorOf } from '../../helpers/failures.js';
@@ -64,7 +63,8 @@ describe('a query', () => {
     ['a phrase inside one field', '"beekeeping news"', [201]],
     ['no phrase that runs from the title into the author', '"hour example"', []],
     ['no phrase in another order', '"news beekeeping"', []],
-    ['either side of an OR', 'magnetic OR beekeeping', [201, 348]],
+    // 348 has a word of it in its title, 201 only in its description.
+    ['either side of an OR', 'magnetic OR beekeeping', [348, 201]],
   ])('matches %s', (_name, query, expected) => {
     expect(catalog.searchIds({ query })).toEqual(expected);
   });
@@ -189,6 +189,183 @@ describe('a title or author with an apostrophe', () => {
       { word: 'its', matches: 3 },
       { word: 'obrell', matches: 2 },
     ]);
+  });
+});
+
+describe('a name with a letter that no accent makes', () => {
+  const plain = { itunesAuthor: 'Studio', description: 'Notes.' };
+  let names: OpenCatalog;
+  beforeAll(async () => {
+    names = await openCatalog(afterAll, {
+      shows: [
+        sourceShow({ ...plain, id: 1, title: 'Mała Wielka Firma', popularityScore: 9 }),
+        sourceShow({ ...plain, id: 2, title: 'Łódź', popularityScore: 8 }),
+        sourceShow({ ...plain, id: 3, title: 'Radio Lodz' }),
+        sourceShow({ ...plain, id: 4, title: 'À cœur ouvert' }),
+        sourceShow({ ...plain, id: 5, title: 'COEUR OUVERT' }),
+        sourceShow({ ...plain, id: 6, title: 'Kırmızı Kovan' }),
+        sourceShow({ ...plain, id: 7, title: 'KIRMIZI ARI' }),
+        sourceShow({ ...plain, id: 8, title: "Hawai'i Hives" }),
+        sourceShow({ ...plain, id: 9, title: 'Hawaiʻi Bees' }),
+        sourceShow({ ...plain, id: 10, title: 'Hawaii Honey' }),
+        sourceShow({ ...plain, id: 11, title: 'Interviews', itunesAuthor: 'Søren Bjørn' }),
+        sourceShow({ ...plain, id: 12, title: 'Notizen', description: 'Auf der Straße.' }),
+      ],
+    });
+  });
+
+  it.each<[both: string[], ids: number[], options?: SearchOptions]>([
+    [['Mała Wielka Firma', 'Mala Wielka Firma', '"MALA WIELKA"'], [1]],
+    [
+      ['Łódź', 'Lodz', 'ŁÓDŹ'],
+      [2, 3],
+    ],
+    [
+      ['cœur', 'coeur', 'CŒUR'],
+      [4, 5],
+    ],
+    [
+      ['kırmızı', 'KIRMIZI', 'kirmizi'],
+      [6, 7],
+    ],
+    [
+      ["Hawai'i", 'Hawaiʻi', 'Hawai’i'],
+      [8, 9],
+    ],
+    [['Hawaii'], [8, 9, 10]],
+    [['søren bjørn', 'Soren Bjorn'], [11], { searchIn: 'author' }],
+    [['Straße', 'strasse'], [12]],
+  ])('is found by %j alike', (queries, ids, options = {}) => {
+    for (const query of queries) {
+      const { shows, total } = names.search({ ...options, query });
+      expect(
+        idsOf(shows).toSorted((a, b) => a - b),
+        query,
+      ).toEqual(ids);
+      expect(total, query).toBe(ids.length);
+    }
+  });
+
+  it('is an exact title in either spelling, in the order the model gives', () => {
+    for (const query of ['Łódź', 'lodz']) {
+      expect(names.searchIds({ query })).toEqual(
+        names.model.search({ terms: { all: [['lodz']], title: 'lodz' } }),
+      );
+    }
+  });
+
+  it('is counted by the word it is read as when nothing matches', () => {
+    expect(names.search({ query: 'Łódź Straße' }).no_match?.words).toEqual([
+      { word: 'lodz', matches: 2 },
+      { word: 'strasse', matches: 1 },
+    ]);
+  });
+});
+
+describe('a title or author with & or "and"', () => {
+  const plain = { itunesAuthor: 'Studio', description: 'Notes.' };
+  let names: OpenCatalog;
+  beforeAll(async () => {
+    names = await openCatalog(afterAll, {
+      shows: [
+        sourceShow({ ...plain, id: 1, title: 'Mutton, Mead & Music', popularityScore: 5 }),
+        sourceShow({ ...plain, id: 2, title: 'Dungeons & Dragons', popularityScore: 4 }),
+        sourceShow({ ...plain, id: 3, title: 'Dungeons and Dragons Tonight', popularityScore: 9 }),
+        sourceShow({ ...plain, id: 4, title: 'R&B Hour' }),
+        sourceShow({ ...plain, id: 5, title: 'Q and A' }),
+        sourceShow({ ...plain, id: 6, title: 'Ｒ＆Ｂ' }),
+        sourceShow({ ...plain, id: 7, title: 'Interviews', itunesAuthor: "Ben & Jerry's" }),
+        sourceShow({ ...plain, id: 8, title: 'War and Peace', popularityScore: 1 }),
+        sourceShow({ ...plain, id: 9, title: 'War & Peace', popularityScore: 2 }),
+        sourceShow({ ...plain, id: 10, title: 'War Peace', popularityScore: 9 }),
+        sourceShow({ ...plain, id: 11, title: 'Talk', description: 'On war & peace.' }),
+        sourceShow({ ...plain, id: 12, title: 'And' }),
+        sourceShow({ ...plain, id: 13, title: '&' }),
+      ],
+    });
+  });
+
+  const found = (options: SearchOptions) => names.searchIds(options).toSorted((a, b) => a - b);
+
+  it.each<[name: string, options: SearchOptions, expected: number[]]>([
+    ['"and" for its &', { query: 'Mutton, Mead and Music' }, [1]],
+    ['its &', { query: 'Mutton, Mead & Music' }, [1]],
+    ['& in quotes, both spellings', { query: '"Dungeons & Dragons"' }, [2, 3]],
+    ['"and" in quotes, both spellings', { query: '"dungeons and dragons"' }, [2, 3]],
+    ['"and" for & without spaces', { query: 'R and B', searchIn: 'title' }, [4, 6]],
+    ['& without spaces', { query: 'Q&A' }, [5]],
+    ['the author', { query: '"ben and jerrys"', searchIn: 'author' }, [7]],
+    ['the author, in all fields', { query: 'ben & jerry’s' }, [7]],
+    ['neither, in quotes', { query: '"war peace"', searchIn: 'title' }, [8, 9, 10]],
+    // A description is held as written, where an & is no word.
+    ['"and" in a description', { query: '"war and peace"' }, [8, 9]],
+    ['& in a description', { query: '"war & peace"' }, [8, 9, 10, 11]],
+    ['the word left out', { query: 'war -and' }, [10, 11]],
+    ['the word after NOT', { query: 'war NOT and peace' }, [10, 11]],
+    ['a phrase of its end and its start', { query: '"music mutton"' }, []],
+    ['the word alone', { query: 'and' }, [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13]],
+  ])('is found, or not, by %s', (_name, options, expected) => {
+    expect(found(options)).toEqual(expected);
+    expect(names.search(options).total).toBe(expected.length);
+  });
+
+  it('leads as an exact title whichever of the two is typed, and one with neither does not', () => {
+    const terms = { all: [['war'], ['peace']], title: 'war and peace' };
+    expect(names.searchIds({ query: 'war & peace' })).toEqual([9, 8, 10, 11]);
+    expect(names.searchIds({ query: 'war & peace' })).toEqual(names.model.search({ terms }));
+    expect(names.searchIds({ query: 'War and Peace' })).toEqual([9, 8]);
+    // After the exact title, shows named for the query and shows that describe it take turns.
+    expect(names.searchIds({ query: 'war peace' })).toEqual([10, 9, 11, 8]);
+    expect(names.searchIds({ query: 'war peace' })).toEqual(
+      names.model.search({ terms: { ...terms, title: 'war peace' } }),
+    );
+  });
+
+  it('leads when it is nothing but the word, and is no title when nothing but &', () => {
+    expect(names.searchIds({ query: 'and' })[0]).toBe(12);
+    expect(errorOf(() => names.search({ query: '&' }))).toMatchObject({
+      data: { reason: 'invalid_query' },
+    });
+  });
+});
+
+describe('a title with NOT in capitals', () => {
+  const plain = { itunesAuthor: 'Studio', description: 'Notes.' };
+  let titles: OpenCatalog;
+  beforeAll(async () => {
+    titles = await openCatalog(afterAll, {
+      shows: [
+        sourceShow({ ...plain, id: 1, title: 'Do This, NOT That: Sales Tips' }),
+        sourceShow({ ...plain, id: 2, title: 'Do This: Sales Tips' }),
+        sourceShow({ ...plain, id: 3, title: 'Sales not Selling' }),
+        sourceShow({
+          ...plain,
+          id: 4,
+          title: 'Tips',
+          itunesAuthor: 'Do This, NOT That: Sales Tips',
+        }),
+      ],
+    });
+  });
+
+  it.each<[name: string, options: SearchOptions, isTitle: boolean, expected: number[]]>([
+    ['the whole title', { query: 'do this, NOT that: sales tips' }, true, [1, 4]],
+    ['it among titles', { query: 'Do This NOT That Sales Tips', searchIn: 'title' }, true, [1]],
+    ['its start, where NOT excludes', { query: 'Do This, NOT That' }, false, [2]],
+    ['a minus with the NOT', { query: 'do this NOT -that sales tips' }, false, [2]],
+    ['a title with a small "not"', { query: 'sales NOT selling' }, false, [1, 2, 4]],
+    [
+      'the author, which is no title',
+      { query: 'do this NOT that sales tips', searchIn: 'author' },
+      false,
+      [],
+    ],
+  ])('is found, or not, by %s', (_name, options, isTitle, expected) => {
+    const { isTitle: wasTitle = false, shows } = titles.search(options);
+    expect({ isTitle: wasTitle, ids: idsOf(shows).toSorted((a, b) => a - b) }).toEqual({
+      isTitle,
+      ids: expected,
+    });
   });
 });
 
@@ -453,8 +630,8 @@ describe('a query nobody waits for any more', () => {
       (sort): (typeof operations)[number] => [
         `search sorted by ${sort}`,
         (queries, controls) => queries.search(searchRequest({ query: 'hive', sort }), controls),
-        // The default order reads one rank group at a time.
-        sort === 'best' ? 10 : 2,
+        // The default order also reads the pinned titles and its two lists.
+        sort === 'best' ? 5 : 2,
       ],
     ),
     [
@@ -574,6 +751,7 @@ describe('a lookup', () => {
           episode_count: 21,
           newest_episode: '2026-01-01',
           oldest_episode: '2023-04-07',
+          episodes_as_of: '2026-05-01',
           added: '2020-07-11',
           popularity: 6,
           recommended_by: 0,
@@ -612,6 +790,7 @@ describe('a lookup', () => {
     const [none, first] = lookup(feed(356), feed(357));
     expect(none?.found && none.show).not.toHaveProperty('newest_episode');
     expect(none?.found && none.show).not.toHaveProperty('oldest_episode');
+    expect(none?.found && none.show).not.toHaveProperty('episodes_as_of');
     expect(first).toMatchObject({
       show: { newest_episode: '1970-01-02', oldest_episode: '1970-01-02' },
     });
@@ -649,7 +828,13 @@ describe('a lookup', () => {
         show: catalog.model.row(301).show,
         other_match_count: 2,
         other_matches: [
-          { feed_id: 302, title: 'Show 302', author: 'Studio 302', newest_episode: '2026-01-01' },
+          {
+            feed_id: 302,
+            title: 'Show 302',
+            author: 'Studio 302',
+            newest_episode: '2026-01-01',
+            episodes_as_of: '2026-05-01',
+          },
           { feed_id: 303, title: 'Show 303', author: 'Studio 303', newest_episode: '2026-01-01' },
         ],
       },
@@ -814,6 +999,7 @@ describe('connected shows', () => {
       language: 'en',
       episode_count: 65,
       newest_episode: '2026-01-01',
+      episodes_as_of: '2026-05-01',
       popularity: 0,
       recommended_by: 0,
     });

@@ -1,10 +1,10 @@
 /**
- * @fileoverview Which encoding a body is read in, and how single values are cleaned.
+ * @fileoverview Which encoding a body is read in, and which parsed JSON counts as an object.
  * @module tests/services/feeds/decode.test
  */
 
 import { describe, expect, it } from 'vitest';
-import { decodeBody, isRecord, oneLine } from '@/services/feeds/decode.js';
+import { decodeBody, isRecord } from '@/services/feeds/decode.js';
 
 const utf8 = (text: string) => new TextEncoder().encode(text);
 /** Each character as the one byte of its code. */
@@ -100,18 +100,6 @@ describe('decodeBody', () => {
   it('looks for a declaration only at the start', () => {
     const body = bytes(`${'x'.repeat(600)}${declaring('windows-1251')}\xe9`);
     expect(decodeBody(body).at(-1)).toBe('é');
-  });
-});
-
-describe('oneLine', () => {
-  it.each([
-    ['collapses whitespace, no-break spaces included', ' a \n\t b\u00a0\u00a0c ', 'a b c'],
-    ['decodes the entities left in a value', 'Q&amp;A &#8217;til &eacute;&nbsp;8', 'Q&A ’til é 8'],
-    ['decodes once', '&amp;lt;b&amp;gt;', '&lt;b&gt;'],
-    ['leaves an entity without its semicolon', 'AT&T &copy 2024', 'AT&T &copy 2024'],
-    ['keeps markup, which is only text here', '<b>x</b>', '<b>x</b>'],
-  ])('%s', (_name, text, expected) => {
-    expect(oneLine(text)).toBe(expected);
   });
 });
 

@@ -2,14 +2,14 @@
  * @fileoverview Reads an episode's transcript file (WebVTT, SRT, JSON, HTML or
  * plain text) into passages of one speaker each. The file's own first
  * characters decide its format, since hosts declare and serve the wrong type.
- * @module src/services/feeds/transcript-parser
+ * @module services/feeds/transcript-parser
  */
 
-import { HTML_ELEMENTS, type HtmlEvents, scanHtml } from '@/services/text/html.js';
+import { HTML_ELEMENTS, type HtmlEvents, oneLine, scanHtml } from '@/services/text/html.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { TooLargeError } from '@/services/text/too-large-error.js';
 import { parseClock, parseSeconds } from './dates.js';
-import { isRecord, oneLine } from './decode.js';
+import { isRecord } from './decode.js';
 import {
   CLOCK_RANGE,
   type Cue,
@@ -400,13 +400,17 @@ function joinCues(cues: readonly Cue[]): Passage[] {
       }
     }
   }
-  return drafts.map(({ cues, endS, speaker, startS, text }) => ({
-    cues,
-    text,
-    ...(endS !== undefined && { endS }),
-    ...(speaker && { speaker }),
-    ...(startS !== undefined && { startS }),
-  }));
+  return drafts.map(({ cues, speaker, text, ...times }) => {
+    /** Checked again, since the start and the end can come from different cues. */
+    const { endS, startS } = timesOf(times.startS, times.endS);
+    return {
+      cues,
+      text,
+      ...(endS !== undefined && { endS }),
+      ...(speaker && { speaker }),
+      ...(startS !== undefined && { startS }),
+    };
+  });
 }
 
 function cueAt(offset: number, { startS }: Cue): PassageCue {

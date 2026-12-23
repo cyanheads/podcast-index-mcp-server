@@ -86,7 +86,7 @@ describe('checkStore', () => {
         code: JsonRpcErrorCode.ServiceUnavailable,
         data: { reason: 'source_too_small' },
         message:
-          'The downloaded catalog holds only 200 shows, and at least 201 were expected, so the upload is probably incomplete. The catalog in use was kept. Try again later.',
+          'The downloaded catalog holds only 200 shows, and at least 201 were expected, so the upload is probably incomplete. It was not put in use. Try again later.',
       }),
     );
   });
@@ -98,9 +98,24 @@ describe('checkStore', () => {
     );
   });
 
-  it('accepts a store in which no title can be searched for', async () => {
+  it.each([
+    ['an &', 'Bees & Wax'],
+    ['an & without spaces', 'Q&A'],
+    ['"and"', 'Bees and Wax'],
+    ['nothing but "and"', 'And'],
+    ['a letter that no accent makes', 'Mała Wielka Straße'],
+    ['a letter used as an apostrophe', 'Hawaiʻi'],
+    ['an HTML entity', 'Dave&#039;s &amp; Bo'],
+    ['an accent beside a mark of another script', 'Cafe\u05b8\u0301'],
+  ])('finds a first show whose title holds %s', async (_name, title) => {
     const path = join(temporaryDirectory(), 'store.sqlite');
-    await buildStore(path, { shows: [sourceShow({ id: 1, title: '!!!' })] });
+    await buildStore(path, { shows: [sourceShow({ id: 1, title })] });
+    expect(checkStore(path, { minimumShows: 1, sourceRows: 1 })).toBe(1);
+  });
+
+  it.each(['!!!', '&'])('accepts a store whose only title, %s, holds no word', async (title) => {
+    const path = join(temporaryDirectory(), 'store.sqlite');
+    await buildStore(path, { shows: [sourceShow({ id: 1, title })] });
     expect(checkStore(path, { minimumShows: 1, sourceRows: 1 })).toBe(1);
   });
 });
@@ -194,7 +209,7 @@ describe('publishStore', () => {
     copyFileSync(goodStore, second);
     const pointer = publishStore(dataDir, second, store);
     expect(pointer).toEqual({
-      schema: 1,
+      schema: 2,
       file: expect.stringMatching(/^catalog-2026-12-19-[0-9a-f]{8}\.sqlite$/),
       snapshot_date: '2026-12-19',
       shows: 200,

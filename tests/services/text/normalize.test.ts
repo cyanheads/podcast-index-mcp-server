@@ -12,7 +12,9 @@ import {
   hash48,
   isSearchable,
   joinApostrophes,
+  nameSpellings,
   normalizeText,
+  titleKey,
 } from '@/services/text/normalize.js';
 import { firstTerm } from '@/services/text/query-parser.js';
 import { expectLinearCost } from '../../helpers/growth.js';
@@ -22,7 +24,7 @@ import { openSearchIndex } from '../../helpers/search-index.js';
 describe('normalizeText', () => {
   it.each([
     ['leaves ASCII as it is', "Don't Panic -- S2:E4", "Don't Panic -- S2:E4"],
-    ['folds case and Latin accents, since SQLite knows fewer', 'CAFE\u0301 Ǿre', 'cafe øre'],
+    ['folds case and Latin accents, since SQLite knows fewer', 'CAFE\u0301 Ǿre', 'cafe ore'],
     ['unifies compatibility forms', 'ﬁne ＡＢＣ １２', 'fine abc 12'],
     ['drops Hebrew points', 'שָׁלוֹם', 'שלום'],
     ['drops Arabic vowel marks', 'مُحَمَّد', 'محمد'],
@@ -60,7 +62,10 @@ describe('the words of a text', () => {
     ['a zero-width space, which separates', 'pod\u200bcast', ['pod', 'cast']],
     ['a Russian stress mark', 'сотру́дничества', ['сотрудничества']],
     ['letters struck through', 'n̶o̶t̶', ['not']],
-    ['a Latin accent SQLite does not know', 'Ǽon ǯ', ['æon', 'ʒ']],
+    ['a Latin accent SQLite does not know', 'Ǽon ǯ', ['aeon', 'ʒ']],
+    ['letters that no accent makes', 'Ło\u0301dź GRØNN Straẞe', ['lodz', 'gronn', 'strasse']],
+    ['a small capital', 'ᴀʟᴇx', ['alex']],
+    ['a letter used as an apostrophe', 'Hawaiʻi ʼn Itʼs', ['hawai', 'i', 'n', 'it', 's']],
     ['Cyrillic letters that differ by a mark', 'й и', ['й', 'и']],
     ['half-width katakana with voicing marks', 'ﾎﾞｰｲ', ['ボ', 'ー', 'イ']],
     ['a dash made of tatweel', 'الحلقة ـ المقدمة', ['الحلقة', 'المقدمة']],
@@ -111,6 +116,8 @@ describe('foldText', () => {
     ['ASCII', 'Hello, big  world', [0, 7, 12]],
     ['letters that decompose', 'Cafe\u0301 au lait', [0, 6, 9]],
     ['a ligature that grows', 'ﬁne day', [0, 4]],
+    ['letters that become two', 'œuf ßæþ Straße æ ok', [0, 4, 8, 15, 17]],
+    ['a letter used as an apostrophe', 'Hawaiʻi ʻokina bee', [0, 6, 9, 15]],
     ['characters outside the basic plane', '🐝 bee 🐝 time', [3, 10]],
     ['scripts without spaces', 'fm 東京 radio', [0, 3, 4, 6]],
     ['marks that are dropped', 'مُحَمَّد علي', [0, 9]],
@@ -123,8 +130,130 @@ describe('foldText', () => {
   });
 });
 
+describe('a Latin letter that no accent makes', () => {
+  const index = openSearchIndex();
+  afterAll(() => index.close());
+
+  it.each([
+    ['ı', 'I', 'i'],
+    ['ø', 'Ø', 'o'],
+    ['ł', 'Ł', 'l'],
+    ['æ', 'Æ', 'ae'],
+    ['đ', 'Đ', 'd'],
+    ['ß', 'ẞ', 'ss'],
+    ['ð', 'Ð', 'd'],
+    ['œ', 'Œ', 'oe'],
+    ['ə', 'Ə', 'e'],
+    ['þ', 'Þ', 'th'],
+    ['ɛ', 'Ɛ', 'e'],
+    ['ɔ', 'Ɔ', 'o'],
+    ['ŋ', 'Ŋ', 'n'],
+    ['ɩ', 'Ɩ', 'i'],
+    ['ħ', 'Ħ', 'h'],
+    ['ɗ', 'Ɗ', 'd'],
+    ['ɓ', 'Ɓ', 'b'],
+    ['ƙ', 'Ƙ', 'k'],
+    ['ƴ', 'Ƴ', 'y'],
+  ])('is read as people type it: %s and %s as %s', (small, capital, typed) => {
+    const plain = `b${typed}e ${typed}`;
+    for (const letter of [small, capital]) {
+      const text = `b${letter}e ${letter}`;
+      expect(foldKey(text)).toBe(plain);
+      expect(index.tokensOf(text)).toEqual(plain.split(' '));
+      expect(offsetsOf(foldText(text))).toEqual([0, 4]);
+    }
+  });
+
+  it.each([
+    ['ǿ', 'o'],
+    ['Ǿ', 'o'],
+    ['ǽ', 'ae'],
+    ['ǣ', 'ae'],
+    ['ɔ\u0301', 'o'],
+    ['Ə\u0301', 'e'],
+    ['ł\u0336', 'l'],
+  ])('is read the same with an accent of its own: %s as %s', (letter, typed) => {
+    expect(foldKey(letter)).toBe(typed);
+    expect(index.tokensOf(letter)).toEqual([typed]);
+  });
+
+  it('is a plain letter in small capitals', () => {
+    expect(foldKey('ᴀʙᴄᴅᴇꜰɢʜɪᴊᴋʟᴍɴᴏᴘꞯʀꜱᴛᴜᴠᴡʏᴢ')).toBe('abcdefghijklmnopqrstuvwyz');
+  });
+
+  it.each([
+    ['Ǆ', 'dz'],
+    ['ĳ', 'ij'],
+    ['ﬁ', 'fi'],
+    ['ſ', 's'],
+  ])('leaves the ligature %s as Unicode reads it', (letter, typed) => {
+    expect(foldKey(letter)).toBe(typed);
+  });
+
+  it.each(['ʋ', 'ʃ', 'ǝ', 'ŧ', 'ƒ', 'ɲ', 'ʔ', 'ᴎ'])(
+    'stays as it is when nobody types another for it: %s',
+    (letter) => {
+      expect(foldKey(letter)).toBe(letter);
+    },
+  );
+
+  it('folds the dotted and the dotless i of Turkish to one letter, in either case', () => {
+    for (const city of ['İstanbul', 'ISTANBUL', 'istanbul', 'ıstanbul']) {
+      expect(foldKey(city)).toBe('istanbul');
+    }
+    for (const light of ['ışık', 'Işık', 'IŞIK', 'isik']) expect(foldKey(light)).toBe('isik');
+  });
+
+  it('is folded once: a folded text folds to itself', () => {
+    const letters = 'ıøłæđßðœəþɛɔŋɩħɗɓƙƴ ᴀʟᴇx Hawaiʻi ʼn ǿ ﬁ ʋ é 東京';
+    const once = foldKey(letters);
+    expect(foldKey(once)).toBe(once);
+    expect(foldKey(normalizeText(normalizeText(letters)))).toBe(once);
+  });
+
+  it.each([
+    ['one that becomes one', 'ł'],
+    ['one that becomes two', 'ß'],
+    ['one with an accent', 'ǿ'],
+    ['a small capital', 'ᴀ'],
+    ['a letter used as an apostrophe', 'ʻ'],
+    ['each between spaces', 'ø '],
+  ])('costs in proportion to the text when it is nothing else: %s', (_name, letter) => {
+    const make = (size: number) => letter.repeat(size);
+    expectLinearCost(make, foldKey, 200);
+    expectLinearCost(make, titleKey, 200);
+    expectLinearCost(make, nameSpellings, 200);
+  });
+});
+
+describe('an accent with an optional mark of another script on the same letter', () => {
+  it.each([
+    ['é\u05b8', 'e'],
+    ['é\u064e', 'e'],
+    ['ß\u064e\u0327', 'ss'],
+    ['æ\u064e\u0301', 'ae'],
+  ])('is ignored all the same: %j', (text, plain) => {
+    expect(foldKey(text)).toBe(plain);
+  });
+
+  it('leaves letters that a mark of their own script makes', () => {
+    // The Arabic alef with madda, and the Cyrillic short i, each written as two characters.
+    expect(foldKey('\u0627\u0653')).toBe('\u0622');
+    expect(foldKey('\u0438\u0306')).toBe('\u0439');
+  });
+});
+
+describe('a letter used as an apostrophe', () => {
+  it.each(['ʻ', 'ʼ', 'ʹ', 'ʾ', 'ʿ', '\u0374'])('splits a word as ’ does: %s', (letter) => {
+    for (const text of ['Hawai*i', '*okina', "rock *n' roll", 'здоров*я']) {
+      expect(foldKey(text.replaceAll('*', letter))).toBe(foldKey(text.replaceAll('*', '’')));
+    }
+  });
+});
+
 describe('the tokens of a long text', () => {
   it.each([
+    ['letters that become two', 'Weiße œuf Bjørn ', [0, 6, 10]],
     ['words', 'Слово дня, café! ', [0, 6, 11]],
     ['letters that are words', '東京のラジオ', [0, 1, 2, 3, 4, 5]],
     ['words around a character that shows nothing', 'мёд\ufeffок улей ', [0, 7]],
@@ -146,6 +275,71 @@ describe('foldKey', () => {
 
   it('is empty when nothing can be matched', () => {
     expect(foldKey('—')).toBe('');
+  });
+});
+
+describe('titleKey', () => {
+  it.each([
+    ['War & Peace', 'war and peace'],
+    ['war AND peace', 'war and peace'],
+    ['War＆Peace', 'war and peace'],
+    ['War ﹠ Peace', 'war and peace'],
+    ['R&B', 'r and b'],
+    ['& Juliet', 'and juliet'],
+    ['Kot & Łoś', 'kot and los'],
+    ['War, Peace', 'war peace'],
+    ['&', 'and'],
+    ['—', ''],
+  ])('reads %j as %j', (title, key) => {
+    expect(titleKey(title)).toBe(key);
+  });
+
+  it('keeps two titles apart that differ by a word', () => {
+    expect(titleKey('Inside & Out')).not.toBe(titleKey('Inside Out'));
+  });
+});
+
+describe('nameSpellings', () => {
+  it.each<[name: string, text: string, spellings: string[]]>([
+    ['a plain name once', 'The Hive-Hour!', ['the hive hour']],
+    ['a name with & twice', 'Mutton, Mead & Music', ['mutton mead music', 'mutton mead and music']],
+    ['a name with "and" twice', 'War AND Peace', ['war and peace', 'war peace']],
+    ['one with both three times', 'A & B and C', ['a b and c', 'a and b and c', 'a b c']],
+    ['a name with & and no spaces', 'R&B', ['r b', 'r and b']],
+    ['a full-width &', 'Ｒ＆Ｂ', ['r b', 'r and b']],
+    ['a small &', 'R﹠B', ['r b', 'r and b']],
+    ['an & at the start', '& Juliet', ['juliet', 'and juliet']],
+    ['an & at the end', 'Juliet &', ['juliet', 'juliet and']],
+    ['two of them', 'A & B & C', ['a b c', 'a and b and c']],
+    ['an & beside letters that fold', 'Kot & Łoś', ['kot los', 'kot and los']],
+    ['an & between words of an unspaced script', '東京&大阪', ['東 京 大 阪', '東 京 and 大 阪']],
+    ['a name with an apostrophe twice', "It's Time", ['it s time', 'its time']],
+    ['one with a letter for it twice', 'Hawaiʻi', ['hawai i', 'hawaii']],
+    ['"and" with styled letters', '𝐁𝐞𝐞 𝐀𝐧𝐝 ᴀɴᴅ Wax', ['bee and and wax', 'bee wax']],
+    [
+      'no word that only holds "and"',
+      'Andy’ll Stand, Band',
+      ['andy ll stand band', 'andyll stand band'],
+    ],
+    ['a name of nothing else', '&', ['and']],
+    ['the word alone', 'And', ['and']],
+    ['nothing to search for', '🐝 — !', []],
+    ['nothing', '', []],
+  ])('gives %s: %s', (_name, text, spellings) => {
+    expect(nameSpellings(text)).toEqual(spellings);
+  });
+
+  it('gives a name with everything six spellings, the one as written first', () => {
+    const spellings = nameSpellings("Ben & Jerry's Q and A");
+    expect(spellings[0]).toBe('ben jerry s q and a');
+    expect(spellings.toSorted()).toEqual([
+      'ben and jerry s q and a',
+      'ben and jerrys q and a',
+      'ben jerry s q a',
+      'ben jerry s q and a',
+      'ben jerrys q a',
+      'ben jerrys q and a',
+    ]);
   });
 });
 

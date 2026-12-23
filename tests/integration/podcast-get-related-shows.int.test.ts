@@ -13,7 +13,7 @@ import { CatalogModel } from '../helpers/catalog-model.js';
 import { readRelated } from '../helpers/catalog-text.js';
 import { catalogWorkers } from '../helpers/catalog-workers.js';
 import { fakeDeadlines } from '../helpers/deadlines.js';
-import { HOSTILE_SHOWS } from '../helpers/hostile-shows.js';
+import { HOSTILE_SHOWS, namesRead } from '../helpers/hostile-shows.js';
 import { numbersIn } from '../helpers/output-schemas.js';
 import {
   LOOKALIKES,
@@ -131,6 +131,50 @@ describe('over the made-up shows', () => {
       block.kind === 'heading' ? [block.line.text] : [],
     );
     expect(headings.slice(1, 4)).toEqual(['501', 'Recommended by', 'Recommends']);
+    expect(readRelated(blocksOf(result))).toEqual(result.structured);
+  });
+
+  it('says on every row of every list as of when its dates hold, or that nobody knows', async () => {
+    const result = await related({ shows: ['501', '504', '511'] });
+    const { also_recommended: also, inputs } = result.structured;
+    const [recommended, recommender, original] = inputs;
+    const lists = [
+      also,
+      recommended?.recommending_shows,
+      recommender?.recommended_shows,
+      original?.other_feeds,
+    ];
+    const datesOf = (list: (typeof lists)[number]) =>
+      list?.shows.map((show) => [show.feed_id, show.episodes_as_of]);
+    expect(lists.map(datesOf)).toEqual([
+      [
+        // Two authors who recommend 501 also recommend 201, and one each of the others.
+        [201, '2026-05-01'],
+        [602, '2026-05-01'],
+        [601, undefined],
+        [371, '2026-05-01'],
+        [508, '2026-05-01'],
+      ],
+      [
+        [506, '2026-05-01'],
+        [505, '2026-05-01'],
+        [504, undefined],
+        [503, '2026-05-01'],
+        [502, '2026-05-01'],
+      ],
+      [
+        [602, '2026-05-01'],
+        [601, undefined],
+        [201, '2026-05-01'],
+        [501, '2026-05-01'],
+      ],
+      [
+        [512, undefined],
+        [201, '2026-05-01'],
+      ],
+    ]);
+    expect(result.text).toContain('| 62 episodes, newest 2026-01-01, as of 2026-05-01 |');
+    expect(result.text).toContain('| 71 episodes, newest 2026-01-01, as of not given |');
     expect(readRelated(blocksOf(result))).toEqual(result.structured);
   });
 
@@ -257,7 +301,7 @@ describe('over the made-up shows', () => {
       expect(inputs[index]?.language).toBe(model.row(id).show.language);
     }
     expect(inputs[0]?.recommending_shows?.shows.map((show) => show.title)).toEqual(
-      HOSTILE_SHOWS.slice(1, 4).map((show) => show.title),
+      HOSTILE_SHOWS.slice(1, 4).map((show) => namesRead(show).title),
     );
   });
 

@@ -98,8 +98,9 @@ describe('a call that fails', () => {
   it.each<[string, Reply, boolean, RegExp]>([
     ['is too large', TOO_LARGE, false, /50 MB/],
     ['is no feed', '<html></html>', false, /something other than a podcast feed/],
-    ['does not answer', NO_CONNECTION, true, /did not answer/],
-    ['answers with an error', { status: 410 }, true, /answered with an error/],
+    ['does not answer', NO_CONNECTION, true, /could not be reached/],
+    ['has a host that is down', { status: 503 }, true, /its host answered with HTTP 503\b/],
+    ['is gone', { status: 410 }, false, /its host answered with HTTP 410\b/],
     ['is cut off', feed.slice(0, 400), true, /broke off/],
   ])('has a feed that %s', async (_name, reply, retryable, cause) => {
     serveShows({ 7001: reply });
@@ -135,7 +136,18 @@ describe('a call that fails', () => {
       false,
     ],
     ['does not answer', [NO_CONNECTION], ['unreachable'], true],
-    ['is empty or gone', ['WEBVTT\n\n', { status: 404 }], ['empty', 'unreachable'], true],
+    [
+      'is empty or gone',
+      ['WEBVTT\n\n', { status: 404 }],
+      ['empty', 'unreachable, HTTP 404'],
+      false,
+    ],
+    [
+      'is gone or on a host that is down',
+      [{ status: 404 }, { status: 503 }],
+      ['unreachable, HTTP 404', 'unreachable, HTTP 503'],
+      true,
+    ],
   ])('has only transcripts of which each %s', async (_name, replies, reasons, retryable) => {
     const urls = replies.map((_, index) => `https://t.example/${index}.vtt`);
     const { host } = serveShows({
@@ -396,7 +408,7 @@ it('reads the file that can be read, and names those that cannot', async () => {
   expect(structured).toEqual({
     available_languages: ['en', 'de'],
     episode: '7001/g1',
-    failed_formats: [{ reason: 'unreachable', type: 'text/vtt', url: dead }],
+    failed_formats: [{ http_status: 404, reason: 'unreachable', type: 'text/vtt', url: dead }],
     format: 'srt',
     found: true,
     language: 'de',
@@ -521,7 +533,12 @@ it('takes no contact of an owner or author from a feed', async () => {
 
 it('publishes whole numbers as plain integers', () => {
   expect(numbersIn(podcastGetTranscript.output)).toEqual({
-    ...plainIntegers('passages.index', 'total_passages', 'next_offset'),
+    ...plainIntegers(
+      'failed_formats.http_status',
+      'passages.index',
+      'total_passages',
+      'next_offset',
+    ),
     ...plainNumbers('passages.end_s', 'passages.start_s'),
   });
 });

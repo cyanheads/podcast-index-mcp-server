@@ -258,8 +258,102 @@ describe('a worker that dies on a question', () => {
   });
 });
 
+describe('a host that sends slowly', () => {
+  const URL_A = 'https://a.example/slow';
+
+  /** A reply whose answer has come, and whose body comes piece by piece when the test sends one. */
+  function byHand() {
+    let controller: ReadableStreamDefaultController<Uint8Array> | undefined;
+    const taken = () => new Promise((resolve) => setImmediate(resolve));
+    const reply: Reply = ({ signal }) =>
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(own) {
+            controller = own;
+            signal.addEventListener('abort', () => own.error(signal.reason), { once: true });
+          },
+        }),
+      );
+    return {
+      end: () => controller?.close(),
+      reply,
+      /** Resolves once the reader has had the piece. */
+      async send(piece: string) {
+        controller?.enqueue(new TextEncoder().encode(piece));
+        await taken();
+      },
+      /** Resolves once the reader is waiting for the first piece. */
+      async started() {
+        while (!controller) await taken();
+        await taken();
+      },
+    };
+  }
+  /** A feed of one episode in this many pieces. */
+  const inPieces = (count: number) => {
+    const feed = feedXml('A');
+    const size = Math.ceil(feed.length / count);
+    return Array.from({ length: count }, (_, index) =>
+      feed.slice(index * size, (index + 1) * size),
+    );
+  };
+
+  it('is read to the end, since its ten seconds begin again with the answer and each piece', async () => {
+    const { host, service, timers } = serveFeeds();
+    const body = byHand();
+    host.serve(URL_A, body.reply);
+    host.hold(URL_A);
+    const reading = readDetails(service, [show(1, URL_A)]);
+    await host.arrived(1);
+    timers.pass(6_000);
+    host.release(URL_A);
+    await body.started();
+    for (const piece of inPieces(3)) {
+      timers.pass(6_000);
+      await body.send(piece);
+    }
+    body.end();
+    await expect(reading).resolves.toEqual([[1, 'ok', 1]]);
+    expect(host.requests(URL_A)).toHaveLength(1);
+    expect(timers.running).toBe(0);
+  });
+
+  it('is given up ten seconds after its last piece', async () => {
+    const { host, service, timers } = serveFeeds();
+    const body = byHand();
+    host.serve(URL_A, body.reply);
+    const reading = readDetails(service, [show(1, URL_A)]);
+    await body.started();
+    expect(timers.pass(6_000)).toBe(0);
+    await body.send('<rss>');
+    expect(timers.pass(9_999)).toBe(0);
+    expect(timers.pass(1)).toBe(1);
+    await expect(reading).resolves.toEqual([[1, 'unreachable']]);
+    expect(host.requests(URL_A)).toHaveLength(1);
+    expect(timers.pauses).toEqual([]);
+  });
+
+  it('gets twenty-five seconds in all, which leaves the call time for an older copy', async () => {
+    const { clock, host, service, timers } = serveFeeds();
+    const body = byHand();
+    host.serve(URL_A, feedXml('A'), body.reply);
+    await readDetails(service, [show(1, URL_A)]);
+    clock.nowMs += 60 * 60_000;
+    const reading = readDetails(service, [show(1, URL_A)]);
+    await body.started();
+    for (const piece of inPieces(5).slice(0, 4)) {
+      expect(timers.pass(5_000)).toBe(0);
+      await body.send(piece);
+    }
+    expect(timers.pass(5_000)).toBe(1);
+    await expect(reading).resolves.toEqual([[1, 'stale', 1]]);
+    expect(host.requests(URL_A)).toHaveLength(2);
+    expect(timers.pauses).toEqual([]);
+  });
+});
+
 describe('ten seconds', () => {
-  it('are the most a host gets, before its answer or in the middle of it, and only once', async () => {
+  it('are the longest a host may be silent, before its answer or in the middle of it, and only once', async () => {
     const { host, service, timers } = serveFeeds();
     const silent = host.serve('https://a.example/silent', feedXml('Silent'));
     const stuck = host.serve('https://b.example/stuck', {
@@ -272,7 +366,7 @@ describe('ten seconds', () => {
     await host.arrived(3);
     // Once another feed is answered from the cache, the third has been read and is not cut off.
     await readDetails(service, [show(3, well)]);
-    expect(timers.passLimit()).toBe(4);
+    expect(timers.passLimit()).toBe(2);
     await expect(reading).resolves.toEqual([
       [1, 'unreachable'],
       [2, 'unreachable'],

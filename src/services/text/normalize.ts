@@ -16,11 +16,14 @@ const UNSPACED = new RegExp(UNSPACED_SCRIPTS, 'gu');
 const GAP_BETWEEN_UNSPACED = new RegExp(`(?<=${UNSPACED_SCRIPTS}) (?=${UNSPACED_SCRIPTS})`, 'gu');
 
 /**
- * Hebrew points, Arabic vowel marks and tatweel, and accents that compose with no letter, such
- * as Russian stress marks: readers leave them out, so a match must not need them.
+ * Hebrew points, Arabic vowel marks, and accents that compose with no letter, such as Russian
+ * stress marks: readers leave them out, so a match must not need them.
  */
 const OPTIONAL_MARKS =
-  /[\u{0300}-\u{036f}\u{0591}-\u{05bd}\u{05bf}\u{05c1}\u{05c2}\u{05c4}\u{05c5}\u{05c7}\u{0610}-\u{061a}\u{0640}\u{064b}-\u{065f}\u{0670}\u{06d6}-\u{06dc}\u{06df}-\u{06e8}\u{06ea}-\u{06ed}]/gu;
+  /[\u{0300}-\u{036f}\u{0591}-\u{05bd}\u{05bf}\u{05c1}\u{05c2}\u{05c4}\u{05c5}\u{05c7}\u{0610}-\u{061a}\u{064b}-\u{065f}\u{0670}\u{06d6}-\u{06dc}\u{06df}-\u{06e8}\u{06ea}-\u{06ed}]/gu;
+
+/** The Arabic tatweel, which only makes a word longer. A letter to Unicode, so it goes once the others are composed. */
+const TATWEEL = '\u{640}';
 
 /** Accents fold on Latin letters only: elsewhere a mark makes a different word. */
 const LATIN_ACCENTS = /(\p{Script=Latin})[\u{0300}-\u{036f}]+/gu;
@@ -66,8 +69,11 @@ const CLUSTER = new RegExp(
 /** A cluster whose base is a Hangul letter, which a Hangul mark after other text is not. */
 const HANGUL_LETTER = /^(?=\p{L})\p{Script=Hangul}/u;
 
-/** What publishers write for an apostrophe: quotes, accents and primes, and letters such as the Hawaiian okina. */
-const APOSTROPHE = String.raw`['\u{60}\u{b4}\u{2b9}\u{2bb}\u{2bc}\u{2be}\u{2bf}\u{5f3}\u{2018}\u{2019}\u{2032}\u{ff07}]`;
+/** Letters publishers write for an apostrophe, the Hawaiian okina and the Arabic hamza among them. */
+const APOSTROPHE_LETTERS = '\u{2b9}\u{2bb}\u{2bc}\u{2be}\u{2bf}';
+
+/** What publishers write for an apostrophe: quotes, accents and primes, and those letters. */
+const APOSTROPHE = String.raw`['\u{60}\u{b4}${APOSTROPHE_LETTERS}\u{5f3}\u{2018}\u{2019}\u{2032}\u{ff07}]`;
 
 /**
  * The start of `l'air`, `c'est` or `qu'il`, before a vowel or h. Joined, these would make other
@@ -85,21 +91,43 @@ export function joinApostrophes(text: string): string {
   return text.replace(INNER_APOSTROPHE, '');
 }
 
+/**
+ * Lower-case letters that Unicode takes for no plain letter with an accent, each followed by what
+ * people type for it: first those of alphabets, then small capitals, which are plain letters in
+ * another style. Every letter has one reading, the one most publishers use who write without it.
+ */
+const TYPED_LETTERS =
+  'ıi øo łl æae đd ßss ðd œoe əe þth ɛe ɔo ŋn ɩi ħh ɗd ɓb ƙk ƴy ᴀa ʙb ᴄc ᴅd ᴇe ꜰf ɢg ʜh ɪi ᴊj ᴋk ʟl ᴍm ɴn ᴏo ᴘp ꞯq ʀr ꜱs ᴛt ᴜu ᴠv ᴡw ʏy ᴢz';
+
+/** What stands for a letter once accents are gone. One used as an apostrophe ends a word, as `’` does. */
+const READINGS: ReadonlyMap<string, string> = new Map([
+  ...TYPED_LETTERS.split(' ').map((pair) => [pair.charAt(0), pair.slice(1)] as const),
+  ...Array.from(APOSTROPHE_LETTERS, (letter) => [letter, ' '] as const),
+]);
+const READ_LETTERS = new RegExp(`[${[...READINGS.keys()].join('')}]`, 'gu');
+
 /** Compatibility forms unified: full-width letters, ligatures and styled letters become plain ones. */
 export function unifyForms(text: string): string {
   return text.replace(TRADEMARKS, ' ').replace(LONG_MARKS, '$1').normalize('NFKC');
 }
 
-/** Folds text that is not all ASCII: words in one case, without optional marks, between spaces. */
+/**
+ * Folds text that is not all ASCII: words in one case, without optional marks, between spaces.
+ * Optional marks go while letters are composed, since a mark that makes a letter is among them, and
+ * before Latin accents, which another script's mark would otherwise keep apart from their letter.
+ */
 function fold(text: string): string {
   return unifyForms(text)
     .replace(INVISIBLE, '')
     .toLowerCase()
     .replaceAll('ς', 'σ')
-    .normalize('NFD')
-    .replace(LATIN_ACCENTS, '$1')
     .normalize('NFC')
     .replace(OPTIONAL_MARKS, '')
+    .normalize('NFD')
+    .replace(LATIN_ACCENTS, '$1')
+    .replace(READ_LETTERS, (letter) => READINGS.get(letter) as string)
+    .normalize('NFC')
+    .replaceAll(TATWEEL, '')
     .replace(SEPARATORS, ' ')
     .replace(UNSPACED, ' $& ');
 }
@@ -181,10 +209,9 @@ function cutNearMiddle(text: string, from: number, to: number): number | undefin
 
 /**
  * Where every token begins. Folds one character cluster at a time, recording where each folded unit
- * came from. Clusters
- * fold independently, except that Hangul letters typed one by one compose into a syllable
- * (`ㅅㅏ` is `사`): a cluster that does so joins the one before it. The tokens are therefore
- * the ones folding the whole string gives.
+ * came from. Clusters fold independently, except that Hangul letters typed one by one compose into
+ * a syllable (`ㅅㅏ` is `사`): a cluster that does so joins the one before it. The tokens are
+ * therefore the ones folding the whole string gives.
  */
 function tokenOffsets(original: string): number[] {
   if (!NON_ASCII.test(original)) {
@@ -216,6 +243,39 @@ function tokenOffsets(original: string): number[] {
 /** Folded tokens joined by single spaces: equal for two strings that differ only in case, Latin accents or punctuation. */
 export function foldKey(text: string): string {
   return foldText(text).text.trim();
+}
+
+/** `&`, small and full-width too. Folding takes it for punctuation, so it is read before that. */
+const AMPERSAND = /[&\u{fe60}\u{ff06}]/gu;
+
+/**
+ * The key whole titles are compared by: folded, with `&` read as the word `and`. Were both dropped,
+ * `Inside & Out` would be the same title as `Inside Out`.
+ */
+export function titleKey(title: string): string {
+  return foldKey(title.replace(AMPERSAND, ' and '));
+}
+
+/**
+ * Every way a title or a person's name is searched for, folded and each once: as written, with `&`
+ * as `and`, without either, and each of the three without its apostrophes. A name with none of
+ * them has one spelling, and one with nothing to search for has none.
+ */
+export function nameSpellings(name: string): string[] {
+  const spellings = new Set<string>();
+  for (const text of new Set([name, joinApostrophes(name)])) {
+    const key = titleKey(text);
+    const words = key.split(' ');
+    if (words.includes('and')) {
+      spellings.add(foldKey(text));
+      spellings.add(key);
+      spellings.add(words.filter((word) => word !== 'and').join(' '));
+    } else {
+      spellings.add(key);
+    }
+  }
+  spellings.delete('');
+  return [...spellings];
 }
 
 /** Whether text holds a letter or digit, without which nothing can match it. */

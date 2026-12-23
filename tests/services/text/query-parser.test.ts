@@ -17,10 +17,16 @@ import {
   toFts5,
 } from '@/services/text/query-parser.js';
 import { expectCostWithin } from '../../helpers/growth.js';
-import { openSearchIndex } from '../../helpers/search-index.js';
+import { nameFields, openSearchIndex } from '../../helpers/search-index.js';
 
 const STRAY_OR = 'An OR without a word to match on both sides was ignored.';
 const READ_AND = 'AND was read as the space between words, since all words must match anyway.';
+const READ_NOT =
+  'NOT was read as a minus on the term after it. To search for the word, quote it: "NOT".';
+const NO_GROUPS =
+  'Parentheses do not group words: OR and a minus take only the one word or "quoted phrase" beside them.';
+const NO_WILDCARD =
+  'A * is not a wildcard: join the forms of a word with OR, or give each its own minus.';
 const OPEN_QUOTE = 'The unclosed quote was read as running to the end of the query.';
 
 function rejection(query: string): McpError {
@@ -105,15 +111,130 @@ describe('parseQuery', () => {
     expect(parseQuery(query)).toMatchObject({ groups, excluded, rereadings });
   });
 
+  it.each([
+    ['a word', 'bee NOT wasp', [['bee']], ['wasp'], [READ_NOT]],
+    ['a phrase', 'bee NOT "paper wasp" ant', [['bee'], ['ant']], ['paper wasp'], [READ_NOT]],
+    ['a term with a minus', 'bee NOT -wasp', [['bee']], ['wasp'], [READ_NOT]],
+    ['a word after AND', 'bee AND NOT wasp', [['bee']], ['wasp'], [READ_AND, READ_NOT]],
+    ['a word after OR', 'bee OR NOT wasp', [['bee']], ['wasp'], [STRAY_OR, READ_NOT]],
+    ['a word beside capitals', 'BBC NOT sport', [['bbc']], ['sport'], [READ_NOT]],
+    ['a word in a script without capitals', '蜂 NOT 東京', [['蜂']], ['東 京'], [READ_NOT]],
+  ])('reads NOT before %s as a minus and says so', (_name, query, groups, excluded, rereadings) => {
+    expect(parseQuery(query)).toMatchObject({ groups, excluded, rereadings });
+  });
+
+  it.each([
+    ['in lower case', 'bee not wasp', [['bee'], ['not'], ['wasp']]],
+    ['in quotes', 'bee "NOT" wasp', [['bee'], ['not'], ['wasp']]],
+    ['at the start', 'NOT alone', [['not'], ['alone']]],
+    ['at the end', 'why NOT', [['why'], ['not']]],
+    ['in a query of capitals', 'WHY NOT ME', [['why'], ['not'], ['me']]],
+    ['before nothing but punctuation', 'why NOT !', [['why'], ['not']]],
+    ['after nothing but punctuation', '... NOT me', [['not'], ['me']]],
+    ['alone among punctuation', '... NOT !', [['not']]],
+  ])('takes NOT %s as a word', (_name, query, groups) => {
+    expect(parseQuery(query)).toMatchObject({ groups, excluded: [], rereadings: [] });
+  });
+
+  it.each<[name: string, query: string, asTitle: string[][] | undefined]>([
+    ['plain words', 'do this, NOT that', [['do'], ['this'], ['not'], ['that']]],
+    ['two of them', 'I am NOT you NOT me', [['i'], ['am'], ['not'], ['you'], ['me']]],
+    ['a word on both sides', 'bee NOT bee', [['bee'], ['not']]],
+    ['an OR', 'read OR NOT read', [['read'], ['or'], ['not']]],
+    ['a phrase', '"It\'s" NOT & late', [['it'], ['s'], ['not'], ['and'], ['late']]],
+    ['a minus', 'bee -ant NOT wasp', undefined],
+    ['no NOT', 'bee wasp', undefined],
+  ])('keeps the reading of a title for a query with %s, or has none', (_name, query, asTitle) => {
+    const read = parseQuery(query);
+    expect(read.asTitle?.groups.toSorted()).toEqual(asTitle?.toSorted());
+    expect(read.asTitle?.excluded ?? []).toEqual([]);
+  });
+
+  it.each([
+    'bee (queen wasp) OR ant',
+    '(queen bee) OR (paper wasp)',
+    'ant OR (queen AND bee)',
+    'ant OR ("queen bee" wasp)',
+    'ant -(paper wasp)',
+  ])('says that the parentheses of %j hold nothing together', (query) => {
+    expect(parseQuery(query).rereadings).toContain(NO_GROUPS);
+  });
+
+  it.each([
+    '(bee OR wasp) honey',
+    '("queen bee" OR wasp) honey',
+    'ant OR (bee OR wasp)',
+    '("queen bee") OR (wasp)',
+    'The Hive Hour (a daily show)',
+    '(raw honey) bee OR wasp',
+    '"ant OR (queen bee)"',
+  ])('says nothing of the parentheses of %j, which change nothing', (query) => {
+    expect(parseQuery(query).rereadings).toEqual([]);
+  });
+
+  it.each([
+    ['a word', 'beekeep*', [['beekeep']], []],
+    ['a word among others', 'raw beekeep* honey', [['raw'], ['beekeep'], ['honey']], []],
+    ['a word before a comma', 'beekeep*, honey', [['beekeep'], ['honey']], []],
+    ['a word it stands on both sides of', '*keep*', [['keep']], []],
+    ['a word with an accent', 'cafe\u0301*', [['cafe']], []],
+    ['a word in another script', 'пчел*', [['пчел']], []],
+    ['a word, in full width', 'beekeep＊', [['beekeep']], []],
+    ['an alternative', 'bee OR beekeep*', [['bee', 'beekeep']], []],
+    ['an excluded word', 'bee -keep*', [['bee']], ['keep']],
+    ['the last word of a phrase', '"honey bee*"', [['honey bee']], []],
+    ['another word of a phrase', '"bee* hive"', [['bee hive']], []],
+    ['a phrase', '"honey bee"*', [['honey bee']], []],
+  ])('reads a * after %s as nothing and says so', (_name, query, groups, excluded) => {
+    expect(parseQuery(query)).toMatchObject({ groups, excluded, rereadings: [NO_WILDCARD] });
+  });
+
+  it.each([
+    ['on its own', 'bee * hive'],
+    ['on its own in a phrase', '"bee * hive"'],
+    ['inside a word', 'sh*t show'],
+    ['several times inside a word', 'M*A*S*H f**k'],
+    ['before a word', '*bee'],
+    ['after a symbol', 'c++* 🐝* bee'],
+    ['after a quoted phrase and a space', '"honey bee" *'],
+  ])('says nothing of a * %s: %s', (_name, query) => {
+    expect(parseQuery(query).rereadings).toEqual([]);
+  });
+
+  it('says once that * is no wildcard, beside what else it says', () => {
+    expect(parseQuery('bee* AND hive* "raw').rereadings).toEqual([
+      READ_AND,
+      NO_WILDCARD,
+      OPEN_QUOTE,
+    ]);
+  });
+
+  it('drops an & as punctuation, so that it takes no term', () => {
+    expect(parseQuery('Mutton, Mead & Music')).toMatchObject({
+      groups: [['mutton'], ['mead'], ['music']],
+      rereadings: [],
+    });
+    const words = Array.from({ length: 32 }, (_, i) => `w${i}`);
+    expect(parseQuery(words.join(' & ')).groups).toHaveLength(32);
+  });
+
   it('takes an AND at either end as a word', () => {
     expect(parseQuery('AND then')).toMatchObject({ groups: [['and'], ['then']], rereadings: [] });
     expect(parseQuery('rock AND')).toMatchObject({ groups: [['rock'], ['and']], rereadings: [] });
+    // Beside punctuation alone it still joins, so that it adds no word to match.
+    expect(parseQuery('rock AND *')).toMatchObject({ groups: [['rock']], rereadings: [READ_AND] });
   });
 
   it.each([
     ['plain words', 'The Hive-Hour!', 'the hive hour'],
     ['one phrase', '"The Hive Hour"', 'the hive hour'],
     ['repeated words', 'Talk Talk', 'talk talk'],
+    ['an &', 'War & Peace', 'war and peace'],
+    ['an & in full width', 'War ＆ Peace', 'war and peace'],
+    ['an & without spaces', '"R&B"', 'r and b'],
+    ['the word for it', 'war and peace', 'war and peace'],
+    ['the operator for it', 'War AND Peace', 'war and peace'],
+    ['a letter with no accent to lose', 'ŁÓDŹ', 'lodz'],
     ['two phrases', '"hive hour" "queen bee"', undefined],
     ['a phrase and a word', '"hive hour" bee', undefined],
     ['alternatives', 'hive OR hour', undefined],
@@ -261,8 +382,41 @@ describe('matching', () => {
     ['halfwidth kana', 'ラジオ', 'ﾗｼﾞｵ', true],
     ['Korean without its particle', '커피', '커피를 마시다', true],
     ['Chinese beside Latin', 'AI', '人工智能AI播客', true],
+    ['a letter with no accent to lose', 'mala lodz', 'Mała Łódź', true],
+    ['the same letter in the query', 'MAŁA', 'Mala', true],
+    ['the two i of Turkish', 'KIRMIZI', 'kırmızı', true],
+    ['a letter typed as two', 'strasse', 'Straße', true],
+    ['one of the two letters', 'stras', 'Straße', false],
+    ['another way to type a letter', 'soeren', 'Søren', false],
+    ['small capitals', 'alex', 'ᴀʟᴇx', true],
+    ['a letter used as an apostrophe', "Hawai'i", 'Hawaiʻi', true],
+    ['an & in running text, which is no word', 'war and peace', 'War & Peace', false],
   ])('agrees with SQLite on %s', (_name, query, text, expected) => {
     expect(matches(query, text)).toBe(expected);
+  });
+
+  it.each([
+    ['its & typed as "and"', 'mutton mead and music', 'Mutton, Mead & Music', true],
+    ['its & typed as "and", in a phrase', '"mead and music"', 'Mutton, Mead & Music', true],
+    ['its & typed', '"mead & music"', 'Mutton, Mead & Music', true],
+    ['its "and" typed as &', '"dungeons & dragons"', 'Dungeons and Dragons', true],
+    ['its "and" left out', '"dungeons dragons"', 'Dungeons and Dragons', true],
+    ['& without spaces', 'Q&A', 'Q and A with Ana', true],
+    ['"and" for & without spaces', '"r and b"', 'R&B', true],
+    ['a full-width &', '"r and b"', 'Ｒ＆Ｂ', true],
+    ['its apostrophe and its & typed otherwise', '"ben and jerrys"', 'Ben & Jerry’s', true],
+    ['the word alone', 'and', 'R&B', true],
+    ['the word left out', 'rock -and', 'Rock & Roll', false],
+    ['NOT before the word', 'rock NOT and', 'Rock & Roll', false],
+    ['the word left out of a name without it', 'rock -and', 'Rock Roll', true],
+    ['a phrase of its end and its start', '"music mutton"', 'Mutton, Mead & Music', false],
+    ['a phrase with one of two typed otherwise', '"a and b & c"', 'A & B and C', false],
+    ['a word that only begins with it', 'and', 'Andy & Bo’s', true],
+    ['a word it is only a part of', 'and', 'Andy Bo', false],
+  ])('finds a name by %s, or not: %s', (_name, query, name, expected) => {
+    const parsed = parseQuery(query);
+    expect(index.matchesName(parsed, name), 'SQLite').toBe(expected);
+    expect(matchesText(parsed, nameFields(name)), 'the in-memory matcher').toBe(expected);
   });
 });
 
@@ -273,6 +427,8 @@ describe('firstTerm', () => {
     ['the first token', 'Éclair', 'eclair', 0],
     ['a word after characters that grow or vanish', 'ﬁne مُحَمَّد bee', 'bee', 13],
     ['a sequence inside unspaced text', '今日の東京ラジオ', '東 京', 3],
+    ['a word after letters that became two', 'Weiße Bjørnæ œuf bee', 'bee', 17],
+    ['a word that holds one', 'die weiße Straße', 'strasse', 10],
   ])('places %s', (_name, text, term, expected) => {
     expect(firstTerm(foldText(text), [term])).toBe(expected);
   });

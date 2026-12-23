@@ -1,11 +1,8 @@
 /**
- * @fileoverview Turns what a publisher's host sent into clean values: a body
- * into text, and a text value into one line.
- * @module src/services/feeds/decode
+ * @fileoverview Turns what a publisher's host sent into usable values: a body
+ * into text, and parsed JSON into an object whose fields can be read.
+ * @module services/feeds/decode
  */
-
-import { decodeHTMLStrict } from 'entities';
-import { collapseWhitespace } from '@/services/text/normalize.js';
 
 /**
  * Decodes a feed, transcript or chapters body. A byte-order mark decides, then
@@ -87,11 +84,6 @@ function isMostlyReadable(text: string): boolean {
     else if (unit > 0x7f) readable++;
   }
   return readable > damaged;
-}
-
-/** `text` as a single trimmed line, with any HTML entity left in it decoded. */
-export function oneLine(text: string): string {
-  return collapseWhitespace(text.includes('&') ? decodeHTMLStrict(text) : text);
 }
 
 /** Narrows parsed JSON to an object whose fields can be read. */

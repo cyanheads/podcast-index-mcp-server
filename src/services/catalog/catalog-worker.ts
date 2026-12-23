@@ -11,16 +11,15 @@ import { type Checkpoint, serveWorker } from '@/services/worker-client.js';
 import {
   CatalogQueries,
   type FacetPage,
-  type PageRequest,
   type RelatedShows,
-  type SearchRequest,
-  type SearchResult,
   type ShowLookup,
 } from './catalog-queries.js';
 import type { FacetKind } from './schema.js';
 import type { ShowReference } from './show-reference.js';
+import type { SearchRequest, SearchResult } from './show-search.js';
 import { openSqlite, type SqliteDatabase, sqliteResultCode } from './sqlite.js';
 import { type BuildStatus, readBuildStatus } from './store-files.js';
+import type { PageRequest } from './store-reader.js';
 
 /** What each operation takes and answers. */
 export interface CatalogOperations {
