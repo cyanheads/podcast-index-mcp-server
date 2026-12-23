@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "podcast-index-mcp-server",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Find podcasts among the 4.8 million in Podcast Index, search a show's episodes by topic or guest, and read or search published transcripts via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
