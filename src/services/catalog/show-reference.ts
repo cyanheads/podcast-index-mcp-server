@@ -1,7 +1,7 @@
 /**
  * @fileoverview Reads what a caller sent as a show: a feed ID, an Apple Podcasts ID or
- * link, a podcast GUID, a podcastindex.org link, or a feed URL. Parsing only: whether the
- * catalog holds the show is for `CatalogQueries` to say.
+ * link, a share link that holds the Apple ID, a podcast GUID, a podcastindex.org link, or a
+ * feed URL. Parsing only: whether the catalog holds the show is for `CatalogQueries` to say.
  * @module services/catalog/show-reference
  */
 
@@ -16,6 +16,24 @@ const LOWEST_APPLE_ID = 70_000_000;
 
 const SCHEME = /^[a-z][a-z0-9+.-]*:\/\//i;
 const HOST = /^[^\s?#:@]+(?::\d+)?$/;
+
+/** The hosts that carry links to shows. Others below them are feed hosts, such as `applehosted.podcasts.apple.com`. */
+const APPLE_PODCASTS = /^(?:(?:embed|geo)\.)?(?:podcasts|itunes)\.apple\.com$/;
+
+/**
+ * Services whose links name a show by its Apple ID, each with what stands between its host and
+ * the ID, in lowercase. Their other addresses hold no such ID, and some are feeds.
+ */
+export const APPLE_ID_LINKS: ReadonlyMap<string, string> = new Map([
+  ['pod.link', '/'],
+  ['castro.fm', '/itunes/'],
+  ['overcast.fm', '/itunes'],
+  ['episodes.fm', '/'],
+  ['pca.st', '/itunes/'],
+  ['podfollow.com', '/'],
+  ['plinkhq.com', '/i/'],
+  ['podcastrepublic.net', '/podcast/'],
+]);
 
 /** Services whose links name a show by an ID the catalog does not hold. */
 const OTHER_PLATFORMS: readonly [host: RegExp, platform: string][] = [
@@ -52,15 +70,24 @@ function isBareLink(text: string): boolean {
   return /[^.]\.[^.]/.test(host) && HOST.test(host) && !/\s/.test(text);
 }
 
+/** The digits of the Apple ID in a link of one of {@link APPLE_ID_LINKS}: a whole path segment, less its prefix. */
+function sharedAppleId(host: string, pathname: string): string | undefined {
+  const beforeId = APPLE_ID_LINKS.get(host);
+  if (beforeId === undefined || !pathname.toLowerCase().startsWith(beforeId)) return;
+  return /^(\d+)(?:\/|$)/.exec(pathname.slice(beforeId.length))?.[1];
+}
+
 function linkReference(text: string): ShowReference {
   const link = parseUrl(SCHEME.test(text) ? text : `https://${text}`);
   if (!link?.hostname) return { kind: 'unrecognized' };
   const host = link.hostname.toLowerCase().replace(/^www\./, '');
-  if (host === 'podcasts.apple.com' || host === 'itunes.apple.com') {
+  if (APPLE_PODCASTS.test(host)) {
     /** A whole path segment, since a show's own name can start with `id`; older links carry `?id=`. */
-    const segment = /\/id(\d+)(?:\/|$)/.exec(link.pathname)?.[1];
+    const segment = /\/id(\d+)(?:\/|$)/i.exec(link.pathname)?.[1];
     return appleReference(segment ?? /^\d+$/.exec(link.searchParams.get('id') ?? '')?.[0]);
   }
+  const sharedId = sharedAppleId(host, link.pathname);
+  if (sharedId !== undefined) return appleReference(sharedId);
   if (host === 'podcastindex.org') {
     const digits = /^\/podcast\/(\d+)(?:\/|$)/.exec(link.pathname)?.[1];
     const feedId = digits === undefined ? undefined : integer(digits);

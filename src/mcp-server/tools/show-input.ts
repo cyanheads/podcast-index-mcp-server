@@ -18,7 +18,7 @@ export function showsSchema(handled: string) {
     .min(1)
     .max(MAX_ENTRIES)
     .describe(
-      `Shows, each as a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link. Not a title: find that with podcast_search_shows. ${handled}`,
+      `Shows, each as a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, podcastindex.org link, or share link that holds the Apple ID, such as pod.link/1584274529. Not a title: find that with podcast_search_shows. ${handled}`,
     );
 }
 

@@ -63,6 +63,11 @@ describe('a link to Apple Podcasts', () => {
     'podcasts.apple.com/podcast/id1584274529',
     'https://itunes.apple.com/us/podcast/id1584274529?mt=2',
     'HTTPS://WWW.Podcasts.Apple.com/podcast/id1584274529',
+    'HTTPS://PODCASTS.APPLE.COM/US/PODCAST/HIVE-HOUR/ID1584274529',
+    'https://embed.podcasts.apple.com/us/podcast/hive-hour/id1584274529',
+    'https://geo.itunes.apple.com/us/podcast/hive-hour/id1584274529?mt=2',
+    'https://geo.podcasts.apple.com/us/podcast/hive-hour/id1584274529',
+    'https://embed.itunes.apple.com/us/podcast/hive-hour/id1584274529',
     // The show's own name starts like an ID.
     'https://podcasts.apple.com/us/podcast/id2020-in-review/id1584274529',
     'https://itunes.apple.com/WebObjects/MZStore.woa/wa/viewPodcast?id=1584274529',
@@ -77,6 +82,101 @@ describe('a link to Apple Podcasts', () => {
     'https://podcasts.apple.com/podcast/id99999999999999999999',
   ])('%s holds none', (input) => {
     expect(parseShowReference(input)).toEqual({ kind: 'unrecognized' });
+  });
+
+  it.each([
+    // Apple hosts feeds of its own there, and these are shows' addresses in the catalog.
+    'https://applehosted.podcasts.apple.com/apple_keynotes/apple_keynotes.xml',
+    'https://applehosted.podcasts.apple.com/eaas/us/special_event/gladwell/gladwell.xml',
+    'http://ax.itunes.apple.com/WebObjects/MZStoreServices.woa/ws/RSS/topsongs/limit=10/xml',
+    'https://itunesu.itunes.apple.com/feed/id1027539753',
+    'https://podcasts.apple.com.example.org/podcast/id1584274529',
+    'https://music.apple.com/us/album/id1584274529',
+  ])('%s is none, but an address', (input) => {
+    expect(parseShowReference(input)).toEqual(link(input));
+  });
+});
+
+describe('a share link that holds the Apple ID', () => {
+  /** Every service, with its address up to the ID. */
+  const services = [
+    'pod.link/',
+    'castro.fm/itunes/',
+    'overcast.fm/itunes',
+    'episodes.fm/',
+    'pca.st/itunes/',
+    'podfollow.com/',
+    'plinkhq.com/i/',
+    'podcastrepublic.net/podcast/',
+  ];
+  const beforeId = services.flatMap((start) => [
+    start,
+    `https://${start}`,
+    `http://www.${start}`,
+    `HTTPS://WWW.${start.toUpperCase()}`,
+    `https://${start}000`,
+  ]);
+  const afterId = ['', '/', '?view=apps&sort=popularity', '/view', '/hive-hour?i=1#top', '#top'];
+
+  it.each(beforeId)('%s<n> is read as that ID, whatever comes after it', (start) => {
+    for (const end of afterId) {
+      expect(parseShowReference(`${start}1056838077${end}`), end).toEqual({
+        kind: 'apple_id',
+        appleId: 1_056_838_077,
+      });
+    }
+  });
+
+  it.each(services)('%s<n> past the integers a double holds is no reference', (start) => {
+    expect(parseShowReference(`https://${start}9007199254740991`)).toEqual({
+      kind: 'apple_id',
+      appleId: 9_007_199_254_740_991,
+    });
+    expect(parseShowReference(`https://${start}9007199254740993`)).toEqual({
+      kind: 'unrecognized',
+    });
+  });
+
+  it.each(services)('%s with anything but a whole number is an address', (start) => {
+    for (const end of ['1056838077.rss', '1056838077abc', 'x1056838077', '1056838077%20', '']) {
+      const input = `https://${start}${end}`;
+      expect(parseShowReference(input)).toEqual(link(input));
+    }
+  });
+
+  it.each([
+    // The feed address of show 7221202.
+    'https://pod.link/1775699172.rss',
+    'https://pod.link/the-daily',
+    'https://pod.link/aHR0cHM6Ly9mZWVkcy5leGFtcGxlLmNvbS9mZWVk',
+    'https://pod.link/show/1056838077',
+    'https://castro.fm/1056838077',
+    'https://castro.fm/podcast/07258187-e1ff-4848-8d9e-43ae26ff075e',
+    'https://castro.fm/episode/AbCdEf',
+    'https://overcast.fm/1056838077',
+    'https://overcast.fm/itunes/1056838077',
+    'https://overcast.fm/p4858784-6rZxwl',
+    'https://overcast.fm/+AbCdEfGh',
+    'https://pca.st/1056838077',
+    'https://pca.st/2y6anpge',
+    'https://pca.st/podcast/5a031570-ad31-0138-e6a4-0acc26574db2',
+    'https://plinkhq.com/1056838077',
+    'https://podcastrepublic.net/1056838077',
+    // Other hosts, and Castbox, whose numbers are its own.
+    'https://blog.pod.link/1056838077',
+    'https://notpod.link/1056838077',
+    'https://pod.link.example.org/1056838077',
+    'https://example.org/pod.link/1056838077',
+    'https://castbox.fm/channel/id1056838077',
+  ])('%s is none, but an address', (input) => {
+    expect(parseShowReference(input)).toEqual(link(input));
+  });
+
+  it('costs in proportion to its length', () => {
+    for (const start of ['pod.link/', 'https://podcasts.apple.com/id']) {
+      expectLinearCost((size) => `${start}${'1'.repeat(size)}x`, parseShowReference, 100);
+      expectLinearCost((size) => `${start}${'1/id'.repeat(size)}x`, parseShowReference, 100);
+    }
   });
 });
 

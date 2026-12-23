@@ -62,6 +62,14 @@ describe('showsSchema', () => {
     expect(schema.safeParse(Array(1_001).fill('5')).success).toBe(false);
   });
 
+  it('says that a share link with the Apple ID will do, by an example that is read as one', () => {
+    const [, example = ''] =
+      /\bshare link that holds the Apple ID, such as (\S+)\. /.exec(schema.description ?? '') ?? [];
+    expect(readShowInputs([example], 5).taken).toEqual([
+      { input: 'pod.link/1584274529', reference: { kind: 'apple_id', appleId: 1_584_274_529 } },
+    ]);
+  });
+
   it('ends its description with what the tool does with them', () => {
     expect(schema.description).toMatch(/podcast_search_shows\. The first 5 are used\.$/);
   });
