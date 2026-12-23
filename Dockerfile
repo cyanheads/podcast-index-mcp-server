@@ -129,7 +129,7 @@ ENV NODE_ENV=production
 # OCI image metadata (https://github.com/opencontainers/image-spec/blob/main/annotations.md)
 ARG APP_VERSION
 LABEL org.opencontainers.image.title="podcast-index-mcp-server"
-LABEL org.opencontainers.image.description="Search the 4.8-million-show Podcast Index catalog, list and search episodes, and read or search transcripts from each show's own feed via MCP. STDIO or Streamable HTTP."
+LABEL org.opencontainers.image.description="Find podcasts among the 4.8 million in Podcast Index, search a show's episodes by topic or guest, and read or search published transcripts via MCP. STDIO or Streamable HTTP."
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 LABEL org.opencontainers.image.source="https://github.com/cyanheads/podcast-index-mcp-server"

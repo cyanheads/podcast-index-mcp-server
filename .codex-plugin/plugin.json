@@ -1,7 +1,7 @@
 {
   "name": "podcast-index-mcp-server",
   "version": "0.1.1",
-  "description": "Search the 4.8-million-show Podcast Index catalog, list and search episodes, and read or search transcripts from each show's own feed via MCP. STDIO or Streamable HTTP.",
+  "description": "Find podcasts among the 4.8 million in Podcast Index, search a show's episodes by topic or guest, and read or search published transcripts via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -33,8 +33,8 @@
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "podcast-index-mcp-server",
-    "shortDescription": "Search the 4.8-million-show Podcast Index catalog, list and search episodes, and read or search transcripts from each show's own feed via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Find podcasts by topic, title, host, category, language, or how recently they published, from a local copy of the weekly Podcast Index catalog of 4.8 million shows. List or search the episodes of any set of shows, read show notes, credits, and chapters, and search or read the transcripts publishers provide, with timestamps. Episodes and transcripts are read live from each show’s own feed. No API key required.",
+    "shortDescription": "Find podcasts among the 4.8 million in Podcast Index, search a show's episodes by topic or guest, and read or search published transcripts via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Find podcasts by topic, title, host, category, language, or how recently they published, in a local copy of Podcast Index's catalog of 4.8 million shows. List or search the episodes of up to 25 shows at a time, read show notes, credits, and chapters, and read or search the transcripts their publishers provide, with times and speaker labels where given. Needs a one-time catalog build (a 1.9 GB download) and no API key.",
     "developerName": "cyanheads",
     "category": "Research",
     "capabilities": [

@@ -2,7 +2,7 @@
   "name": "@cyanheads/podcast-index-mcp-server",
   "version": "0.1.1",
   "mcpName": "io.github.cyanheads/podcast-index-mcp-server",
-  "description": "Search the 4.8-million-show Podcast Index catalog, list and search episodes, and read or search transcripts from each show's own feed via MCP. STDIO or Streamable HTTP.",
+  "description": "Find podcasts among the 4.8 million in Podcast Index, search a show's episodes by topic or guest, and read or search published transcripts via MCP. STDIO or Streamable HTTP.",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

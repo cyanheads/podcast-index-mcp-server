@@ -2,11 +2,16 @@
   "manifest_version": "0.3",
   "name": "podcast-index-mcp-server",
   "version": "0.1.1",
-  "license": "Apache-2.0",
-  "description": "Search the 4.8-million-show Podcast Index catalog, list and search episodes, and read or search transcripts from each show's own feed via MCP. STDIO or Streamable HTTP.",
+  "description": "Find podcasts among the 4.8 million in Podcast Index, search a show's episodes by topic or guest, and read or search published transcripts via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cyanheads/podcast-index-mcp-server"
+  },
+  "homepage": "https://github.com/cyanheads/podcast-index-mcp-server#readme",
+  "license": "Apache-2.0",
   "server": {
     "type": "node",
     "entry_point": "dist/index.js",
@@ -34,21 +39,21 @@
     "PODCAST_INDEX_DATA_DIR": {
       "type": "string",
       "title": "Catalog directory",
-      "description": "Directory for the podcast catalog and its builds; a first build needs 13 GB of free disk, and a refresh uses 18 GB in total, counting the catalog in use. Leave blank for the per-user default that podcast-index-mcp-server mirror init fills.",
+      "description": "Directory that holds the podcast catalog. A first build needs 13 GB of free disk, and a refresh uses 18 GB in total, counting the catalog in use. Leave blank for the default directory, which the mirror init command also uses.",
       "required": false,
       "default": ""
     },
     "PODCAST_INDEX_REFRESH_CRON": {
       "type": "string",
       "title": "Catalog refresh schedule",
-      "description": "Cron schedule for rebuilding the catalog in a child process, e.g. 0 6 * * 0; builds it at once when there is none. Each new snapshot is a 1.9 GB download. Leave blank to build only by command.",
+      "description": "Cron schedule for rebuilding the catalog, e.g. 0 6 * * 0. Also builds it at startup when there is none. Each new snapshot is a 1.9 GB download. Leave blank to build only with the mirror init command.",
       "required": false,
       "default": ""
     },
     "PODCAST_INDEX_CLAMP_LIMITS": {
       "type": "string",
       "title": "Clamp page sizes",
-      "description": "Whether a limit above a tool's cap is lowered to the cap with a notice (true) or rejected as invalid (false). Leave blank for true.",
+      "description": "Whether a page size above a tool's cap is lowered to the cap with a notice (true) or rejected (false). Leave blank for true.",
       "required": false,
       "default": ""
     }
