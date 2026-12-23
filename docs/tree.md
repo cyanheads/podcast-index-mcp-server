@@ -1,6 +1,6 @@
 # podcast-index-mcp-server - Directory Structure
 
-Generated on: 2026-12-22 21:43:49
+Generated on: 2026-12-23 00:42:22
 
 ```text
 podcast-index-mcp-server/
@@ -168,8 +168,10 @@ podcast-index-mcp-server/
 │   │   │   ├── schema.ts
 │   │   │   ├── show-record.ts
 │   │   │   ├── show-reference.ts
+│   │   │   ├── show-search.ts
 │   │   │   ├── sqlite.ts
-│   │   │   └── store-files.ts
+│   │   │   ├── store-files.ts
+│   │   │   └── store-reader.ts
 │   │   ├── feeds/
 │   │   │   ├── chapters.ts
 │   │   │   ├── dates.ts
@@ -274,46 +276,48 @@ podcast-index-mcp-server/
 │   │   ├── podcast-list-episodes.int.test.ts
 │   │   ├── podcast-list-reference.int.test.ts
 │   │   ├── podcast-search-shows.int.test.ts
-│   │   └── podcast-search-transcripts.int.test.ts
+│   │   ├── podcast-search-transcripts.int.test.ts
+│   │   └── share-links.int.test.ts
 │   ├── mcp-server/
 │   │   └── tools/
 │   │       ├── date-input.test.ts
+│   │       ├── episode-output.test.ts
 │   │       ├── limits.test.ts
 │   │       └── show-input.test.ts
-│   ├── services/
-│   │   ├── catalog/
-│   │   │   ├── catalog-queries.pages.test.ts
-│   │   │   ├── catalog-queries.test.ts
-│   │   │   ├── schema.test.ts
-│   │   │   ├── show-reference.test.ts
-│   │   │   ├── sqlite.test.ts
-│   │   │   └── store-files.test.ts
-│   │   ├── feeds/
-│   │   │   ├── chapters.test.ts
-│   │   │   ├── dates.test.ts
-│   │   │   ├── decode.test.ts
-│   │   │   ├── feed-index.cache.test.ts
-│   │   │   ├── feed-index.episodes.test.ts
-│   │   │   ├── feed-index.excerpts.test.ts
-│   │   │   ├── feed-index.faults.test.ts
-│   │   │   ├── feed-index.transcripts.test.ts
-│   │   │   ├── feed-parser.limits.test.ts
-│   │   │   ├── feed-parser.test.ts
-│   │   │   ├── request-slots.test.ts
-│   │   │   ├── transcript-choice.test.ts
-│   │   │   └── transcript-parser.test.ts
-│   │   ├── text/
-│   │   │   ├── control-characters.test.ts
-│   │   │   ├── http-url.test.ts
-│   │   │   ├── language-names.test.ts
-│   │   │   ├── normalize.test.ts
-│   │   │   ├── notes-markdown.test.ts
-│   │   │   └── query-parser.test.ts
-│   │   ├── public-fetch.packed.test.ts
-│   │   ├── public-fetch.test.ts
-│   │   ├── unpack-body.test.ts
-│   │   └── worker-client.test.ts
-│   └── tools/
+│   └── services/
+│       ├── catalog/
+│       │   ├── catalog-queries.pages.test.ts
+│       │   ├── catalog-queries.test.ts
+│       │   ├── schema.test.ts
+│       │   ├── show-reference.test.ts
+│       │   ├── sqlite.test.ts
+│       │   └── store-files.test.ts
+│       ├── feeds/
+│       │   ├── chapters.test.ts
+│       │   ├── dates.test.ts
+│       │   ├── decode.test.ts
+│       │   ├── feed-index.cache.test.ts
+│       │   ├── feed-index.episodes.test.ts
+│       │   ├── feed-index.excerpts.test.ts
+│       │   ├── feed-index.faults.test.ts
+│       │   ├── feed-index.transcripts.test.ts
+│       │   ├── feed-parser.limits.test.ts
+│       │   ├── feed-parser.test.ts
+│       │   ├── request-slots.test.ts
+│       │   ├── transcript-choice.test.ts
+│       │   └── transcript-parser.test.ts
+│       ├── text/
+│       │   ├── control-characters.test.ts
+│       │   ├── html.test.ts
+│       │   ├── http-url.test.ts
+│       │   ├── language-names.test.ts
+│       │   ├── normalize.test.ts
+│       │   ├── notes-markdown.test.ts
+│       │   └── query-parser.test.ts
+│       ├── public-fetch.packed.test.ts
+│       ├── public-fetch.test.ts
+│       ├── unpack-body.test.ts
+│       └── worker-client.test.ts
 ├── .dockerignore
 ├── .env.example
 ├── .gitattributes

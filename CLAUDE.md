@@ -16,7 +16,7 @@
 When the user asks what's next or needs direction, suggest options based on the current project state. Common next steps:
 
 1. **Re-run the `setup` skill** — ensures CLAUDE.md, skills, structure, and metadata are populated and up to date with the current codebase
-2. **Run the `design-mcp-server` skill** — if the tool/resource surface hasn't been mapped yet, work through domain design
+2. **Run the `design-mcp-server` skill** — before extending the surface, which `docs/design.md` maps
 3. **Add tools/resources/prompts** — scaffold new definitions using the `add-tool`, `add-app-tool`, `add-resource`, `add-prompt` skills
 4. **Add services** — scaffold domain service integrations using the `add-service` skill
 5. **Add tests** — scaffold tests for existing definitions using the `add-test` skill
@@ -68,9 +68,9 @@ A `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) is the only input
 - **The Podcast Index API is never called, in any mode.** Its terms bar a public service that passes requests through. The catalog comes from the public dumps on `public.podcastindex.org`, and episodes from each show's own feed.
 - **A build downloads 1.9 GB from a donation-funded host.** Never run `mirror init` or `mirror refresh` to test a change. Give `CatalogBuilder` a small synthetic source, a fake `fetch`, a temporary directory and a low `minimumShows`.
 - **Contact details never enter the store, a result, a log or an error.** The build's `SELECT` names its columns and leaves out `itunesOwnerName`. The lookalike reader takes five columns and skips the owners' email domains.
-- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of categories, URLs and GUIDs live there once. A change to any of them, to `normalizeText`, `foldKey`, `joinApostrophes` or `hash48` in `src/services/text/normalize.ts`, or to `normalizeLanguage` in `src/services/text/language-names.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
+- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of categories, URLs and GUIDs live there once. A change to any of them, to `normalizeText`, `foldKey`, `titleKey`, `nameSpellings`, `joinApostrophes` or `hash48` in `src/services/text/normalize.ts`, or to `normalizeLanguage` in `src/services/text/language-names.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
 - **`current.json` alone makes a store live.** Everything a build does before writing it leaves the store in use untouched, so a build can be killed at any step. Keep it that way: no signal handlers in `build-process.ts`, and nothing in a build that depends on a timer once loading starts, because one SQL statement blocks the thread for minutes.
-- **SQLite never runs on the serving thread.** Queries run in the catalog worker and builds in a child process. The child's stdout must not reach the server's, which may be the protocol channel.
+- **SQLite never runs on the serving thread.** Queries run in the catalog's two worker threads and builds in a child process. The child's stdout must not reach the server's, which may be the protocol channel.
 - **SQLite is opened only through `openSqlite`** (`src/services/catalog/sqlite.ts`). It hides how `bun:sqlite` and `node:sqlite` differ. Check a change to it on both runtimes.
 - **Display identity is `podcast-index-mcp-server`** in `name`, `title` and every manifest, never Title Case.
 
@@ -96,10 +96,10 @@ The parts every tool here has, from `podcast-get-episodes.tool.ts`, abbreviated:
 export const podcastGetEpisodes = tool(NAME, {
   description: 'Get everything a feed says about up to 25 episodes: …',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
-  input: z.object({ episodes: episodesInput('read'), include_chapters: z.boolean().default(false).describe('…') }),
-  output: z.object({ results: z.array(Result).describe('…'), deferred: deferredSchema('references') }),
+  input: z.object({ episodes: episodesSchema('…'), include_chapters: z.boolean().default(false).describe('…') }),
+  output: z.object({ results: z.array(resultSchema).describe('…'), deferred: deferredSchema('episodes') }),
   enrichment: { notice: noticeSchema },
-  enrichmentTrailer: noticeTrailer,
+  enrichmentTrailer: { notice: noticeTrailer },
   errors: [/* declared inline, see Errors */],
 
   async handler(input, ctx) {
@@ -171,7 +171,7 @@ async handler(input, ctx) {
 }
 ```
 
-`catalog_not_ready`, `search_timed_out` and `invalid_query` are thrown by the services with `data: { reason }` and declared with `thrownBy: 'service'`.
+`catalog_not_ready`, `search_timed_out`, `invalid_query` and `unknown_filter_value` are thrown by the services with `data: { reason }` and declared with `thrownBy: 'service'`.
 
 **Declare contracts inline on each tool.** The contract is part of the tool's public surface — one file should give the full picture. Don't extract a shared `errors[]` constant; per-tool repetition is the intended cost of locality.
 
@@ -206,8 +206,10 @@ src/
       sqlite.ts                         # openSqlite(): one interface over bun:sqlite and node:sqlite
       bun-sqlite.d.ts                   # The part of bun:sqlite that sqlite.ts uses, typed
       store-files.ts                    # current.json, the build lock, the build state, and their paths
-      show-reference.ts                 # Reads a feed ID, Apple ID or link, GUID, or feed URL
-      catalog-queries.ts                # Every read of the store; runs in the worker
+      show-reference.ts                 # Reads a feed ID, Apple ID or link, share link with an Apple ID, GUID, or feed URL
+      catalog-queries.ts                # Every question the worker answers: lookup, connections, value lists, and search through show-search.ts
+      show-search.ts                    # Show search: filters, the order of the matches, why nothing matched
+      store-reader.ts                   # One open store: prepared statements, and show records by position
       match-set.ts                      # A search's matching set as SQL
       show-record.ts                    # The show records a query answers with, built from rows
       catalog-worker.ts                 # Worker entry point
@@ -339,11 +341,14 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run format` | Auto-fix formatting (safe fixes only) |
 | `bun run format:unsafe` | Also apply Biome's unsafe autofixes — review the diff; they can change behavior |
 | `bun run test` | Run tests (Vitest — use `bun run test`, not `bun test`) |
+| `bun run test:coverage` | The same tests with an Istanbul coverage report |
 | `bun run start:stdio` | Production mode (stdio) |
 | `bun run start:http` | Production mode (HTTP) |
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |
+| `bun run release:github` | Create the GitHub Release from the annotated tag, with the `.mcpb` attached. Release only |
+| `bun run publish-mcp` | Publish `server.json` to the MCP Registry. Release only |
 
 **CI is one file.** `.github/workflows/codeql.yml` (scaffolded) is the only GitHub Actions workflow: CodeQL is GitHub-owned end to end, and the file runs only while the repo's CodeQL *default setup* is turned off. Verification — `devcheck`, tests, the release gates — runs locally; don't add a workflow that re-runs it.
 
@@ -351,9 +356,9 @@ When you complete a skill's checklist, check the boxes and add a completion time
 
 ## Bundling
 
-`npm run bundle` produces a `.mcpb` extension bundle for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship — source, tests, docs, caches, logs, agent docs, plugin manifests, gitignored local files — needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The pack step is followed by `scripts/clean-mcpb.ts`, which prunes dev dependencies (`mcpb clean`) and strips five classes of `node_modules/**` content that root-anchored `.mcpbignore` patterns cannot reach: dependency-shipped agent docs — `framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere (a `skills/` deeper in a package is runtime code and stays); platform-specific native bindings, which would otherwise lock the bundle to the platform it was packed on; node-gyp build output beside a `binding.gyp` (`config.gypi`, Makefiles, `obj.target/`, `.deps/`, object files and debug symbols), which records the packing machine's paths — compiled `*.node` addons stay; build-only package files — the framework's `changelog/`, `scripts/`, `templates/`, and config bases (`biome.json`, `vitest.config.base.mjs`, `config/tsconfig.base.json`), and `better-sqlite3`'s `deps/` and `src/` C sources; and dependency test suites — a `test/`, `tests/`, or `__tests__/` directory at a package's root, and `*.test.*` and `*.spec.*` scripts anywhere (a `tests/` deeper in a package can be runtime code and stays). A server using DataCanvas therefore ships a portable bundle without the DuckDB native — `@duckdb/node-api` is an optional peer loaded lazily, so canvas tools report an actionable install hint and every other tool works normally. MCPB is stdio-only — HTTP and Cloudflare Workers deployments are unaffected. Consumers who don't need it can delete `manifest.json` and `.mcpbignore`; `lint:packaging` skips cleanly.
+`bun run bundle` produces `dist/podcast-index-mcp-server.mcpb` for one-click install in Claude Desktop. `mcpb pack` reads `.mcpbignore`, not `.gitignore`, so every root path the bundle must not ship — source, tests, docs, caches, logs, agent docs, plugin manifests, gitignored local files — needs a root-anchored line there (`/docs/`, never `docs/`, which also strips `node_modules/*/docs/`); `lint:packaging` names each missing or unanchored line. Root `skills/` ships on purpose. The pack step is followed by `scripts/clean-mcpb.ts`, which prunes dev dependencies (`mcpb clean`) and strips five classes of `node_modules/**` content that root-anchored `.mcpbignore` patterns cannot reach: dependency-shipped agent docs — `framework-skills/`, `skills/`, `.claude/`, `.agents/`, `AGENTS.md`, and `CLAUDE.md` at a package's root, and `SKILL.md` anywhere (a `skills/` deeper in a package is runtime code and stays); platform-specific native bindings, which would otherwise lock the bundle to the platform it was packed on; node-gyp build output beside a `binding.gyp` (`config.gypi`, Makefiles, `obj.target/`, `.deps/`, object files and debug symbols), which records the packing machine's paths — compiled `*.node` addons stay; build-only package files — the framework's `changelog/`, `scripts/`, `templates/`, and config bases (`biome.json`, `vitest.config.base.mjs`, `config/tsconfig.base.json`), and `better-sqlite3`'s `deps/` and `src/` C sources; and dependency test suites — a `test/`, `tests/`, or `__tests__/` directory at a package's root, and `*.test.*` and `*.spec.*` scripts anywhere (a `tests/` deeper in a package can be runtime code and stays). The server needs no native addon, since SQLite comes with the runtime, so one bundle runs on every platform. It is stdio-only and holds no catalog: the user still runs `mirror init`.
 
-**Adding an env var requires both files:** `server.json` (registry discovery, `environmentVariables[]`) and `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`). `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
+**Adding an env var touches every launch surface:** `server.json` (registry discovery, `environmentVariables[]` of both packages), `manifest.json` (bundle install UX, `mcp_config.env` + `user_config`), `.claude-plugin/plugin.json` (`userConfig` + `env`), `.codex-plugin/mcp.json` (`env_vars`), `.env.example`, and the README's Configuration table. `lint:packaging` (run by `devcheck`) verifies the env var names match, that every `user_config` option is wired into `mcp_config.env` as `"X": "${user_config.X}"` (the host substitutes nothing else — `"${X}"` reaches the server as that literal string), and that an optional string option carries `"default": ""`.
 
 **README install badges** (Claude Desktop `.mcpb`, Codex, GitHub Copilot) and the `encodeURIComponent` config-generation command are ship-time concerns — run the `polish-docs-meta` skill, which carries the badge format, layout, and generation snippets in `framework-skills/polish-docs-meta/references/readme.md`.
 
@@ -361,7 +366,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 
 ## Changelog
 
-Directory-based, grouped by minor series via the `.x` semver-wildcard convention. Source of truth: `changelog/<major.minor>.x/<version>.md` (e.g. `changelog/0.1.x/0.1.0.md`) — one file per release, shipped in the npm package. At release, author the per-version file with a concrete version and date, then run `npm run changelog:build` to regenerate the rollup. `changelog/template.md` is a **pristine format reference** — never edited or moved; read it for the frontmatter + section layout when scaffolding. `CHANGELOG.md` is a **navigation index** (header + link + summary per version), regenerated by `npm run changelog:build` — devcheck hard-fails on drift; never hand-edit it.
+Directory-based, grouped by minor series via the `.x` semver-wildcard convention. Source of truth: `changelog/<major.minor>.x/<version>.md` (e.g. `changelog/0.1.x/0.1.0.md`) — one file per release, shipped in the npm package. At release, author the per-version file with a concrete version and date, then run `bun run changelog:build` to regenerate the rollup. `changelog/template.md` is a **pristine format reference** — never edited or moved; read it for the frontmatter + section layout when scaffolding. `CHANGELOG.md` is a **navigation index** (header + link + summary per version), regenerated by `bun run changelog:build` — devcheck hard-fails on drift; never hand-edit it.
 
 Each per-version file opens with YAML frontmatter:
 
@@ -410,18 +415,19 @@ import { getCatalogService } from '@/services/catalog/catalog-service.js';
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
 - [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
-- [ ] `ctx.log` for logging, `ctx.state` for storage
+- [ ] `ctx.log` for logging, with no contact details in a record (see Catalog Rules)
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch
 - [ ] `format()` renders all data the LLM needs — different clients forward different surfaces (Claude Code → `structuredContent`, Claude Desktop → `content[]`); both must carry the same data
-- [ ] If wrapping external API: raw/domain/output schemas reviewed against real upstream sparsity/nullability before finalizing required vs optional fields
-- [ ] If wrapping external API: normalization and `format()` preserve uncertainty; do not fabricate facts from missing upstream data
-- [ ] If wrapping external API: tests include at least one sparse payload case with omitted upstream fields
-- [ ] Registered in `createApp()` arrays (directly or via barrel exports)
+- [ ] A new catalog or feed field: required vs optional checked against real shows and feeds, where most fields can be missing
+- [ ] Normalization and `format()` preserve uncertainty: a value the publisher left out stays absent and prints as `Not given`
+- [ ] Tests include at least one sparse show, feed or transcript with fields left out
+- [ ] A change to the store or to the text normalizers it depends on raises `SCHEMA_VERSION` (see Catalog Rules)
+- [ ] Registered in the `createApp()` `tools` array in `src/index.ts`, with a row and a Capability reference entry in the README
 - [ ] Tests use `createMockContext()` from `@cyanheads/mcp-ts-core/testing`
 - [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name (lowercase `a-z`, `0-9`, `-`, `.` only); `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y <full package name>`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable (no `""`, no `${…}` besides `${PLUGIN_ROOT}`/`${PLUGIN_DATA}`): keys reach Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`
 - [ ] `.codex-plugin/plugin.json` populated — `name`, `version`, `description`, `repository`, `license` from `package.json`; `interface.displayName` = the unscoped repo name (never the npm scope — `lint:packaging` enforces this); `interface.shortDescription` from `package.json` description
 - [ ] `.codex-plugin/mcp.json` updated — server name key is the unscoped repo name; every user-supplied variable (API key, contact email, instance URL) is listed in `env_vars` so Codex forwards it from the user's environment. Never write `"KEY": ""` into `env` — an empty value replaces the user's exported key and is read as unset
 - [ ] `.claude-plugin/plugin.json` populated — `name`, `version`, `description`, `author`, `repository`, `license`, `keywords` from `package.json`; inline `mcpServers` entry keyed by the unscoped repo name. Every user-supplied variable is declared under `userConfig` (`type`, `title`, `description`; `sensitive: true` for keys and tokens; `required: true` or `default: ""`) and referenced from `env` as `"KEY": "${user_config.<option>}"` — mirror the `user_config` block in `manifest.json`. Never write `"KEY": ""` into `env`
 - [ ] Any new root dev path has a root-anchored line in `.mcpbignore`; `bun run bundle` and `lint:packaging` pass
-- [ ] If the server publishes a skill in root `skills/`: `lint:packaging` passes, and `field-test` verified every gate and identifier claim in it against live tool behavior
-- [ ] `npm run devcheck` passes
+- [ ] `skills/podcast-index-guide` still true after a tool change: `lint:packaging` passes, `field-test` verified its gates and identifier claims against live tool behavior, and a body change raised its `metadata.version`
+- [ ] `bun run devcheck` passes
