@@ -329,6 +329,146 @@ describe('SRT', () => {
       [1, 2, null, 'B'],
     ]);
   });
+
+  it('keeps spoken arrows in caption text', () => {
+    expect(srt('Open the menu, then File --> Save.', '--> and done', '100 --> 200')).toEqual([
+      [0, 3, null, 'Open the menu, then File --> Save. --> and done 100 --> 200'],
+    ]);
+  });
+
+  it('reads SRT decimal milliseconds without losing cue 1 or truncating long end times', () => {
+    const mixed = [
+      '1',
+      '00:00:00,49.999999999997 --> 00:00:01,240',
+      'Hey everybody, this is Patti.',
+      '',
+      '2',
+      '00:00:01,350 --> 00:00:05,710',
+      'Welcome to The Witching Hour.',
+      '',
+      '10',
+      '00:00:50,203.375 --> 00:00:58,43.375',
+      'Back from Texas.',
+      '',
+      '11',
+      '00:00:58,183.375 --> 00:01:03,123.375',
+      'Flew home today.',
+      '',
+      '196',
+      '00:12:25,226.76500238 --> 00:12:32,156.76500238',
+      'Rick was editing later.',
+      '',
+      '197',
+      '00:12:32,200 --> 00:12:35,149.999999999999999',
+      'Long end token.',
+    ].join('\n');
+    expect(rowsOf(passagesOf(mixed, 'srt', 'application/srt'))).toEqual([
+      [
+        0.05,
+        58.043,
+        null,
+        'Hey everybody, this is Patti. Welcome to The Witching Hour. Back from Texas.',
+      ],
+      [58.183, 63.123, null, 'Flew home today.'],
+      [745.227, 755.15, null, 'Rick was editing later. Long end token.'],
+    ]);
+
+    const allDecimal = [
+      '1',
+      '00:00:55,474.473668306 --> 00:00:57,524.473739832',
+      'Welcome to Sisters in Sobriety.',
+      '',
+      '2',
+      '00:00:57,524.473739832 --> 00:00:59,124.473882883',
+      'Today our guest is Dr. Alford.',
+    ].join('\n');
+    expect(rowsOf(passagesOf(allDecimal, 'srt', 'application/srt'))).toEqual([
+      [55.474, 59.124, null, 'Welcome to Sisters in Sobriety. Today our guest is Dr. Alford.'],
+    ]);
+  });
+
+  it('drops unparseable timing-shaped lines and starts an untimed passage', () => {
+    const file = [
+      '1',
+      '00:75:00,000 --> 00:76:00,000',
+      'Opening untimed.',
+      '',
+      '2',
+      '00:00:01,000 --> 00:00:02,000',
+      'First timed.',
+      '',
+      '3',
+      '00:00:05,000 --> 00:00:01,000',
+      'Reversed end.',
+      '4',
+      '00:00:99,000 --> 00:01:00,000',
+      'Bad middle one.',
+      '',
+      '5',
+      '00:00:01,1000.5 --> 00:00:02,000',
+      'Bad middle two.',
+      '',
+      '6',
+      '00:00:06,000 --> 00:00:07,000',
+      'Back to timed.',
+    ].join('\n');
+    expect(rowsOf(passagesOf(file, 'srt'))).toEqual([
+      [null, null, null, 'Opening untimed.'],
+      [1, null, null, 'First timed. Reversed end.'],
+      [null, null, null, 'Bad middle one. Bad middle two.'],
+      [6, 7, null, 'Back to timed.'],
+    ]);
+
+    expect(
+      vtt(
+        '1\n00:01.000 --> 00:02.000\nHi\n\n2\n00:75:00.000 --> 00:76:00.000\nUntimed\n\n3\n00:03.000 --> 00:04.000\nBye',
+      ),
+    ).toEqual([
+      [1, 2, null, 'Hi'],
+      [null, null, null, 'Untimed'],
+      [3, 4, null, 'Bye'],
+    ]);
+  });
+
+  it('marks caption files with zero valid timings as unreadable, keeping note-only WebVTT empty', () => {
+    expect(parseTranscript('1\n00:75:00,000 --> 00:76:00,000\nHi', 'application/srt')).toEqual({
+      ok: false,
+      reason: 'unreadable',
+    });
+    expect(parseTranscript('1\n00:00:00,1000.5 --> 00:00:01,000\nHi')).toEqual({
+      ok: false,
+      reason: 'unreadable',
+    });
+    expect(parseTranscript('WEBVTT\n\n1\n00:75:00.000 --> 00:76:00.000\nHi')).toEqual({
+      ok: false,
+      reason: 'unreadable',
+    });
+    expect(parseTranscript('WEBVTT\n\nNOTE\n00:75:00.000 --> 00:76:00.000\n')).toEqual({
+      ok: false,
+      reason: 'empty',
+    });
+  });
+
+  it('handles decimal ms, unparseable timing, speakers, and spoken arrows together', () => {
+    const file = [
+      '1',
+      '00:00:00,49.999999999997 --> 00:00:02,000',
+      'Bo: Open the menu, then File --> Save.',
+      '',
+      '2',
+      '00:75:00,000 --> 00:76:00,000',
+      'Still Bo untimed.',
+      '',
+      '3',
+      '00:00:03,12.5 --> 00:00:05,500',
+      'Bo: --> and done.',
+    ].join('\n');
+    expect(rowsOf(passagesOf(file, 'srt'))).toEqual([
+      [0.05, 2, 'Bo', 'Open the menu, then File --> Save.'],
+      [null, null, 'Bo', 'Still Bo untimed.'],
+      [3.013, 5.5, 'Bo', '--> and done.'],
+    ]);
+  });
 });
 
 describe('labels', () => {
@@ -612,6 +752,18 @@ describe('HTML', () => {
       [null, null, null, 'Welcome & hello. Bye.'],
     ]);
   });
+
+  it('reads Premiere Pro colon timecodes in unmarked HTML without stripping spoken lines', () => {
+    const file =
+      "<p>00:00:04:59 - 00:00:33:43<br>&nbsp;<br>&nbsp;Think we're a little rusty.<br>&nbsp;<br>&nbsp;00:00:33:43 - 00:00:55:52<br>&nbsp;<br>&nbsp;do.<br>&nbsp;<br>&nbsp;00:01:04:52 - 00:01:25:51<br>&nbsp;<br>&nbsp;Back on track.</p>";
+    expect(html(file)).toEqual([
+      [4, 55, null, "Think we're a little rusty. do."],
+      [64, 85, null, 'Back on track.'],
+    ]);
+    expect(html('<p>00;00;00;00 - 00;00;24;11</p><p>Unknown</p><p>Welcome back.</p>')).toEqual([
+      [0, 24, 'Unknown', 'Welcome back.'],
+    ]);
+  });
 });
 
 describe('plain text', () => {
@@ -782,8 +934,100 @@ describe('plain text', () => {
         [null, null, 'Bo', 'e'],
       ],
     ],
+    [
+      'Premiere Pro semicolon timecodes with Unknown on first use',
+      '00;00;24;16 - 00;00;49;21\nUnknown\nHe was at Honeywell.',
+      [[24, 49, 'Unknown', 'He was at Honeywell.']],
+    ],
+    [
+      'Premiere Pro semicolon timecodes with Speaker 1 and unnamed variants',
+      '00;00;00;00 - 00;00;22;03\nSpeaker 1\nFirst paragraph.\n\n00;00;22;09 - 00;00;50;19\nSPEAKER_00\nSecond paragraph.\n\n00;00;50;21 - 00;01;16;12\nUnknown Speaker\nThird paragraph.',
+      [
+        [0, 22, 'Speaker 1', 'First paragraph.'],
+        [22, 50, 'SPEAKER_00', 'Second paragraph.'],
+        [50, 76, 'Unknown Speaker', 'Third paragraph.'],
+      ],
+    ],
+    [
+      'Premiere Pro colon, mixed, and arrow/dash timecode ranges',
+      '00:00:04:59 – 00:00:33:43\nFirst.\n\n00:00:33;43 — 00:00:55;52\nSecond.\n\n00:01:04:52 --> 00:01:25:51\nThird.',
+      [
+        [4, 55, null, 'First. Second.'],
+        [64, 85, null, 'Third.'],
+      ],
+    ],
+    [
+      'repeated colonless speaker names, keeping spoken colons and single-use lines',
+      '00;00;00;00 - 00;00;10;00\nAda Quill\nQuick question: how does it work?\n\n00;00;10;05 - 00;00;20;00\nOkay\nJust one line.\n\n00;00;20;05 - 00;00;30;00\nAda Quill\nHere is the answer.',
+      [
+        [0, 10, 'Ada Quill', 'Quick question: how does it work?'],
+        [10, null, null, 'Okay Just one line.'],
+        [20, 30, 'Ada Quill', 'Here is the answer.'],
+      ],
+    ],
+    [
+      'colonless speakers after a regular standalone clock time, never across a blank line',
+      '00:00:04\nSpeaker 1\nHi there.\n\n00:01:10\nAda\n\nStill talking.\n\n00:02:20\nAda\n\nAgain.',
+      [
+        [4, null, 'Speaker 1', 'Hi there.'],
+        [70, null, 'Speaker 1', 'Ada Still talking.'],
+        [140, null, 'Speaker 1', 'Ada Again.'],
+      ],
+    ],
+    [
+      'single-line timed blocks whose text happens to look like a name',
+      '00;00;00;00 - 00;00;05;00\nUnknown\n\n00;00;05;00 - 00;00;10;00\nSpeaker 1',
+      [[0, 10, null, 'Unknown Speaker 1']],
+    ],
+    [
+      'invalid timecode ranges and invalid standalone/bracketed/bare clock values as text',
+      '00;75;00;00 - 00;76;00;00\n00:00:00:00 - 00:75:00:00\n00:75:00\n[00:75:00] hello',
+      [
+        [
+          null,
+          null,
+          null,
+          '00;75;00;00 - 00;76;00;00 00:00:00:00 - 00:75:00:00 00:75:00 [00:75:00] hello',
+        ],
+      ],
+    ],
+    [
+      'invalid bare clock lines alongside valid bare times without dropping text',
+      '0:01 a\n0:05 b\n00:75:00 c',
+      [[1, null, null, 'a b 00:75:00 c']],
+    ],
+    [
+      'reversed Premiere Pro timecode range by leaving out the end',
+      '00;00;49;21 - 00;00;24;16\nUnknown\nReversed range.',
+      [[49, null, 'Unknown', 'Reversed range.']],
+    ],
+    [
+      'lowercase colonless speaker when repeated beside a named colonless speaker',
+      '00;00;00;00 - 00;00;10;00\nSpeaker 1\nHi.\n\n00;00;10;00 - 00;00;20;00\nbell hooks\nOne.\n\n00;00;20;00 - 00;00;30;00\nbell hooks\nTwo.',
+      [
+        [0, 10, 'Speaker 1', 'Hi.'],
+        [10, 30, 'bell hooks', 'One. Two.'],
+      ],
+    ],
+    [
+      'blank line between a standalone timecode and a name-like line without stripping it',
+      '00;00;00;00 - 00;00;10;00\n\nUnknown\nHello.',
+      [[0, null, null, 'Unknown Hello.']],
+    ],
   ])('reads %s', (_name, lines, rows) => {
     expect(text(lines)).toEqual(rows);
+  });
+
+  it('accepts Premiere Pro plain text even when misdeclared as application/srt', () => {
+    expect(
+      rowsOf(
+        passagesOf(
+          '00;00;24;16 - 00;00;49;21\nUnknown\nHe was at Honeywell.',
+          'text',
+          'application/srt',
+        ),
+      ),
+    ).toEqual([[24, 49, 'Unknown', 'He was at Honeywell.']]);
   });
 });
 
@@ -981,6 +1225,38 @@ describe('cost', () => {
     ['cites never closed', (size) => '<cite>A'.repeat(size), 100],
     ['blank lines', (size) => `x${'\n'.repeat(size)}y`, 2_000],
     ['spaces', (size) => `x${' '.repeat(size)}y`, 2_000],
+    ['section-prefixed line with trailing newline', (size) => `${'§1 x'.repeat(size)}\ny`, 500],
+    ['blank CRLF lines', (size) => `x\n${'  \r\n'.repeat(size)}y`, 1_000],
+    ['only blank CRLF lines', (size) => '  \r\n'.repeat(size), 1_000],
+    [
+      'long clock-like prefix before arrow',
+      (size) => `1\n00:00:01,000 --> 00:00:02,000\na\n\n2\n0:0${':.,;0'.repeat(size)} --> 0:03\nb`,
+      500,
+    ],
+    [
+      'long decimal-ms end token',
+      (size) => `1\n00:00:01,000 --> 00:00:02,49.${'9'.repeat(size)}\na`,
+      1_000,
+    ],
+    ['repeated timing arrow openers', (size) => '0:0 --> '.repeat(size), 500],
+    [
+      'many unparseable timing cues',
+      (size) =>
+        `1\n00:00:01,000 --> 00:00:02,000\na\n\n${'2\n00:75:00,000 --> 00:76:00,000\nb\n\n'.repeat(size)}`,
+      50,
+    ],
+    ['repeated semicolon timecode openers', (size) => '00;00;00;00 - '.repeat(size), 500],
+    ['repeated colon timecode openers', (size) => '00:00:00:00 - '.repeat(size), 500],
+    [
+      'Premiere Pro blocks with colonless speakers',
+      (size) => '00;00;00;00 - 00;00;01;00\nUnknown\nx\n\n'.repeat(size),
+      50,
+    ],
+    [
+      'long line after standalone timecode',
+      (size) => `00;00;00;00 - 00;00;01;00\n${'Ab '.repeat(size)}\nx`,
+      500,
+    ],
   ])('grows in proportion to %s', (_name, make, size) => {
     expectLinearCost(make, parseTranscript, size);
   });

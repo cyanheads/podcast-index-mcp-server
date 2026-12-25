@@ -11,6 +11,8 @@ import { parseClock } from './dates.js';
 /** One caption, segment, word, paragraph or line, as its file separates them. */
 export interface Cue {
   endS?: number | undefined;
+  /** True when a caption's own timing line could not be read, so it must not join a timed passage. */
+  isUntimed?: boolean | undefined;
   /** What `text` opens with, where that may name who speaks. */
   label?: Label | undefined;
   /** An empty string where the file says the speaker is unknown; `undefined` where it says nothing. */
@@ -24,10 +26,11 @@ export type CueTimes = Pick<Cue, 'endS' | 'startS'>;
 
 /**
  * How a label is set off from the words: `timed` as in `Ada (0:05)` on a line of
- * its own or `Ada: [0:05] Hi`, `bare` as in `Ada 0:05`, and `loose` as in
- * `Ada: Hi` or `Ada [0:05] Hi`. Prose can hold the last two.
+ * its own or `Ada: [0:05] Hi`, `bare` as in `Ada 0:05`, `line` as in a colonless
+ * standalone line right below a time or timecode (`Unknown`, `Ada Quill`), and
+ * `loose` as in `Ada: Hi` or `Ada [0:05] Hi`. Prose can hold the last two.
  */
-type LabelForm = 'bare' | 'loose' | 'timed';
+type LabelForm = 'bare' | 'line' | 'loose' | 'timed';
 
 interface Label {
   /** Where the words after it begin in the cue's text. */
@@ -91,6 +94,13 @@ export function prefixOf(line: string): Label | undefined {
   const name = match?.[1];
   const kind = name && kindOf(name);
   return kind ? { end: match[0].length, form: 'loose', kind, name } : undefined;
+}
+
+/** A standalone speaker line without a colon, such as `Unknown` or `Ada Quill` below a timecode. */
+export function lineLabelOf(line: string): Label | undefined {
+  if (/[:：]/.test(line)) return;
+  const kind = kindOf(line);
+  return kind ? { end: line.length, form: 'line', kind, name: line } : undefined;
 }
 
 /** The end of a sentence, or of one broken off. */
@@ -244,7 +254,8 @@ function speakerTest(labels: readonly Label[]): (label: Label) => boolean {
   const isRepeated = ({ name }: Label) => (uses.get(name) ?? 0) > 1 && openers.has(name);
   const isNamed = (label: Label) =>
     label.kind === 'unnamed' ||
-    (label.kind === 'name' && (label.form !== 'loose' || isRepeated(label)));
+    (label.kind === 'name' &&
+      ((label.form !== 'loose' && label.form !== 'line') || isRepeated(label)));
 
   const namedForms = new Set(labels.filter(isNamed).map(({ form }) => form));
   return (label) => {

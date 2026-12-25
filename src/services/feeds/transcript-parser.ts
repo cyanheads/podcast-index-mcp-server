@@ -17,6 +17,7 @@ import {
   captionLabelOf,
   clockTimes,
   labelOf,
+  lineLabelOf,
   MAX_NAME_CHARS,
   prefixOf,
   resolveSpeakers,
@@ -63,12 +64,17 @@ export function parseTranscript(text: string, declaredType = ''): TranscriptPars
 const READERS: Readonly<Record<TranscriptFormat, (body: string) => Cue[] | undefined>> = {
   html: readHtml,
   json: readJson,
-  srt: (body) => resolveSpeakers(readCaptions(body, false)),
+  srt: (body) => readCaptionPass(body, false),
   text: (body) => resolveSpeakers(readLines(readText(body))),
-  vtt: (body) => resolveSpeakers(readCaptions(body, true)),
+  vtt: (body) => readCaptionPass(body, true),
 };
 
-const TIMING_LINE = /^[^\S\n]*(?:\d{1,5}:)?\d{1,5}:\d{1,2}(?:[.,]\d{1,9})?[^\S\n]*-->/m;
+function readCaptionPass(body: string, isVtt: boolean): Cue[] | undefined {
+  const cues = readCaptions(body, isVtt);
+  return cues && resolveSpeakers(cues);
+}
+
+const TIMING_LINE = /^[^\S\n]*(?:\d{1,5}:)?\d{1,5}:\d{1,2}(?:[.,]\d+(?:\.\d+)?)?[^\S\n]*-->/m;
 
 function detectFormat(body: string, declaredType: string): TranscriptFormat | undefined {
   if (/^(?:%PDF-|\{\\rtf)/.test(body) || body.includes('\0')) return;
@@ -101,17 +107,25 @@ function addCue(cues: Cue[], cue: Cue): void {
 
 // WebVTT and SRT
 
-function readCaptions(body: string, isVtt: boolean): Cue[] {
+type CaptionTiming = CueTimes & { isUntimed?: boolean };
+
+/** A clock-like left side of a caption timing line, valid or malformed. */
+const TIMING_LEFT = /^-?\d+:\d[\d:.,;]*$/;
+const END_TOKEN = /^\s*(\S+)/;
+
+function readCaptions(body: string, isVtt: boolean): Cue[] | undefined {
   const cues: Cue[] = [];
   /** Without it, a line that ends in no stop says nothing about the next. */
   const isPunctuated = /[.?!]$/m.test(body);
-  let timing: CueTimes | undefined;
+  let timing: CaptionTiming | undefined;
   let lines: string[] = [];
   /** Whether the line before was blank, and whether the last of `lines` followed a blank one. */
   let isAfterBlank = true;
   let isLastAfterBlank = false;
   /** Inside a `NOTE`, `STYLE` or `REGION` block, which a blank line ends. */
   let isSkipping = false;
+  let hasValidTiming = false;
+  let hasBadTiming = false;
 
   for (const line of linesOf(body)) {
     if (line.trim() === '') {
@@ -120,12 +134,14 @@ function readCaptions(body: string, isVtt: boolean): Cue[] {
       continue;
     }
     const next = parseTiming(line);
-    if (next) {
+    if (next && (!isSkipping || !next.isUntimed)) {
       // The line right above a timing is the cue's number or name, not the last cue's text.
       const above = isAfterBlank ? undefined : lines.at(-1);
       if (above && (isLastAfterBlank || /^\s*\d+\s*$/.test(above))) lines.pop();
       if (timing) pushVoices(cues, timing, lines.join('\n'), isPunctuated);
       timing = next;
+      if (next.isUntimed) hasBadTiming = true;
+      else hasValidTiming = true;
       lines = [];
       isSkipping = false;
       isLastAfterBlank = false;
@@ -138,16 +154,23 @@ function readCaptions(body: string, isVtt: boolean): Cue[] {
     isAfterBlank = false;
   }
   if (timing) pushVoices(cues, timing, lines.join('\n'), isPunctuated);
+  if (!hasValidTiming && hasBadTiming) return;
   return cues;
 }
 
-/** The times of a `start --> end` line; `undefined` for any other line. */
-function parseTiming(line: string): CueTimes | undefined {
+/**
+ * The times of a `start --> end` line, `{ isUntimed: true }` for a timing-shaped line whose start
+ * cannot be read, or `undefined` for any other line.
+ */
+function parseTiming(line: string): CaptionTiming | undefined {
   const arrow = line.indexOf('-->');
   if (arrow < 0) return;
-  const startS = parseClock(line.slice(0, arrow));
-  if (startS === undefined) return;
-  return timesOf(startS, parseClock(/^\s*(\S{1,24})/.exec(line.slice(arrow + 3))?.[1] ?? ''));
+  const rawLeft = line.slice(0, arrow);
+  const startS = parseClock(rawLeft);
+  if (startS === undefined) {
+    return TIMING_LEFT.test(rawLeft.trim()) ? { isUntimed: true } : undefined;
+  }
+  return timesOf(startS, parseClock(END_TOKEN.exec(line.slice(arrow + 3))?.[1] ?? ''));
 }
 
 /** WebVTT's `<v Name>`, or `<v.loud Name>`, and the end of one. */
@@ -157,7 +180,12 @@ const CAPTION_MARKUP =
   /<\/?(?:v|c|i|b|u|s|em|strong|font|lang|ruby|rt|span)(?:[\s.][^<>]*)?>|<\d[\d:.]*>|\{\\[^{}]*\}/gi;
 
 /** Adds a caption, as one cue for each voice in it and for each line that a label opens. */
-function pushVoices(cues: Cue[], timing: CueTimes, caption: string, isPunctuated: boolean): void {
+function pushVoices(
+  cues: Cue[],
+  timing: CaptionTiming,
+  caption: string,
+  isPunctuated: boolean,
+): void {
   let speaker: string | undefined;
   let from = 0;
   const push = (end: number) => {
@@ -332,41 +360,114 @@ class HtmlTranscript implements HtmlEvents {
 
 // Plain text
 
+/** A 4-part SMPTE timecode: `HH;MM;SS;FF`, `HH:MM:SS:FF`, or `HH:MM:SS;FF`. */
+const TIMECODE = String.raw`\d{1,3}(?:;\d{2};\d{2};\d{2}|:\d{2}:\d{2}[:;]\d{2})`;
+/** A standalone SMPTE timecode range on its own line (Premiere Pro text exports). */
+const TIMECODE_RANGE = new RegExp(`^(${TIMECODE}) ?(?:-->|[-–—]) ?(${TIMECODE})$`);
+
 /** `[00:04] text`, or a time alone on its line. */
 const TIME_FIRST = new RegExp(`^(?:[[(] ?${CLOCK_RANGE} ?[\\])](?:$|[ :-]+)|${CLOCK_RANGE}$)(.*)$`);
 /** `00:04 text`. A sentence can begin with a time of day, so one such line proves nothing. */
 const BARE_TIME_FIRST = new RegExp(`^${CLOCK_RANGE}[ :-]+(?=\\D)(.*)$`);
 
-/** Every line but the blank ones. */
-function readText(body: string): Cue[] {
-  const lines: Cue[] = [];
+interface TextLine {
+  afterBlank?: boolean;
+  speaker?: string | undefined;
+  text: string;
+}
+
+/** Every line but the blank ones, remembering which ones follow a blank line. */
+function readText(body: string): TextLine[] {
+  const lines: TextLine[] = [];
+  let afterBlank = true;
   for (const line of linesOf(body)) {
     const text = oneLine(line);
-    if (text) addCue(lines, { text });
+    if (!text) {
+      afterBlank = true;
+      continue;
+    }
+    if (lines.length === MAX_CUES) throw new TooLargeError();
+    lines.push({ afterBlank, text });
+    afterBlank = false;
   }
   return lines;
 }
 
+/** Drops trailing frames (`:FF` or `;FF`) from a 4-part SMPTE timecode. */
+function parseTimecode(token: string): number | undefined {
+  const sep = Math.max(token.lastIndexOf(':'), token.lastIndexOf(';'));
+  return sep < 0 ? undefined : parseClock(token.slice(0, sep).replaceAll(';', ':'));
+}
+
+function parseTimecodeRange(line: string): CueTimes | undefined {
+  const match = TIMECODE_RANGE.exec(line);
+  if (!match) return;
+  const startS = parseTimecode(match[1] ?? '');
+  const endS = parseTimecode(match[2] ?? '');
+  return startS !== undefined && endS !== undefined ? timesOf(startS, endS) : undefined;
+}
+
+interface LeadingTime {
+  standalone: boolean;
+  text: string;
+  times: CueTimes;
+}
+
+function readLeadingTime(line: string, allowBare: boolean): LeadingTime | undefined {
+  const timecode = parseTimecodeRange(line);
+  if (timecode) return { standalone: true, text: '', times: timecode };
+  const time = TIME_FIRST.exec(line);
+  if (time) {
+    const times = clockTimes(time[1] ?? time[3], time[2] ?? time[4]);
+    if (times.startS !== undefined) {
+      const text = time[5] ?? '';
+      return { standalone: text === '', text, times };
+    }
+  }
+  if (allowBare) {
+    const bare = BARE_TIME_FIRST.exec(line);
+    if (bare) {
+      const times = clockTimes(bare[1], bare[2]);
+      if (times.startS !== undefined) {
+        return { standalone: false, text: bare[3] ?? '', times };
+      }
+    }
+  }
+  return undefined;
+}
+
 /** @param lines Each on one line already. */
-function readLines(lines: readonly Pick<Cue, 'speaker' | 'text'>[]): Cue[] {
-  const hasBareTimes = lines.filter(({ text }) => BARE_TIME_FIRST.test(text)).length > 1;
+function readLines(lines: readonly TextLine[]): Cue[] {
+  const hasBareTimes =
+    lines.filter(({ text }) => {
+      const match = BARE_TIME_FIRST.exec(text);
+      return match !== null && clockTimes(match[1], match[2]).startS !== undefined;
+    }).length > 1;
   const cues: Cue[] = [];
   /** The times that stand before the next text. */
   let ahead: CueTimes = {};
 
-  for (const { speaker, text: line } of lines) {
-    let text = line;
-    const time = TIME_FIRST.exec(line);
-    const bareTime = hasBareTimes && !time ? BARE_TIME_FIRST.exec(line) : null;
-    if (time) {
-      ahead = clockTimes(time[1] ?? time[3], time[2] ?? time[4]);
-      text = time[5] ?? '';
-    } else if (bareTime) {
-      ahead = clockTimes(bareTime[1], bareTime[2]);
-      text = bareTime[3] ?? '';
+  for (let i = 0; i < lines.length; i++) {
+    const current = lines[i];
+    if (!current) continue;
+    const { afterBlank, speaker, text: line } = current;
+    const leading = readLeadingTime(line, hasBareTimes);
+    if (leading) {
+      ahead = leading.times;
+      if (leading.standalone) continue;
     }
-    if (!text) continue;
-    const label = labelOf(text);
+    const text = leading ? leading.text : line;
+    const next = lines[i + 1];
+    const canBeLineSpeaker =
+      !leading &&
+      ahead.startS !== undefined &&
+      !afterBlank &&
+      speaker === undefined &&
+      next !== undefined &&
+      !next.afterBlank &&
+      next.speaker === undefined &&
+      readLeadingTime(next.text, hasBareTimes) === undefined;
+    const label = labelOf(text) ?? (canBeLineSpeaker ? lineLabelOf(text) : undefined);
     // A heading that says more than a name is a title, `Hives: two are lost`.
     const isTitle = speaker !== undefined && label?.end !== text.length;
     cues.push({ ...ahead, label: isTitle ? undefined : label, speaker, text });
@@ -417,11 +518,11 @@ function cueAt(offset: number, { startS }: Cue): PassageCue {
   return startS === undefined ? { offset } : { offset, startS };
 }
 
-function canJoin(draft: Draft, { endS, speaker, startS }: Cue, text: string): boolean {
+function canJoin(draft: Draft, { endS, isUntimed, speaker, startS }: Cue, text: string): boolean {
   // An empty name says as little as none.
   if ((draft.speaker || undefined) !== (speaker || undefined)) return false;
   if (draft.text.length + 1 + text.length > MAX_PASSAGE_CHARS) return false;
-  if (startS === undefined) return true;
+  if (startS === undefined) return !isUntimed || draft.startS === undefined;
   if (draft.startS === undefined || startS < draft.startS) return false;
   return (endS ?? startS) - draft.startS <= MAX_PASSAGE_S;
 }

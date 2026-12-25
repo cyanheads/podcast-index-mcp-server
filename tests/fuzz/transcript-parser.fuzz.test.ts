@@ -126,6 +126,27 @@ it.each(Object.keys(WRITERS))('a talk written as %s comes back cue for cue', (fo
   );
 });
 
+it('a Premiere Pro talk comes back cue for cue', () => {
+  const smpte = (seconds: number) =>
+    `${new Date(seconds * 1_000).toISOString().slice(11, 19).replaceAll(':', ';')};15`;
+  fc.assert(
+    fc.property(talk, (turns) => {
+      const spoken = [...turns, ...turns.map(later(turns))];
+      const file = spoken
+        .map(
+          ({ speaker, startS, text }) =>
+            `${smpte(startS)} - ${smpte(startS + 1)}\n${speaker}\n${text}\n`,
+        )
+        .join('\n');
+      const result = parseTranscript(file);
+      expect(result).toMatchObject({ format: 'text', ok: true });
+      expect(said(result)).toEqual(spoken);
+      if (result.ok) expectSoundPassages(result.passages);
+    }),
+    { numRuns: 150, seed },
+  );
+});
+
 /** The same turn, said again after the whole talk. */
 function later(turns: Said[]): (turn: Said) => Said {
   const end = turns.at(-1)?.startS ?? 0;
@@ -180,6 +201,13 @@ const LABELLED: Record<string, (turns: Turn[]) => string> = {
   'text with colons and times': labelled((i) => `: [0:${10 + i}] `, '\n\n'),
   'text with times': labelled((i) => ` (0:${10 + i})\n`, '\n\n'),
   'text with times but no brackets': labelled((i) => ` 0:${10 + i}\n`, '\n\n'),
+  'text with premiere timecodes': (all) =>
+    all
+      .map(
+        ({ label, lines }, i) =>
+          `00;00;${String(10 + i).padStart(2, '0')};12 - 00;00;${String(11 + i).padStart(2, '0')};24\n${label}\n${lines.join('\n')}`,
+      )
+      .join('\n\n'),
 };
 
 it.each(Object.keys(LABELLED))('no words are lost or credited to someone else in %s', (layout) => {
@@ -233,9 +261,33 @@ it('no word of a long text is lost or moved where it is split', () => {
 
 it('any file is read or refused, never an error, and passages stay sound', () => {
   const piece = fc.constantFrom(
-    ...['WEBVTT', '\n', '\n\n', '00:01.000 --> 00:02.000', '0:05 --> 0:01', '-->', '1', 'NOTE'],
+    ...[
+      'WEBVTT',
+      '\n',
+      '\n\n',
+      '00:01.000 --> 00:02.000',
+      '00:00:01,49.999999999997 --> 00:00:02,123.456',
+      '00:75:00,000 --> 00:76:00,000',
+      '0:05 --> 0:01',
+      '-->',
+      '1',
+      'NOTE',
+    ],
     ...['<v Ada>', '<v >', '<v', '</v>', '<i>', '<00:01.5>', '{\\an8}', '<inaudible>', '&amp;'],
-    ...['Ada: ', 'Bo Thistle: ', 'Speaker 2:', ':', '[0:04]', '(0:09)', '1:02:03', ' ', 'bees hum'],
+    ...[
+      'Ada: ',
+      'Bo Thistle: ',
+      'Speaker 2:',
+      'Unknown',
+      ':',
+      '[0:04]',
+      '(0:09)',
+      '1:02:03',
+      '00;00;01;12 - 00;00;02;24',
+      '00:00:01:59 - 00:00:02:43',
+      ' ',
+      'bees hum',
+    ],
     ...['<p>', '</p>', '<cite>', '</cite>', '<time>', '</time>', '<span data-t="2">', '<script>'],
     ...[
       '[',

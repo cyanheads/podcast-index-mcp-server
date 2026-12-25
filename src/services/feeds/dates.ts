@@ -94,18 +94,25 @@ function zoneHours(zone: string): number {
   return ZONE_HOURS.get(/^[A-Za-z]+/.exec(zone)?.[0].toUpperCase() ?? '') ?? 0;
 }
 
+const CLOCK_PATTERN = /^(?:(\d{1,5}):)?(\d{1,5}):(\d{1,2})(?:[.,](\d{1,9})|,(\d{1,3})\.(\d+))?$/;
+
 /**
  * Seconds of a clock time: `MM:SS` or `HH:MM:SS`, with one-digit parts,
- * decimals after `.` or `,`, and hours past 24 allowed.
+ * decimals after `.` or `,`, decimal milliseconds after `,` (`00:00:00,49.9999`),
+ * and hours past 24 allowed.
  */
 export function parseClock(text: string): number | undefined {
-  const match = /^(?:(\d{1,5}):)?(\d{1,5}):(\d{1,2})(?:[.,](\d{1,9}))?$/.exec(text.trim());
+  const match = CLOCK_PATTERN.exec(text.trim());
   if (!match) return;
-  const [, hours, minutes, seconds, fraction = '0'] = match;
+  const [, hours, minutes, seconds, fraction, msInt, msFrac] = match;
   if (Number(seconds) > 59 || (hours !== undefined && Number(minutes) > 59)) return;
-  return roundToMs(
-    Number(hours ?? 0) * 3600 + Number(minutes) * 60 + Number(seconds) + Number(`0.${fraction}`),
-  );
+  const subsecond =
+    msInt !== undefined && msFrac !== undefined
+      ? Number(`${msInt}.${msFrac.slice(0, 12)}`) / 1_000
+      : fraction !== undefined
+        ? Number(`0.${fraction}`)
+        : 0;
+  return roundToMs(Number(hours ?? 0) * 3600 + Number(minutes) * 60 + Number(seconds) + subsecond);
 }
 
 /**

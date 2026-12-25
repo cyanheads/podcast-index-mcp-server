@@ -5,6 +5,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { parseClock, parseDate, parseSeconds } from '@/services/feeds/dates.js';
+import { expectLinearCost } from '../../helpers/growth.js';
 
 const iso = (text: string) => {
   const ms = parseDate(text);
@@ -110,18 +111,55 @@ describe('parseClock', () => {
     ['1:2:3', 3_723],
     ['30:00:01.5', 108_001.5],
     ['00:00:21,390', 21.39],
+    ['00:00:01,500', 1.5],
+    ['00:00:01.500', 1.5],
+    ['00:00:01.5', 1.5],
+    ['00:00:01,43', 1.43],
     ['0:00:00.990', 0.99],
     [' 00:01.0004 ', 1],
+    ['00:00:00,49.999999999997', 0.05],
+    ['00:12:25,226.76500238', 745.227],
+    ['00:00:58,43.375', 58.043],
+    ['00:00:58,183.375', 58.183],
+    ['00:03:26,0.47357771', 206],
+    ['00:12:58,1.76500238', 778.002],
+    ['00:00:55,474.473668306', 55.474],
+    ['12:25,226.765', 745.227],
+    ['00:00:00,999.9', 1],
+    ['00:00:00,49.99999999999999999999', 0.05],
+    ['00:00:00,49.49999999999999999999', 0.049],
   ])('reads %j as %f seconds', (text, expected) => {
     expect(parseClock(text)).toBe(expected);
   });
 
-  it.each(['', '12', '1:75', '00:75:00', '1:2:3:4', ':30', '1:', '-1:30', '1:30 pm', '1h'])(
-    'leaves out %j',
-    (text) => {
-      expect(parseClock(text)).toBeUndefined();
-    },
-  );
+  it.each([
+    '',
+    '12',
+    '1:75',
+    '00:75:00',
+    '1:2:3:4',
+    ':30',
+    '1:',
+    '-1:30',
+    '1:30 pm',
+    '1h',
+    '00:00:00,1000.5',
+    '00:00:00.49.5',
+    '00:00:00,49.',
+    '00:00:00,.5',
+    '00:00:00,12.3.4',
+  ])('leaves out %j', (text) => {
+    expect(parseClock(text)).toBeUndefined();
+  });
+
+  it.each<[name: string, make: (size: number) => string, size: number]>([
+    ['long decimal-millisecond tail', (size) => `00:00:00,49.${'9'.repeat(size)}`, 2_000],
+    ['failing decimal-millisecond tail', (size) => `00:00:00,49.${'9'.repeat(size)}x`, 2_000],
+    ['over-long integer ms before dot', (size) => `00:00:00,${'9'.repeat(size)}.5`, 2_000],
+    ['repeated colon runs', (size) => '0:'.repeat(size), 1_000],
+  ])('grows linearly for %s', (_name, make, size) => {
+    expectLinearCost(make, parseClock, size);
+  });
 });
 
 describe('parseSeconds', () => {
@@ -134,6 +172,7 @@ describe('parseSeconds', () => {
     ['0', 0],
     ['1:30', 90],
     ['01:02:03', 3_723],
+    ['00:00:00,49.999999999997', 0.05],
   ])('reads %j as %f', (value, expected) => {
     expect(parseSeconds(value)).toBe(expected);
   });
