@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.1.3](changelog/0.1.x/0.1.3.md) — 2026-12-24
+
+Follow paged feeds, resolve pod.link and episodes.fm episode links, parse decimal SRT and Premiere Pro timecodes, and fix search folding, ranking, and query syntax. A 0.1.2 catalog must be rebuilt.
+
 ## [0.1.2](changelog/0.1.x/0.1.2.md) — 2026-12-22
 
 Find shows by the names and links people use: & or and, plain spellings of letters like ł and ø, and Apple ID share links from pod.link, Overcast and other services. A catalog built by 0.1.1 has to be built again.
