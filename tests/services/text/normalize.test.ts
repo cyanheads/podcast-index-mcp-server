@@ -66,7 +66,17 @@ describe('the words of a text', () => {
     ['letters that no accent makes', 'Ło\u0301dź GRØNN Straẞe', ['lodz', 'gronn', 'strasse']],
     ['a small capital', 'ᴀʟᴇx', ['alex']],
     ['a letter used as an apostrophe', 'Hawaiʻi ʼn Itʼs', ['hawai', 'i', 'n', 'it', 's']],
-    ['Cyrillic letters that differ by a mark', 'й и', ['й', 'и']],
+    ['Cyrillic letters that differ by a mark', 'й и ї і ў у', ['й', 'и', 'ї', 'і', 'ў', 'у']],
+    [
+      'Greek accents, dialytika and polytonic marks',
+      'Ελλάδα Ελλα\u0301δα Μαΐου ἀγαθός τῇ ᾼ ῥυθμός',
+      ['ελλαδα', 'ελλαδα', 'μαιου', 'αγαθοσ', 'τη', 'α', 'ρυθμοσ'],
+    ],
+    [
+      'Russian yo composed, decomposed and stressed',
+      'Чёрный ЧЁРНЫЙ е\u0308 ё\u0301',
+      ['черный', 'черный', 'е', 'е'],
+    ],
     ['half-width katakana with voicing marks', 'ﾎﾞｰｲ', ['ボ', 'ー', 'イ']],
     ['a dash made of tatweel', 'الحلقة ـ المقدمة', ['الحلقة', 'المقدمة']],
     ['nothing but symbols', '🎙️ ™ — ـ', []],
@@ -84,7 +94,17 @@ describe('foldText', () => {
     ['Latin accents, composed or not', 'Café Cafe\u0301 Ñandú', ' cafe cafe nandu '],
     ['several accents on one letter', 'Việt Nam', ' viet nam '],
     ['the dotted capital I', 'İstanbul', ' istanbul '],
-    ['Greek final sigma', 'ΟΔΟΣ οδός', ' οδοσ οδόσ '],
+    ['Greek final sigma and accents', 'ΟΔΟΣ οδός', ' οδοσ οδοσ '],
+    [
+      'Greek capitals, tonos, dialytika and polytonic marks',
+      'Ελλάδα ΕΛΛΑΔΑ Μαΐου ἀγαθός τῇ ᾼ ῥυθμός',
+      ' ελλαδα ελλαδα μαιου αγαθοσ τη α ρυθμοσ ',
+    ],
+    [
+      'Russian yo in either case, decomposed or stressed',
+      'Чёрный ЧЁРНЫЙ Черный е\u0308 ё\u0301',
+      ' черный черный черный е е ',
+    ],
     ['underscores', 'snake_case', ' snake case '],
     ['Japanese', 'テレビ東京', ' テ レ ビ 東 京 '],
     ['a mix of scripts', 'Tokyo東京2024', ' tokyo 東 京 2024 '],
@@ -106,7 +126,8 @@ describe('foldText', () => {
   it.each([
     ['Devanagari vowel signs', 'की', 'कि'],
     ['the Cyrillic short i', 'й', 'и'],
-    ['a Greek accent', 'ώ', 'ω'],
+    ['the Ukrainian yi', 'ї', 'і'],
+    ['the Belarusian short u', 'ў', 'у'],
     ['Japanese voicing marks', 'ガ', 'カ'],
   ])('keeps words apart that differ in %s', (_name, one, other) => {
     expect(foldText(one).text).not.toBe(foldText(other).text);
@@ -125,6 +146,8 @@ describe('foldText', () => {
     ['half-width katakana with voicing marks', 'ﾎﾞｰｲ ﾊﾟﾝ', [0, 2, 3, 5, 7]],
     ['emoji', '🎙️Bee 5️⃣hive', [3, 7, 10]],
     ['conjoining Hangul jamo', '\u1112\u1161\u11ab\u1100\u116e\u11a8 ok', [0, 3, 7]],
+    ['Greek accents and polytonic marks', 'Ελλάδα Ελλα\u0301δα τῇ ᾼ ῥυθμός', [0, 7, 15, 18, 20]],
+    ['Russian yo composed, decomposed and stressed', 'Чёрный е\u0308 ё\u0301 ок', [0, 7, 10, 13]],
   ])('places the tokens of %s in the original', (_name, text, expected) => {
     expect(offsetsOf(foldText(text))).toEqual(expected);
   });
@@ -205,7 +228,8 @@ describe('a Latin letter that no accent makes', () => {
   });
 
   it('is folded once: a folded text folds to itself', () => {
-    const letters = 'ıøłæđßðœəþɛɔŋɩħɗɓƙƴ ᴀʟᴇx Hawaiʻi ʼn ǿ ﬁ ʋ é 東京';
+    const letters =
+      'ıøłæđßðœəþɛɔŋɩħɗɓƙƴ ᴀʟᴇx Hawaiʻi ʼn ǿ ﬁ ʋ é 東京 Ελλάδα τῇ ᾼ Μαΐου Чёрный е\u0308 й ї ў';
     const once = foldKey(letters);
     expect(foldKey(once)).toBe(once);
     expect(foldKey(normalizeText(normalizeText(letters)))).toBe(once);
@@ -218,11 +242,31 @@ describe('a Latin letter that no accent makes', () => {
     ['a small capital', 'ᴀ'],
     ['a letter used as an apostrophe', 'ʻ'],
     ['each between spaces', 'ø '],
+    ['Greek polytonic letters', 'ἀῇᾼ '],
+    ['Russian yo decomposed', 'е\u0308 '],
+    ['digits and percent signs', '99% '],
+    ['digits and spaces without percent', '1 '],
+    ['digits and dots without percent', '0.5 '],
+    ['per cent words', '99 per cent '],
+    ['localized ampersands and percent', 'a & 10% '],
   ])('costs in proportion to the text when it is nothing else: %s', (_name, letter) => {
     const make = (size: number) => letter.repeat(size);
     expectLinearCost(make, foldKey, 200);
     expectLinearCost(make, titleKey, 200);
-    expectLinearCost(make, nameSpellings, 200);
+    expectLinearCost(make, (text) => nameSpellings(text, 'es'), 200);
+  });
+
+  it('costs in proportion on pathological line-break and digit/space runs', () => {
+    for (const make of [
+      (size: number) => `${'§1 x'.repeat(size)}\ny`,
+      (size: number) => '  \r\n'.repeat(size),
+      (size: number) => `${'9'.repeat(size)}${' '.repeat(size)}`,
+      (size: number) => `${'9'.repeat(size)} per cent`,
+    ]) {
+      expectLinearCost(make, foldKey, 100);
+      expectLinearCost(make, titleKey, 100);
+      expectLinearCost(make, (text) => nameSpellings(text, 'de'), 100);
+    }
   });
 });
 
@@ -288,6 +332,26 @@ describe('titleKey', () => {
     ['& Juliet', 'and juliet'],
     ['Kot & Łoś', 'kot and los'],
     ['War, Peace', 'war peace'],
+    ['99% Invisible', '99 percent invisible'],
+    ['99 percent invisible', '99 percent invisible'],
+    ['99 per cent invisible', '99 percent invisible'],
+    ['99 Per-Cent Invisible', '99 percent invisible'],
+    ['99%Invisible', '99 percent invisible'],
+    ['100 % Realtalk', '100 percent realtalk'],
+    ['0.5% Club', '0 5 percent club'],
+    ['0,5% Club', '0 5 percent club'],
+    ['0.5 per cent club', '0 5 percent club'],
+    ['99％ Invisible', '99 percent invisible'],
+    ['99﹪ Invisible', '99 percent invisible'],
+    ['９９％ Invisible', '99 percent invisible'],
+    ['10% Happier', '10 percent happier'],
+    ['50% & 50 per cent', '50 percent and 50 percent'],
+    ['a%b mp3%', 'a b mp3'],
+    ['%', ''],
+    ['dollars per cent', 'dollars per cent'],
+    ['Ελλάδα', 'ελλαδα'],
+    ['ΕΛΛΑΔΑ', 'ελλαδα'],
+    ['Чёрный', 'черный'],
     ['&', 'and'],
     ['—', ''],
   ])('reads %j as %j', (title, key) => {
@@ -296,6 +360,7 @@ describe('titleKey', () => {
 
   it('keeps two titles apart that differ by a word', () => {
     expect(titleKey('Inside & Out')).not.toBe(titleKey('Inside Out'));
+    expect(titleKey('99% Invisible')).not.toBe(titleKey('99 Invisible'));
   });
 });
 
@@ -323,10 +388,148 @@ describe('nameSpellings', () => {
     ],
     ['a name of nothing else', '&', ['and']],
     ['the word alone', 'And', ['and']],
+    [
+      '99% Invisible with percent and per cent',
+      '99% Invisible',
+      ['99 invisible', '99 percent invisible', '99 per cent invisible'],
+    ],
+    [
+      'missing trailing space after %',
+      '99%Invisible',
+      ['99 invisible', '99 percent invisible', '99 per cent invisible'],
+    ],
+    [
+      'optional whitespace before %',
+      '100 % Realtalk',
+      ['100 realtalk', '100 percent realtalk', '100 per cent realtalk'],
+    ],
+    [
+      'decimal with dot before %',
+      '0.5% Club',
+      ['0 5 club', '0 5 percent club', '0 5 per cent club'],
+    ],
+    [
+      'decimal with comma before %',
+      '0,5% Club',
+      ['0 5 club', '0 5 percent club', '0 5 per cent club'],
+    ],
+    [
+      'full-width percent',
+      '99％ Invisible',
+      ['99 invisible', '99 percent invisible', '99 per cent invisible'],
+    ],
+    [
+      'small percent',
+      '99﹪ Invisible',
+      ['99 invisible', '99 percent invisible', '99 per cent invisible'],
+    ],
+    [
+      'full-width digits and percent',
+      '９９％ Invisible',
+      ['99 invisible', '99 percent invisible', '99 per cent invisible'],
+    ],
+    [
+      'all % replaced together',
+      '50% - 100%',
+      ['50 100', '50 percent 100 percent', '50 per cent 100 per cent'],
+    ],
+    ['bare % not expanded', '% Invisible', ['invisible']],
+    ['% after letters not expanded', 'a%b mp3%', ['a b mp3']],
+    [
+      'word "percent" without % stays single-spelling',
+      '100 Percent Financed Podcast',
+      ['100 percent financed podcast'],
+    ],
     ['nothing to search for', '🐝 — !', []],
     ['nothing', '', []],
   ])('gives %s: %s', (_name, text, spellings) => {
     expect(nameSpellings(text)).toEqual(spellings);
+  });
+
+  it.each<[language: string, name: string, expected: string[]]>([
+    [
+      'de',
+      'Retrogames & Technik',
+      ['retrogames technik', 'retrogames and technik', 'retrogames und technik'],
+    ],
+    [
+      'de-de',
+      'Retrogames ＆ Technik',
+      ['retrogames technik', 'retrogames and technik', 'retrogames und technik'],
+    ],
+    [
+      'de-AT',
+      'Retrogames ﹠ Technik',
+      ['retrogames technik', 'retrogames and technik', 'retrogames und technik'],
+    ],
+    ['es', 'Café & Té', ['cafe te', 'cafe and te', 'cafe y te', 'cafe e te']],
+    ['es-mx', 'Café & Té', ['cafe te', 'cafe and te', 'cafe y te', 'cafe e te']],
+    [
+      'fr',
+      'Café Crème & Croissants',
+      ['cafe creme croissants', 'cafe creme and croissants', 'cafe creme et croissants'],
+    ],
+    [
+      'fr-fr',
+      'Café Crème & Croissants',
+      ['cafe creme croissants', 'cafe creme and croissants', 'cafe creme et croissants'],
+    ],
+    ['pt', 'Pão & Café', ['pao cafe', 'pao and cafe', 'pao e cafe']],
+    ['pt-br', 'Pão & Café', ['pao cafe', 'pao and cafe', 'pao e cafe']],
+    ['it', 'Pane & Vino', ['pane vino', 'pane and vino', 'pane e vino']],
+    ['nl', 'Brood & Kaas', ['brood kaas', 'brood and kaas', 'brood en kaas']],
+    [
+      'da',
+      'Børsmorgen & Nyheder',
+      ['borsmorgen nyheder', 'borsmorgen and nyheder', 'borsmorgen og nyheder'],
+    ],
+    [
+      'no',
+      'Børsmorgen & Økonominyhetene',
+      [
+        'borsmorgen okonominyhetene',
+        'borsmorgen and okonominyhetene',
+        'borsmorgen og okonominyhetene',
+      ],
+    ],
+    [
+      'nb-no',
+      'Børsmorgen & Økonominyhetene',
+      [
+        'borsmorgen okonominyhetene',
+        'borsmorgen and okonominyhetene',
+        'borsmorgen og okonominyhetene',
+      ],
+    ],
+    [
+      'nn',
+      'Børsmorgen & Økonominyhetene',
+      [
+        'borsmorgen okonominyhetene',
+        'borsmorgen and okonominyhetene',
+        'borsmorgen og okonominyhetene',
+      ],
+    ],
+    ['sv', 'Kaffe & Kaka', ['kaffe kaka', 'kaffe and kaka', 'kaffe och kaka']],
+    ['ja', '東京&大阪', ['東 京 大 阪', '東 京 and 大 阪']],
+    ['en', 'War & Peace', ['war peace', 'war and peace']],
+  ])('reads & in %s for %j', (language, name, expected) => {
+    expect(nameSpellings(name, language)).toEqual(expected);
+  });
+
+  it('never strips localized conjunctions from names without &', () => {
+    expect(nameSpellings('Retrogames und Technik', 'de')).toEqual(['retrogames und technik']);
+    expect(nameSpellings('E.T.', 'fr')).toEqual(['e t']);
+    expect(nameSpellings('Café y Té', 'es')).toEqual(['cafe y te']);
+  });
+
+  it('combines %, & (localized) and apostrophes with bounded spellings and as-written first', () => {
+    const spellings = nameSpellings("MC Bogy & B-Lash's - 100% Realtalk", 'de-de');
+    expect(spellings[0]).toBe('mc bogy b lash s 100 realtalk');
+    expect(spellings).toContain('mc bogy und b lashs 100 percent realtalk');
+    expect(spellings).toContain('mc bogy und b lashs 100 per cent realtalk');
+    expect(spellings).toContain('mc bogy and b lash s 100 percent realtalk');
+    expect(spellings.length).toBeLessThanOrEqual(18);
   });
 
   it('gives a name with everything six spellings, the one as written first', () => {

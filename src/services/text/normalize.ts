@@ -25,8 +25,8 @@ const OPTIONAL_MARKS =
 /** The Arabic tatweel, which only makes a word longer. A letter to Unicode, so it goes once the others are composed. */
 const TATWEEL = '\u{640}';
 
-/** Accents fold on Latin letters only: elsewhere a mark makes a different word. */
-const LATIN_ACCENTS = /(\p{Script=Latin})[\u{0300}-\u{036f}]+/gu;
+/** Accents fold on Latin and Greek letters: elsewhere a mark makes a different word. */
+const ACCENTS = /([\p{Script=Latin}\p{Script=Greek}])[\u{0300}-\u{036f}]+/gu;
 
 /**
  * Characters that show nothing and separate nothing, so a word is the same with or without
@@ -122,9 +122,10 @@ function fold(text: string): string {
     .toLowerCase()
     .replaceAll('ς', 'σ')
     .normalize('NFC')
+    .replaceAll('ё', 'е')
     .replace(OPTIONAL_MARKS, '')
     .normalize('NFD')
-    .replace(LATIN_ACCENTS, '$1')
+    .replace(ACCENTS, '$1')
     .replace(READ_LETTERS, (letter) => READINGS.get(letter) as string)
     .normalize('NFC')
     .replaceAll(TATWEEL, '')
@@ -245,33 +246,81 @@ export function foldKey(text: string): string {
   return foldText(text).text.trim();
 }
 
-/** `&`, small and full-width too. Folding takes it for punctuation, so it is read before that. */
-const AMPERSAND = /[&\u{fe60}\u{ff06}]/gu;
+/** A number followed by `%` (after `unifyForms`, so `％`, `﹪` and full-width digits are ASCII). */
+const NUMBER_PERCENT = /(?<![\p{L}\p{N}\p{M}])(\p{Nd}+)\s*%/gu;
 
-/**
- * The key whole titles are compared by: folded, with `&` read as the word `and`. Were both dropped,
- * `Inside & Out` would be the same title as `Inside Out`.
- */
-export function titleKey(title: string): string {
-  return foldKey(title.replace(AMPERSAND, ' and '));
+/** `<number> per cent` inside an already-folded key, canonicalized beside `<number>%` in {@link titleKey}. */
+const NUMBER_PER_CENT = /(?<=^| )(\p{Nd}+) per cent(?=$| )/gu;
+
+/** What `&` is said aloud as in each mapped base language, beside English `and`. */
+const AMPERSAND_WORDS: ReadonlyMap<string, readonly string[]> = new Map([
+  ['da', ['og']],
+  ['de', ['und']],
+  ['es', ['y', 'e']],
+  ['fr', ['et']],
+  ['it', ['e']],
+  ['nb', ['og']],
+  ['nl', ['en']],
+  ['nn', ['og']],
+  ['no', ['og']],
+  ['pt', ['e']],
+  ['sv', ['och']],
+]);
+
+/** Matches the leading letter run of a language tag, matching `baseLanguage()` without importing `language-names`. */
+const BASE_LANGUAGE = /[\p{L}\p{M}]+/u;
+
+function conjunctionsFor(language?: string | null): readonly string[] {
+  if (!language) return [];
+  const base = BASE_LANGUAGE.exec(language)?.[0]?.toLowerCase();
+  return base ? (AMPERSAND_WORDS.get(base) ?? []) : [];
 }
 
 /**
- * Every way a title or a person's name is searched for, folded and each once: as written, with `&`
- * as `and`, without either, and each of the three without its apostrophes. A name with none of
- * them has one spelling, and one with nothing to search for has none.
+ * The key whole titles are compared by: folded, with `&` read as `and` (language-independently)
+ * and `<number>%` or `<number> per cent` read as `<number> percent`. Were `&` or `%` dropped,
+ * `Inside & Out` would equal `Inside Out` and `99% Invisible` would equal `99 Invisible`.
  */
-export function nameSpellings(name: string): string[] {
+export function titleKey(title: string): string {
+  const text = NON_ASCII.test(title) ? unifyForms(title) : title;
+  const expanded = text.replaceAll('&', ' and ').replace(NUMBER_PERCENT, '$1 percent ');
+  const folded = foldKey(expanded);
+  return folded.includes(' per cent') ? folded.replace(NUMBER_PER_CENT, '$1 percent') : folded;
+}
+
+/**
+ * Every way a title or a person's name is searched for, folded and each once: as written, with
+ * `<number>%` as `percent` and `per cent`, with `&` as `and` (plus the language's conjunction(s)
+ * when mapped) and without either, and each without its apostrophes. The first spelling is the
+ * folded text as written whenever it is non-empty. A name with none of them has one spelling,
+ * and one with nothing to search for has none.
+ */
+export function nameSpellings(name: string, language?: string | null): string[] {
   const spellings = new Set<string>();
-  for (const text of new Set([name, joinApostrophes(name)])) {
-    const key = titleKey(text);
-    const words = key.split(' ');
-    if (words.includes('and')) {
-      spellings.add(foldKey(text));
-      spellings.add(key);
-      spellings.add(words.filter((word) => word !== 'and').join(' '));
-    } else {
-      spellings.add(key);
+  const localized = conjunctionsFor(language);
+  for (const raw of new Set([name, joinApostrophes(name)])) {
+    const text = NON_ASCII.test(raw) ? unifyForms(raw) : raw;
+    const withPercent = text.includes('%') ? text.replace(NUMBER_PERCENT, '$1 percent ') : text;
+    const percentForms =
+      withPercent !== text
+        ? [text, withPercent, text.replace(NUMBER_PERCENT, '$1 per cent ')]
+        : [text];
+    for (const form of percentForms) {
+      const hasAmp = form.includes('&');
+      const withAnd = hasAmp ? foldKey(form.replaceAll('&', ' and ')) : foldKey(form);
+      const words = withAnd.split(' ');
+      if (words.includes('and')) {
+        spellings.add(foldKey(form));
+        spellings.add(withAnd);
+        spellings.add(words.filter((word) => word !== 'and').join(' '));
+        if (hasAmp) {
+          for (const word of localized) {
+            spellings.add(foldKey(form.replaceAll('&', ` ${word} `)));
+          }
+        }
+      } else {
+        spellings.add(withAnd);
+      }
     }
   }
   spellings.delete('');

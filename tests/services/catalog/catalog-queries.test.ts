@@ -329,6 +329,215 @@ describe('a title or author with & or "and"', () => {
   });
 });
 
+describe('localized &, Greek/Russian folding, and % spellings', () => {
+  const plain = { itunesAuthor: 'Studio', description: 'Notes.' };
+  let catalog2: OpenCatalog;
+  beforeAll(async () => {
+    catalog2 = await openCatalog(afterAll, {
+      shows: [
+        // #14 localized &
+        sourceShow({
+          ...plain,
+          id: 432_470,
+          title: 'Stay Forever - Retrogames & Technik',
+          language: 'de',
+          popularityScore: 6,
+        }),
+        sourceShow({
+          ...plain,
+          id: 1_417_179,
+          title: 'Børsmorgen & Økonominyhetene',
+          language: 'no',
+          popularityScore: 5,
+        }),
+        sourceShow({
+          ...plain,
+          id: 6_092_208,
+          title: 'Børsmorgen & Økonominyhetene',
+          language: 'nb-NO',
+          popularityScore: 4,
+        }),
+        sourceShow({
+          ...plain,
+          id: 701,
+          title: 'Café & Té',
+          itunesAuthor: 'Ana & Luis',
+          language: 'es-MX',
+        }),
+        sourceShow({ ...plain, id: 702, title: 'Pão & Café', language: 'pt-BR' }),
+        sourceShow({ ...plain, id: 703, title: 'Pane & Vino', language: 'it' }),
+        sourceShow({ ...plain, id: 704, title: 'Brood & Kaas', language: 'nl' }),
+        sourceShow({ ...plain, id: 705, title: 'Kaffe & Kaka', language: 'sv' }),
+        sourceShow({ ...plain, id: 706, title: 'E.T.', language: 'fr-FR' }),
+        sourceShow({
+          ...plain,
+          id: 707,
+          title: 'Technik Talk',
+          description: 'Retrogames & Technik notes.',
+          language: 'de-DE',
+        }),
+        // #17 Greek & Russian
+        sourceShow({
+          ...plain,
+          id: 711,
+          title: 'Ελλάδα Σήμερα',
+          language: 'el',
+          popularityScore: 7,
+        }),
+        sourceShow({ ...plain, id: 712, title: 'ΕΛΛΑΔΑ', language: 'el', popularityScore: 6 }),
+        sourceShow({ ...plain, id: 713, title: 'Μαΐου ἀγαθός τῇ ᾼ ῥυθμός', language: 'el' }),
+        sourceShow({ ...plain, id: 714, title: 'Чёрный Кофе', language: 'ru', popularityScore: 7 }),
+        sourceShow({
+          ...plain,
+          id: 715,
+          title: 'Черный список',
+          language: 'ru',
+          popularityScore: 6,
+        }),
+        sourceShow({ ...plain, id: 716, title: 'Йод їжак ўрад', language: 'ru' }),
+        // #23 % <-> percent / per cent
+        sourceShow({
+          ...plain,
+          id: 387_129,
+          title: '99% Invisible',
+          itunesAuthor: 'Roman Mars',
+          popularityScore: 8,
+        }),
+        sourceShow({
+          ...plain,
+          id: 721,
+          title: '99% Invisible Fan Club',
+          popularityScore: 5,
+        }),
+        sourceShow({
+          ...plain,
+          id: 173_844,
+          title: '100 Percent Financed Podcast',
+          popularityScore: 5,
+        }),
+        sourceShow({ ...plain, id: 722, title: '10% Happier with Dan Harris', popularityScore: 9 }),
+        sourceShow({ ...plain, id: 728, title: '10% Happier', popularityScore: 4 }),
+        sourceShow({
+          ...plain,
+          id: 723,
+          title: 'MC Bogy & B-Lash - 100% Realtalk',
+          language: 'de-DE',
+          popularityScore: 5,
+        }),
+        sourceShow({ ...plain, id: 724, title: '100 % Realtalk Extra', language: 'de' }),
+        sourceShow({
+          ...plain,
+          id: 725,
+          title: '0.5% Club & 0,5% Studio',
+          itunesAuthor: '99%Invisible',
+        }),
+        sourceShow({ ...plain, id: 726, title: '９９％ Radio', description: '50% off notes.' }),
+        sourceShow({ ...plain, id: 727, title: 'a%b mp3%' }),
+      ],
+    });
+  });
+
+  const found = (options: SearchOptions) => catalog2.searchIds(options).toSorted((a, b) => a - b);
+
+  it.each<[name: string, options: SearchOptions, expected: number[]]>([
+    ['German title with und', { query: 'Retrogames und Technik', searchIn: 'title' }, [432_470]],
+    [
+      'German quoted phrase with und',
+      { query: '"Retrogames und Technik"', searchIn: 'title' },
+      [432_470],
+    ],
+    [
+      'German title with & still works',
+      { query: 'Retrogames & Technik', searchIn: 'title' },
+      [432_470],
+    ],
+    [
+      'German title with and still works',
+      { query: 'Retrogames and Technik', searchIn: 'title' },
+      [432_470],
+    ],
+    [
+      'German title without conjunction',
+      { query: '"Retrogames Technik"', searchIn: 'title' },
+      [432_470],
+    ],
+    ['German description stays literal', { query: '"Retrogames und Technik"' }, [432_470]],
+    ['German -und excludes & title', { query: 'Retrogames -und', searchIn: 'title' }, []],
+    [
+      'Norwegian & with og',
+      { query: '"Børsmorgen og Økonominyhetene"', searchIn: 'title' },
+      [1_417_179, 6_092_208],
+    ],
+    ['Spanish regional & with y', { query: '"Café y Té"', searchIn: 'title' }, [701]],
+    ['Spanish regional & with e', { query: '"Café e Té"', searchIn: 'title' }, [701]],
+    ['Spanish author & with y', { query: '"ana y luis"', searchIn: 'author' }, [701]],
+    ['Portuguese regional & with e', { query: '"Pão e Café"', searchIn: 'title' }, [702]],
+    ['Italian & with e', { query: '"Pane e Vino"', searchIn: 'title' }, [703]],
+    ['Dutch & with en', { query: '"Brood en Kaas"', searchIn: 'title' }, [704]],
+    ['Swedish & with och', { query: '"Kaffe och Kaka"', searchIn: 'title' }, [705]],
+    ['French initials E.T. not mangled', { query: '"e t"', searchIn: 'title' }, [706]],
+    [
+      'Greek accented, unaccented, capitals, decomposed',
+      { query: 'Ελλαδα', searchIn: 'title' },
+      [711, 712],
+    ],
+    ['Greek capitals query', { query: 'ΕΛΛΑΔΑ', searchIn: 'title' }, [711, 712]],
+    ['Greek accented query', { query: 'Ελλάδα', searchIn: 'title' }, [711, 712]],
+    ['Greek decomposed query', { query: 'Ελλα\u0301δα', searchIn: 'title' }, [711, 712]],
+    [
+      'Greek dialytika & polytonic',
+      { query: 'Μαιου αγαθος τη α ρυθμος', searchIn: 'title' },
+      [713],
+    ],
+    ['Russian yo typed as ye', { query: 'Черный', searchIn: 'title' }, [714, 715]],
+    ['Russian ye typed as yo', { query: 'Чёрный', searchIn: 'title' }, [714, 715]],
+    ['Russian decomposed yo', { query: 'Че\u0308рный', searchIn: 'title' }, [714, 715]],
+    ['Cyrillic й/ї/ў stay distinct', { query: 'иод', searchIn: 'title' }, []],
+    ['Ukrainian ї stays distinct from і', { query: 'іжак', searchIn: 'title' }, []],
+    ['Belarusian ў stays distinct from у', { query: 'урад', searchIn: 'title' }, []],
+    ['99 percent invisible plain', { query: '99 percent invisible' }, [387_129, 721, 725]],
+    [
+      '99 per cent invisible quoted',
+      { query: '"99 per cent invisible"', searchIn: 'title' },
+      [387_129, 721],
+    ],
+    [
+      '99 percent invisible in author',
+      { query: '"99 percent invisible"', searchIn: 'author' },
+      [725],
+    ],
+    ['10 percent happier', { query: '10 percent happier' }, [722, 728]],
+    ['100% financed finds 100 Percent Financed Podcast', { query: '100% financed' }, [173_844]],
+    ['combined de & + %', { query: '"mc bogy und b lash 100 percent realtalk"' }, [723]],
+    ['space before %', { query: '"100 percent realtalk"', searchIn: 'title' }, [723, 724]],
+    ['decimal dot and comma %', { query: '"0 5 percent club" "0 5 per cent studio"' }, [725]],
+    ['full-width digits and %', { query: '"99 percent radio"' }, [726]],
+    ['description % stays literal', { query: '"50 percent off"' }, []],
+    ['a%b and mp3% do not expand', { query: 'mp3 percent' }, []],
+    ['-percent excludes % titles', { query: 'realtalk -percent', searchIn: 'title' }, []],
+  ])('matches %s', (_name, options, expected) => {
+    expect(found(options)).toEqual(expected.toSorted((a, b) => a - b));
+  });
+
+  it('pins exact % titles first across %, percent, and per cent, and keeps 99 invisible ranking intact', () => {
+    for (const query of [
+      '99% invisible',
+      '99 percent invisible',
+      '99 per cent invisible',
+      '99 invisible',
+    ]) {
+      expect(catalog2.searchIds({ query })[0], query).toBe(387_129);
+    }
+    // Exact-title pinning puts lower-popularity "10% Happier" (4) ahead of "10% Happier with Dan Harris" (9).
+    for (const query of ['10% happier', '10 percent happier', '10 per cent happier']) {
+      expect(catalog2.searchIds({ query }), query).toEqual([728, 722]);
+    }
+    // Literal & exact-title pinning stays intact for non-English titles.
+    expect(catalog2.searchIds({ query: 'Stay Forever - Retrogames & Technik' })[0]).toBe(432_470);
+    expect(catalog2.searchIds({ query: 'ΕΛΛΑΔΑ' })[0]).toBe(712);
+  });
+});
+
 describe('a title with NOT in capitals', () => {
   const plain = { itunesAuthor: 'Studio', description: 'Notes.' };
   let titles: OpenCatalog;
@@ -344,6 +553,13 @@ describe('a title with NOT in capitals', () => {
           title: 'Tips',
           itunesAuthor: 'Do This, NOT That: Sales Tips',
         }),
+        sourceShow({
+          ...plain,
+          id: 5,
+          title: 'Do This, NOT That: Marketing Tips with Jay Schwedelson',
+        }),
+        sourceShow({ ...plain, id: 6, title: 'Sales not Selling, NOT Buying' }),
+        sourceShow({ ...plain, id: 7, title: "You're NOT Lazy: Daily Habits" }),
       ],
     });
   });
@@ -351,9 +567,17 @@ describe('a title with NOT in capitals', () => {
   it.each<[name: string, options: SearchOptions, isTitle: boolean, expected: number[]]>([
     ['the whole title', { query: 'do this, NOT that: sales tips' }, true, [1, 4]],
     ['it among titles', { query: 'Do This NOT That Sales Tips', searchIn: 'title' }, true, [1]],
-    ['its start, where NOT excludes', { query: 'Do This, NOT That' }, false, [2]],
+    ['a partial title with capital NOT', { query: 'Do This, NOT That Marketing Tips' }, true, [5]],
+    ['its start, which is part of a NOT title', { query: 'Do This, NOT That' }, true, [1, 4, 5]],
+    ['an apostrophe partial title', { query: "You're NOT Lazy" }, true, [7]],
     ['a minus with the NOT', { query: 'do this NOT -that sales tips' }, false, [2]],
     ['a title with a small "not"', { query: 'sales NOT selling' }, false, [1, 2, 4]],
+    [
+      'capital NOT before another word, not the negated one',
+      { query: 'sales NOT selling buying' },
+      false,
+      [],
+    ],
     [
       'the author, which is no title',
       { query: 'do this NOT that sales tips', searchIn: 'author' },
@@ -366,6 +590,72 @@ describe('a title with NOT in capitals', () => {
       isTitle,
       ids: expected,
     });
+  });
+});
+
+describe('a title with a Unicode dash or lowercase or', () => {
+  const plain = { itunesAuthor: 'Studio', description: 'Notes.' };
+  let dashed: OpenCatalog;
+  beforeAll(async () => {
+    dashed = await openCatalog(afterAll, {
+      shows: [
+        sourceShow({ ...plain, id: 1, title: 'Foo –Bar', popularityScore: 5 }),
+        sourceShow({ ...plain, id: 2, title: 'Foo Notes', description: 'Notes about foo alone.' }),
+        sourceShow({ ...plain, id: 3, title: 'Beekeeping Honey', popularityScore: 6 }),
+        sourceShow({ ...plain, id: 4, title: 'Beekeeping — Honey', popularityScore: 4 }),
+        sourceShow({ ...plain, id: 5, title: 'Beekeeping Weekly', popularityScore: 7 }),
+        sourceShow({ ...plain, id: 6, title: '–Intro Show', popularityScore: 3 }),
+        sourceShow({ ...plain, id: 7, title: 'Trick or Treat Radio', popularityScore: 6 }),
+        sourceShow({ ...plain, id: 8, title: 'Foo –Bar Author', itunesAuthor: 'Foo –Bar' }),
+        sourceShow({ ...plain, id: 9, title: 'Do This, NOT That –Special', popularityScore: 6 }),
+      ],
+    });
+  });
+
+  it('preserves exact-title lookup when a raw show title holds the leading/space-preceded Unicode dash', () => {
+    const found = dashed.search({ query: 'Foo –Bar' });
+    expect(found.unicodeDashTitle).toBe(true);
+    expect(idsOf(found.shows)).toEqual([1, 8]);
+
+    const leading = dashed.search({ query: '–Intro Show', searchIn: 'title' });
+    expect(leading.unicodeDashTitle).toBe(true);
+    expect(idsOf(leading.shows)).toEqual([6]);
+
+    // Combined NOT + Unicode dash in an exact show title preserves both.
+    const combined = dashed.search({ query: 'Do This, NOT That –Special' });
+    expect(combined.isTitle).toBe(true);
+    expect(combined.unicodeDashTitle).toBe(true);
+    expect(idsOf(combined.shows)).toEqual([9]);
+
+    // Author search never overrides Unicode dash exclusions.
+    const author = dashed.search({ query: 'Foo –Bar', searchIn: 'author' });
+    expect(author.unicodeDashTitle).toBeUndefined();
+    expect(idsOf(author.shows)).toEqual([]);
+
+    // ASCII minus disables the override.
+    const withAscii = dashed.search({ query: 'Foo –Bar -notes' });
+    expect(withAscii.unicodeDashTitle).toBeUndefined();
+    expect(idsOf(withAscii.shows)).toEqual([]);
+  });
+
+  it('does not override genuine Unicode dash exclusions when titles lack that leading/space-preceded dash', () => {
+    for (const query of ['beekeeping −honey', 'beekeeping –honey', 'beekeeping —honey']) {
+      const res = dashed.search({ query });
+      expect(res.unicodeDashTitle, query).toBeUndefined();
+      expect(idsOf(res.shows), query).toEqual([5]);
+    }
+  });
+
+  it('marks exactTitle for lowercase or regardless of sort, and not for search_in author', () => {
+    for (const sort of ['best', 'newest_episode', 'recently_added', 'most_recommended'] as const) {
+      const exact = dashed.search({ query: 'trick or treat radio', sort });
+      expect(exact.exactTitle, sort).toBe(true);
+      expect(idsOf(exact.shows), sort).toEqual([7]);
+    }
+    expect(
+      dashed.search({ query: 'trick or treat radio', searchIn: 'author' }).exactTitle,
+    ).toBeUndefined();
+    expect(dashed.search({ query: 'trick or treat' }).exactTitle).toBeUndefined();
   });
 });
 
@@ -639,6 +929,12 @@ describe('a query nobody waits for any more', () => {
       (queries, controls) =>
         queries.search(searchRequest({ query: 'hive honey -a -b', languages: ['fr'] }), controls),
       5,
+    ],
+    [
+      'search with NOT bounded title check',
+      (queries, controls) =>
+        queries.search(searchRequest({ query: 'hive NOT beekeeping' }), controls),
+      3,
     ],
     [
       'read of connected shows',

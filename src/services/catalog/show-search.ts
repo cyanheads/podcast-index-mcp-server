@@ -11,6 +11,8 @@ import {
   fts5All,
   fts5Any,
   fts5String,
+  hasCapitalNotInTitle,
+  hasUnicodeDashInTitle,
   type ParsedQuery,
   toFts5,
 } from '@/services/text/query-parser.js';
@@ -35,7 +37,11 @@ import type { Show } from './show-record.js';
 import type { PageRequest, StoreReader } from './store-reader.js';
 
 /** A title more shows than this share is generic, and naming it does not name a show. */
-const MAX_PINNED_TITLES = 25;
+const MAX_SHARED_TITLES = 25;
+/** At most this many exact-title matches lead page 1 in `sort: 'best'`; the rest stay in normal order. */
+const MAX_PINNED_TITLES = 3;
+/** Candidate ceiling when checking whether a catalog show title holds capital `NOT`. */
+const MAX_NOT_TITLE_CANDIDATES = 100;
 
 /** Apple category names whose words the catalog spells another way. */
 const CATEGORY_WORDS = new Map([
@@ -80,11 +86,15 @@ export interface NoMatch {
 }
 
 export interface SearchResult {
-  /** Set when a show has the query as its title, so that it was searched as `ParsedQuery.asTitle`. */
+  /** Set when `search_in !== 'author'`, the query has a lowercase `or` notice, and an exact title exists. */
+  exactTitle?: true;
+  /** Set when a matching show title holds capital `NOT`, so the query ran as `ParsedQuery.asTitle`. */
   isTitle?: true;
   no_match?: NoMatch;
   shows: Show[];
   total: number;
+  /** Set when a show's exact title holds a leading/space-preceded Unicode dash, so the dash stayed punctuation. */
+  unicodeDashTitle?: true;
 }
 
 export interface SearchControls {
@@ -106,24 +116,66 @@ export class ShowSearch {
    * @throws {McpError} `unknown_filter_value` for a category or language no show has.
    */
   search(request: SearchRequest, controls: SearchControls): SearchResult {
-    const asTitle = request.searchIn === 'author' ? undefined : request.query?.asTitle;
-    if (asTitle && this.#sharing(asTitle.title).some(({ title }) => /\bNOT\b/.test(title))) {
-      return { ...this.search({ ...request, query: asTitle }, controls), isTitle: true };
+    let activeQuery = request.query;
+    let isTitle: true | undefined;
+    let unicodeDashTitle: true | undefined;
+
+    if (activeQuery && request.searchIn !== 'author') {
+      const { notTargets, unicodeDashTargets } = activeQuery;
+      const both = activeQuery.asTitle?.asUnicodeDashTitle;
+      if (
+        both?.title !== undefined &&
+        notTargets &&
+        unicodeDashTargets &&
+        this.#sharing(both.title).some(
+          ({ language, title }) =>
+            hasCapitalNotInTitle(title, notTargets, language ?? undefined) &&
+            hasUnicodeDashInTitle(title, unicodeDashTargets, language ?? undefined),
+        )
+      ) {
+        activeQuery = both;
+        isTitle = true;
+        unicodeDashTitle = true;
+      } else if (activeQuery.asTitle && this.#hasNotTitle(activeQuery, controls)) {
+        activeQuery = activeQuery.asTitle;
+        isTitle = true;
+      } else if (
+        activeQuery.asUnicodeDashTitle?.title !== undefined &&
+        unicodeDashTargets &&
+        this.#hasUnicodeDashTitle(activeQuery.asUnicodeDashTitle.title, unicodeDashTargets)
+      ) {
+        activeQuery = activeQuery.asUnicodeDashTitle;
+        unicodeDashTitle = true;
+      }
     }
-    const constraints = this.#constraints(request);
+
+    const activeRequest: SearchRequest =
+      activeQuery && activeQuery !== request.query ? { ...request, query: activeQuery } : request;
+    const exactTitle =
+      activeRequest.searchIn !== 'author' &&
+      activeQuery?.hasLowercaseOr &&
+      activeQuery.title !== undefined &&
+      this.#sharing(activeQuery.title).length > 0;
+    const flags: Pick<SearchResult, 'exactTitle' | 'isTitle' | 'unicodeDashTitle'> = {
+      ...(exactTitle && { exactTitle: true as const }),
+      ...(isTitle && { isTitle }),
+      ...(unicodeDashTitle && { unicodeDashTitle }),
+    };
+
+    const constraints = this.#constraints(activeRequest);
     const total = this.#count(matchSet(constraints));
     if (total === 0) {
-      const noMatch = this.#explain(request, constraints, controls);
-      return { total, shows: [], ...(noMatch && { no_match: noMatch }) };
+      const noMatch = this.#explain(activeRequest, constraints, controls);
+      return { total, shows: [], ...(noMatch && { no_match: noMatch }), ...flags };
     }
-    if (request.offset >= total) return { total, shows: [] };
+    if (activeRequest.offset >= total) return { total, shows: [], ...flags };
     controls.checkpoint();
     const positions =
-      request.sort === 'best'
-        ? this.#bestPage(request, constraints, total, controls)
-        : this.#sortedPage(constraints, SORT_COLUMNS[request.sort], request);
+      activeRequest.sort === 'best'
+        ? this.#bestPage(activeRequest, constraints, total, controls)
+        : this.#sortedPage(constraints, SORT_COLUMNS[activeRequest.sort], activeRequest);
     controls.checkpoint();
-    return { total, shows: this.#store.shows(positions) };
+    return { total, shows: this.#store.shows(positions), ...flags };
   }
 
   #constraints(request: SearchRequest): Constraint[] {
@@ -303,27 +355,71 @@ export class ShowSearch {
 
   /**
    * Matching shows whose whole title is the query, unless so many shows share that title
-   * that it is generic. The limit counts every show, the filtered ones included.
+   * that it is generic. The generic cutoff counts every catalog show, filtered ones included;
+   * at most the top {@link MAX_PINNED_TITLES} filtered matches are pinned in `pos` order.
    */
   #pinnedTitles({ query, searchIn }: SearchRequest, set: MatchSet): number[] {
     const title = query?.title;
     if (title === undefined || searchIn === 'author') return [];
     const sharing = this.#sharing(title);
-    if (sharing.length > MAX_PINNED_TITLES) return [];
-    return sharing
-      .map(({ pos }) => pos)
-      .filter((pos) => this.#count(set, { from: pos, to: pos }) > 0);
+    if (sharing.length > MAX_SHARED_TITLES) return [];
+    const pinned: number[] = [];
+    for (const { pos } of sharing) {
+      if (this.#count(set, { from: pos, to: pos }) > 0) {
+        pinned.push(pos);
+        if (pinned.length === MAX_PINNED_TITLES) break;
+      }
+    }
+    return pinned;
   }
 
-  /** Shows with this `titleKey`, at most one more than may be pinned. */
-  #sharing(title: string): { pos: number; title: string }[] {
+  /** Shows with this `titleKey`, at most one more than the generic-title cutoff. */
+  #sharing(title: string): { language: string | null; pos: number; title: string }[] {
     return this.#store
-      .all<{ pos: number; title: string }>(
-        'SELECT pos, title FROM show WHERE title_hash = ? ORDER BY pos LIMIT ?',
+      .all<{ language: string | null; pos: number; title: string }>(
+        'SELECT pos, title, language FROM show WHERE title_hash = ? ORDER BY pos LIMIT ?',
         titleHash(title),
-        MAX_PINNED_TITLES + 1,
+        MAX_SHARED_TITLES + 1,
       )
       .filter((show) => titleKey(show.title) === title);
+  }
+
+  /**
+   * Bounded check for a catalog show whose title contains capital `NOT` before the negated word(s)
+   * and matches all remaining terms of `query.asTitle`.
+   */
+  #hasNotTitle(query: ParsedQuery, { checkpoint }: SearchControls): boolean {
+    const { asTitle, notTargets } = query;
+    if (!asTitle || !notTargets || notTargets.length === 0) return false;
+    if (
+      asTitle.title !== undefined &&
+      this.#sharing(asTitle.title).some(({ language, title }) =>
+        hasCapitalNotInTitle(title, notTargets, language ?? undefined),
+      )
+    ) {
+      return true;
+    }
+    checkpoint();
+    const required = [
+      ...notTargets.map((target) => fts5String(`not ${target}`)),
+      ...asTitle.groups.map((group) => fts5Any(group.map(fts5String))),
+    ];
+    const match = `({title} : (${fts5All(required)}))`;
+    const candidates = this.#store.all<{ language: string | null; title: string }>(
+      'SELECT s.title, s.language FROM search CROSS JOIN show s ON s.pos = search.rowid WHERE search MATCH ? ORDER BY search.rowid LIMIT ?',
+      match,
+      MAX_NOT_TITLE_CANDIDATES,
+    );
+    return candidates.some(({ language, title }) =>
+      hasCapitalNotInTitle(title, notTargets, language ?? undefined),
+    );
+  }
+
+  /** Whether an exact-title catalog show holds a leading/space-preceded Unicode dash before each target. */
+  #hasUnicodeDashTitle(title: string, targets: readonly string[]): boolean {
+    return this.#sharing(title).some(({ language, title: rawTitle }) =>
+      hasUnicodeDashInTitle(rawTitle, targets, language ?? undefined),
+    );
   }
 
   /**

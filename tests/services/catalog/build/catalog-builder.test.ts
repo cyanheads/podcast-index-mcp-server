@@ -127,7 +127,7 @@ describe('a build', () => {
     expect(steps).toEqual(BUILD_STEPS);
 
     const pointer = {
-      schema: 2,
+      schema: 3,
       file: expect.stringMatching(/^catalog-2026-12-26-[0-9a-f]{8}\.sqlite$/),
       snapshot_date: '2026-12-26',
       shows: 200,

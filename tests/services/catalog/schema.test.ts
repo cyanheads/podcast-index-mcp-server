@@ -16,6 +16,7 @@ import {
   joinCategories,
   languageTag,
   SCHEMA_VERSION,
+  searchableName,
   showTags,
   splitCategories,
   titleHash,
@@ -109,8 +110,33 @@ describe('a title hash', () => {
     expect(titleHash(title)).toBe(hash);
   });
 
-  it.each(['', '   ', '!!! ???', '🐝', '&'])('is NULL for %j, which nothing can match', (title) => {
-    expect(titleHash(title)).toBeNull();
+  it.each(['', '   ', '!!! ???', '🐝', '&', '%'])(
+    'is NULL for %j, which nothing can match',
+    (title) => {
+      expect(titleHash(title)).toBeNull();
+    },
+  );
+
+  it('matches across %, percent, per cent, Greek accents, and Russian yo, while staying language-independent for &', () => {
+    expect(titleHash('99% Invisible')).toBe(titleHash('99 percent invisible'));
+    expect(titleHash('99% Invisible')).toBe(titleHash('99 per cent invisible'));
+    expect(titleHash('99% Invisible')).not.toBe(titleHash('99 Invisible'));
+    expect(titleHash('Ελλάδα')).toBe(titleHash('ΕΛΛΑΔΑ'));
+    expect(titleHash('Ελλάδα')).toBe(titleHash('Ελλαδα'));
+    expect(titleHash('Чёрный')).toBe(titleHash('Черный'));
+    expect(titleHash('Retrogames & Technik')).toBe(titleHash('Retrogames and Technik'));
+    expect(titleHash('Retrogames & Technik')).not.toBe(titleHash('Retrogames und Technik'));
+  });
+});
+
+describe('searchableName', () => {
+  it('separates localized & and % spellings with the private-use break', () => {
+    expect(searchableName('Retrogames & Technik', 'de-de')).toBe(
+      'retrogames technik \ue000 retrogames and technik \ue000 retrogames und technik',
+    );
+    expect(searchableName('99% Invisible')).toBe(
+      '99 invisible \ue000 99 percent invisible \ue000 99 per cent invisible',
+    );
   });
 });
 
@@ -183,8 +209,8 @@ describe('the tables', () => {
    * What a store is made of. A store on disk is opened only when its version is the server's, so
    * a change here without a higher `SCHEMA_VERSION` has the server misread existing stores.
    */
-  it('are those of version 2', () => {
-    expect(SCHEMA_VERSION).toBe(2);
+  it('are those of version 3', () => {
+    expect(SCHEMA_VERSION).toBe(3);
     const db = openSqlite(':memory:', { readonly: false });
     try {
       db.exec(CREATE_TABLES);

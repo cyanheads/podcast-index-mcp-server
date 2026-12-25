@@ -12,17 +12,24 @@ import {
   fts5All,
   fts5Any,
   fts5String,
+  hasCapitalNotInTitle,
+  hasUnicodeDashInTitle,
   matchesText,
   parseQuery,
   toFts5,
 } from '@/services/text/query-parser.js';
-import { expectCostWithin } from '../../helpers/growth.js';
+import { expectCostWithin, expectLinearCost } from '../../helpers/growth.js';
 import { nameFields, openSearchIndex } from '../../helpers/search-index.js';
 
 const STRAY_OR = 'An OR without a word to match on both sides was ignored.';
 const READ_AND = 'AND was read as the space between words, since all words must match anyway.';
 const READ_NOT =
   'NOT was read as a minus on the term after it. To search for the word, quote it: "NOT".';
+const ALL_CAPS_NOT =
+  'NOT was searched for as a word because the query is all capitals. To leave a word out, put - before it.';
+const READ_UNICODE_DASH =
+  'A dash before a term was read as - to exclude it. To search for the term instead, put a space after the dash or quote it.';
+const LOWERCASE_OR = 'Lowercase "or" was searched for as a word; uppercase OR joins alternatives.';
 const NO_GROUPS =
   'Parentheses do not group words: OR and a minus take only the one word or "quoted phrase" beside them.';
 const NO_WILDCARD =
@@ -47,9 +54,9 @@ describe('parseQuery', () => {
     ['OR joins the terms beside it', 'raw bee OR honey', [['raw'], ['bee', 'honey']]],
     ['ORs chain', 'bee OR wasp OR "paper hornet"', [['bee', 'wasp', 'paper hornet']]],
     [
-      'lowercase or and and are words',
-      'bee or wasp and ant',
-      [['bee'], ['or'], ['wasp'], ['and'], ['ant']],
+      'lowercase and is a word without a notice',
+      'bee and wasp and ant',
+      [['bee'], ['and'], ['wasp'], ['ant']],
     ],
     ['quoted operators are words', '"OR" "AND"', [['or'], ['and']]],
     [
@@ -128,26 +135,184 @@ describe('parseQuery', () => {
     ['in quotes', 'bee "NOT" wasp', [['bee'], ['not'], ['wasp']]],
     ['at the start', 'NOT alone', [['not'], ['alone']]],
     ['at the end', 'why NOT', [['why'], ['not']]],
-    ['in a query of capitals', 'WHY NOT ME', [['why'], ['not'], ['me']]],
+    ['at the start in capitals', 'NOT ALONE', [['not'], ['alone']]],
+    ['at the end in capitals', 'WHY NOT', [['why'], ['not']]],
+    ['quoted in capitals', 'WHY "NOT" ME', [['why'], ['not'], ['me']]],
     ['before nothing but punctuation', 'why NOT !', [['why'], ['not']]],
+    ['before nothing but punctuation in capitals', 'WHY NOT !', [['why'], ['not']]],
     ['after nothing but punctuation', '... NOT me', [['not'], ['me']]],
     ['alone among punctuation', '... NOT !', [['not']]],
   ])('takes NOT %s as a word', (_name, query, groups) => {
     expect(parseQuery(query)).toMatchObject({ groups, excluded: [], rereadings: [] });
   });
 
+  it.each([
+    ['all-caps title', 'WHY NOT ME', [['why'], ['not'], ['me']], []],
+    ['all-caps acronyms', 'NBA NOT WNBA', [['nba'], ['not'], ['wnba']], []],
+    ['all-caps with ASCII minus', 'NBA NOT WNBA -G', [['nba'], ['not'], ['wnba']], ['g']],
+  ])('takes NOT as a word in %s and says why', (_name, query, groups, excluded) => {
+    expect(parseQuery(query)).toMatchObject({ groups, excluded, rereadings: [ALL_CAPS_NOT] });
+  });
+
   it.each<[name: string, query: string, asTitle: string[][] | undefined]>([
     ['plain words', 'do this, NOT that', [['do'], ['this'], ['not'], ['that']]],
     ['two of them', 'I am NOT you NOT me', [['i'], ['am'], ['not'], ['you'], ['me']]],
     ['a word on both sides', 'bee NOT bee', [['bee'], ['not']]],
-    ['an OR', 'read OR NOT read', [['read'], ['or'], ['not']]],
-    ['a phrase', '"It\'s" NOT & late', [['it'], ['s'], ['not'], ['and'], ['late']]],
+    ['an OR', 'read OR NOT read', [['read', 'not'], ['read']]],
+    ['a phrase and &', '"It\'s" NOT & late', [['it s'], ['not'], ['late']]],
+    ['an apostrophe word', "You're NOT Lazy", [['you re'], ['not'], ['lazy']]],
     ['a minus', 'bee -ant NOT wasp', undefined],
+    ['NOT before a minus', 'bee NOT -wasp', undefined],
+    ['NOT before a Unicode dash', 'bee NOT –wasp', undefined],
     ['no NOT', 'bee wasp', undefined],
   ])('keeps the reading of a title for a query with %s, or has none', (_name, query, asTitle) => {
     const read = parseQuery(query);
     expect(read.asTitle?.groups.toSorted()).toEqual(asTitle?.toSorted());
     expect(read.asTitle?.excluded ?? []).toEqual([]);
+  });
+
+  it('keeps other rereadings and the 32-term cap on asTitle', () => {
+    const withExtras = parseQuery('You\'re AND NOT Lazy* "open');
+    expect(withExtras.asTitle).toMatchObject({
+      groups: [['you re'], ['not'], ['lazy'], ['open']],
+      excluded: [],
+      rereadings: [READ_AND, NO_WILDCARD, OPEN_QUOTE],
+    });
+    const withOr = parseQuery('trick or treat NOT radio');
+    expect(withOr.asTitle).toMatchObject({
+      groups: [['trick'], ['or'], ['treat'], ['not'], ['radio']],
+      excluded: [],
+      rereadings: [LOWERCASE_OR],
+      title: 'trick or treat not radio',
+    });
+    const withDash = parseQuery('Do This, NOT That –promo');
+    expect(withDash.asTitle).toMatchObject({
+      groups: [['do'], ['this'], ['not'], ['that']],
+      excluded: ['promo'],
+      rereadings: [READ_UNICODE_DASH],
+    });
+    expect(withDash.asTitle?.title).toBeUndefined();
+    expect(withDash.asTitle?.asUnicodeDashTitle).toMatchObject({
+      groups: [['do'], ['this'], ['not'], ['that'], ['promo']],
+      excluded: [],
+      rereadings: [],
+      title: 'do this not that promo',
+    });
+    // 31 other distinct words + NOT => 32 distinct terms in asTitle (fits cap).
+    const thirtyOne = Array.from({ length: 31 }, (_, i) => `w${i}`);
+    const fits = parseQuery(`${thirtyOne.slice(0, 30).join(' ')} NOT ${thirtyOne[30]}`);
+    expect(fits.asTitle?.groups).toHaveLength(32);
+    // 32 other distinct words + NOT => primary has 32 terms, asTitle would need 33 (omitted).
+    const thirtyTwo = Array.from({ length: 32 }, (_, i) => `w${i}`);
+    const overCap = parseQuery(`${thirtyTwo.slice(0, 31).join(' ')} NOT ${thirtyTwo[31]}`);
+    expect(overCap.groups).toHaveLength(31);
+    expect(overCap.excluded).toEqual(['w31']);
+    expect(overCap.asTitle).toBeUndefined();
+    // 31 other distinct words + & + NOT => & is dropped as punctuation, so asTitle still fits 32.
+    const withAmp = parseQuery(`${thirtyOne.slice(0, 30).join(' ')} & NOT ${thirtyOne[30]}`);
+    expect(withAmp.asTitle?.groups).toHaveLength(32);
+  });
+
+  it.each([
+    ['minus sign (U+2212)', 'beekeeping −honey', [['beekeeping']], ['honey']],
+    ['en dash (U+2013)', 'beekeeping –honey', [['beekeeping']], ['honey']],
+    ['em dash (U+2014)', 'beekeeping —honey', [['beekeeping']], ['honey']],
+    ['hyphen (U+2010)', 'beekeeping \u2010honey', [['beekeeping']], ['honey']],
+    ['non-breaking hyphen (U+2011)', 'beekeeping \u2011honey', [['beekeeping']], ['honey']],
+    ['figure dash (U+2012)', 'beekeeping \u2012honey', [['beekeeping']], ['honey']],
+    ['horizontal bar (U+2015)', 'beekeeping \u2015honey', [['beekeeping']], ['honey']],
+    ['quoted phrase after space', 'beekeeping −"raw honey"', [['beekeeping']], ['raw honey']],
+    ['quoted phrase at start', '−"raw honey" beekeeping', [['beekeeping']], ['raw honey']],
+    ['word at start', '–honey beekeeping', [['beekeeping']], ['honey']],
+    ['only Unicode exclusions', '−wasp –"queen bee"', [], ['wasp', 'queen bee']],
+  ])('excludes with Unicode %s and says so', (_name, query, groups, excluded) => {
+    expect(parseQuery(query)).toMatchObject({ groups, excluded, rereadings: [READ_UNICODE_DASH] });
+  });
+
+  it.each([
+    ['mid-word en dash', 'sci–fi re–entry', [['sci fi'], ['re entry']]],
+    ['mid-word before quote', 'raw–"phrase"', [['raw'], ['phrase']]],
+    ['dash between quotes', '"foo"–"bar"', [['foo'], ['bar']]],
+    ['dash after quote before word', '"foo"–bar', [['foo'], ['bar']]],
+    ['spaced en dash', 'foo – bar', [['foo'], ['bar']]],
+    ['spaced em dash before quote', 'foo — "bar"', [['foo'], ['bar']]],
+    ['non-searchable punctuation target', 'foo –!', [['foo']]],
+    ['empty quoted target', 'foo –""', [['foo']]],
+    ['soft hyphen at word start (U+00AD)', 'beekeeping \u00adhoney', [['beekeeping'], ['honey']]],
+    ['soft hyphen inside word (U+00AD)', 'pod\u00adcast', [['podcast']]],
+    ['quoted dash inside phrase', '"beekeeping –honey"', [['beekeeping honey']]],
+  ])('keeps %s as separator/text with no exclusion or notice', (_name, query, groups) => {
+    expect(parseQuery(query)).toMatchObject({ groups, excluded: [], rereadings: [] });
+  });
+
+  it('combines Unicode dash with unclosed quote and parentheses notices', () => {
+    expect(parseQuery('raw −"bee keeping')).toMatchObject({
+      groups: [['raw']],
+      excluded: ['bee keeping'],
+      rereadings: [READ_UNICODE_DASH, OPEN_QUOTE],
+    });
+    expect(parseQuery('ant −(paper wasp)')).toMatchObject({
+      groups: [['ant'], ['wasp']],
+      excluded: ['paper'],
+      rereadings: [READ_UNICODE_DASH, NO_GROUPS],
+    });
+  });
+
+  it.each([
+    ['two words', 'knitting or crochet', [['knitting'], ['or'], ['crochet']]],
+    [
+      'words with lowercase and',
+      'bee or wasp and ant',
+      [['bee'], ['or'], ['wasp'], ['and'], ['ant']],
+    ],
+    [
+      'quoted phrase before',
+      '"jane goodall" or chimpanzees',
+      [['jane goodall'], ['or'], ['chimpanzees']],
+    ],
+    [
+      'quoted phrase after',
+      'chimpanzees or "jane goodall"',
+      [['chimpanzees'], ['or'], ['jane goodall']],
+    ],
+  ])('keeps lowercase or between %s as a word and says so', (_name, query, groups) => {
+    expect(parseQuery(query)).toMatchObject({
+      groups,
+      excluded: [],
+      hasLowercaseOr: true,
+      rereadings: [LOWERCASE_OR],
+    });
+  });
+
+  it.each([
+    ['at the start', 'or crochet', [['or'], ['crochet']], []],
+    ['at the end', 'knitting or', [['knitting'], ['or']], []],
+    ['in quotes', 'knitting "or" crochet', [['knitting'], ['or'], ['crochet']], []],
+    ['title-cased', 'knitting Or crochet', [['knitting'], ['or'], ['crochet']], []],
+    ['with trailing punctuation', 'knitting or, crochet', [['knitting'], ['or'], ['crochet']], []],
+    ['after punctuation only', 'knitting ! or crochet', [['knitting'], ['or'], ['crochet']], []],
+    ['before punctuation only', 'knitting or ! crochet', [['knitting'], ['or'], ['crochet']], []],
+    ['after uppercase OR', 'knitting OR or crochet', [['knitting', 'or'], ['crochet']], []],
+    ['before uppercase OR', 'knitting or OR crochet', [['knitting'], ['or', 'crochet']], []],
+    ['after -word', '-knitting or crochet', [['or'], ['crochet']], ['knitting']],
+    ['before -word', 'knitting or -crochet', [['knitting'], ['or']], ['crochet']],
+    [
+      'after NOT target',
+      'knitting NOT wasp or crochet',
+      [['knitting'], ['or'], ['crochet']],
+      ['wasp'],
+    ],
+    ['before NOT', 'knitting or NOT crochet', [['knitting'], ['or']], ['crochet']],
+    ['after NOT', 'knitting NOT or crochet', [['knitting'], ['crochet']], ['or']],
+    ['after AND', 'knitting AND or crochet', [['knitting'], ['or'], ['crochet']], []],
+    ['before AND', 'knitting or AND crochet', [['knitting'], ['or'], ['crochet']], []],
+    ['after Unicode dash exclusion', '−knitting or crochet', [['or'], ['crochet']], ['knitting']],
+    ['before Unicode dash exclusion', 'knitting or −crochet', [['knitting'], ['or']], ['crochet']],
+  ])('does not emit lowercase or notice when %s: %s', (_name, query, groups, excluded) => {
+    const parsed = parseQuery(query);
+    expect(parsed).toMatchObject({ groups, excluded });
+    expect(parsed.rereadings).not.toContain(LOWERCASE_OR);
+    expect(parsed.hasLowercaseOr).toBeUndefined();
   });
 
   it.each([
@@ -235,6 +400,10 @@ describe('parseQuery', () => {
     ['the word for it', 'war and peace', 'war and peace'],
     ['the operator for it', 'War AND Peace', 'war and peace'],
     ['a letter with no accent to lose', 'ŁÓDŹ', 'lodz'],
+    ['a number with %', '99% Invisible', '99 percent invisible'],
+    ['a number with per cent', '99 Per Cent Invisible', '99 percent invisible'],
+    ['Greek capitals without accents', 'ΕΛΛΑΔΑ', 'ελλαδα'],
+    ['Russian yo', 'Чёрный', 'черный'],
     ['two phrases', '"hive hour" "queen bee"', undefined],
     ['a phrase and a word', '"hive hour" bee', undefined],
     ['alternatives', 'hive OR hour', undefined],
@@ -369,7 +538,18 @@ describe('matching', () => {
     ['Cyrillic', 'ЙОГА', 'Йога для всех', true],
     ['Cyrillic without the breve', 'иога', 'Йога для всех', false],
     ['Greek with a final sigma', 'ΛΌΓΟΣ', 'ο λόγος', true],
-    ['Greek without its accent', 'λογος', 'ο λόγος', false],
+    ['Greek without its accent', 'λογος', 'ο λόγος', true],
+    ['Greek capitals without accents', 'ΕΛΛΑΔΑ', 'Ελλάδα', true],
+    [
+      'Greek dialytika and polytonic marks',
+      'μαιου αγαθος τη α ρυθμος',
+      'Μαΐου ἀγαθός τῇ ᾼ ῥυθμός',
+      true,
+    ],
+    ['Russian yo typed as ye', 'Черный', 'Чёрный', true],
+    ['Russian ye typed as yo', 'Чёрный', 'Черный', true],
+    ['Ukrainian yi stays distinct from i', 'іжак', 'їжак', false],
+    ['Belarusian short u stays distinct from u', 'урад', 'ўрад', false],
     ['Arabic without vowel marks', 'محمد', 'مُحَمَّد', true],
     ['Arabic with vowel marks', 'مُحَمَّد', 'قصة محمد', true],
     ['Arabic with a dash made of tatweel', 'الحلقة ـ المقدمة', 'الحلقة ـ المقدمة', true],
@@ -413,10 +593,54 @@ describe('matching', () => {
     ['a phrase with one of two typed otherwise', '"a and b & c"', 'A & B and C', false],
     ['a word that only begins with it', 'and', 'Andy & Bo’s', true],
     ['a word it is only a part of', 'and', 'Andy Bo', false],
+    ['number% typed as percent', '"99 percent invisible"', '99% Invisible', true],
+    ['number% typed as per cent', '"99 per cent invisible"', '99% Invisible', true],
+    ['number% with space', '"100 percent realtalk"', '100 % Realtalk', true],
+    ['number% with decimal', '"0 5 percent"', '0.5%', true],
+    ['number% without trailing space', '"99 percent invisible"', '99%Invisible', true],
+    ['full-width number%', '"99 percent"', '９９％', true],
+    ['% after letters stays literal', 'mp3 percent', 'mp3%', false],
+    ['excluded percent leaves out % names', 'invisible -percent', '99% Invisible', false],
   ])('finds a name by %s, or not: %s', (_name, query, name, expected) => {
     const parsed = parseQuery(query);
     expect(index.matchesName(parsed, name), 'SQLite').toBe(expected);
     expect(matchesText(parsed, nameFields(name)), 'the in-memory matcher').toBe(expected);
+  });
+
+  it.each([
+    ['German & as und', '"retrogames und technik"', 'Retrogames & Technik', 'de', true],
+    ['German & as and', '"retrogames and technik"', 'Retrogames & Technik', 'de-de', true],
+    ['German & excluded by -und', 'retrogames -und', 'Retrogames & Technik', 'de', false],
+    ['Spanish & as y', '"cafe y te"', 'Café & Té', 'es-mx', true],
+    ['Spanish & as e', '"cafe e te"', 'Café & Té', 'es-mx', true],
+    [
+      'Norwegian & as og',
+      '"borsmorgen og okonominyhetene"',
+      'Børsmorgen & Økonominyhetene',
+      'nb-no',
+      true,
+    ],
+    ['Dutch & as en', '"brood en kaas"', 'Brood & Kaas', 'nl', true],
+    ['Swedish & as och', '"kaffe och kaka"', 'Kaffe & Kaka', 'sv', true],
+    ['French & as et', '"creme et croissants"', 'Café Crème & Croissants', 'fr-fr', true],
+    [
+      'unmapped language does not expand und',
+      '"retrogames und technik"',
+      'Retrogames & Technik',
+      'en',
+      false,
+    ],
+    [
+      'combined de & + %',
+      '"mc bogy und b lash 100 percent realtalk"',
+      'MC Bogy & B-Lash - 100% Realtalk',
+      'de',
+      true,
+    ],
+  ])('agrees with SQLite on localized &: %s', (_name, query, name, language, expected) => {
+    const parsed = parseQuery(query);
+    expect(index.matchesName(parsed, name, language), 'SQLite').toBe(expected);
+    expect(matchesText(parsed, nameFields(name, language)), 'the in-memory matcher').toBe(expected);
   });
 });
 
@@ -446,5 +670,54 @@ describe('firstTerm', () => {
     const present = ['улей', 'пчела', 'улей пчела'];
     const run = () => expect(firstTerm(foldText(text), present)).toBe(text.length - 10);
     expectCostWithin(6, run, () => foldText(text));
+  });
+});
+
+describe('title scanners', () => {
+  it.each<[string, string, string[], boolean]>([
+    ['exact capital NOT before target', 'Do This, NOT That: Sales Tips', ['that'], true],
+    ['punctuation between NOT and target', 'Do This, NOT: That', ['that'], true],
+    ['apostrophe spelling after NOT', "Do This, NOT It's Late", ['its'], true],
+    ['multiple NOT targets', 'I am NOT you NOT me', ['you', 'me'], true],
+    ['lowercase not', 'Do This, not That', ['that'], false],
+    ['title-case Not', 'Do This, Not That', ['that'], false],
+    ['NOT inside another word', 'KNOT That', ['that'], false],
+    ['capital NOT before different word', 'Sales not Selling, NOT Buying', ['selling'], false],
+    ['truncation guard on long word', `NOT ${'a'.repeat(500)}`, ['a'.repeat(128)], false],
+  ])('hasCapitalNotInTitle: %s', (_name, title, targets, expected) => {
+    expect(hasCapitalNotInTitle(title, targets)).toBe(expected);
+  });
+
+  it.each<[string, string, string[], boolean]>([
+    ['space-preceded en dash', 'Foo –Bar', ['bar'], true],
+    ['leading en dash', '–Intro Show', ['intro'], true],
+    ['leading quoted phrase', 'Foo −"Bar Baz"', ['bar baz'], true],
+    ['spaced dash', 'Foo – Bar', ['bar'], false],
+    ['mid-word dash', 'Foo–Bar', ['bar'], false],
+    ['non-searchable punctuation after dash', 'Foo –! Bar', ['bar'], false],
+    ['ASCII hyphen', 'Foo -Bar', ['bar'], false],
+    ['plain title without dash', 'Beekeeping Honey', ['honey'], false],
+  ])('hasUnicodeDashInTitle: %s', (_name, title, targets, expected) => {
+    expect(hasUnicodeDashInTitle(title, targets)).toBe(expected);
+  });
+
+  it.each<[string, (n: number) => string]>([
+    ['repeated NOT x', (n) => 'NOT x '.repeat(n)],
+    ['repeated NOT', (n) => 'NOT '.repeat(n)],
+    ['NOT followed by punctuation run', (n) => `NOT ${'!'.repeat(n)}`],
+    ['section-sign lines', (n) => `${'§1 x'.repeat(n)}\ny`],
+    ['CRLF whitespace', (n) => '  \r\n'.repeat(n)],
+  ])('hasCapitalNotInTitle stays linear on %s', (_name, make) => {
+    expectLinearCost(make, (text) => hasCapitalNotInTitle(text, ['target']), 50);
+  });
+
+  it.each<[string, (n: number) => string]>([
+    ['repeated Unicode dash word', (n) => ' –x'.repeat(n)],
+    ['repeated Unicode dashes', (n) => '–'.repeat(n)],
+    ['spaced Unicode dashes', (n) => ' – '.repeat(n)],
+    ['section-sign lines', (n) => `${'§1 x'.repeat(n)}\ny`],
+    ['CRLF whitespace', (n) => '  \r\n'.repeat(n)],
+  ])('hasUnicodeDashInTitle stays linear on %s', (_name, make) => {
+    expectLinearCost(make, (text) => hasUnicodeDashInTitle(text, ['target']), 50);
   });
 });

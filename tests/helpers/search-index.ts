@@ -13,15 +13,15 @@ const tokenizer = /tokenize="[^"]+"/.exec(CREATE_TABLES)?.[0];
 if (!tokenizer) throw new Error('The catalog schema names no tokenizer.');
 
 /** A name as the in-memory matcher takes it: a field for each spelling the catalog holds. */
-export const nameFields = (name: string) =>
-  nameSpellings(name).map((spelling) => ({ text: ` ${spelling} ` }));
+export const nameFields = (name: string, language?: string) =>
+  nameSpellings(name, language).map((spelling) => ({ text: ` ${spelling} ` }));
 
 export interface SearchIndex {
   close(): void;
   /** Whether SQLite finds a text with these fields for the query. */
   matches(query: ParsedQuery, fields: readonly [string, string]): boolean;
   /** Whether SQLite finds a title or a person's name for the query, held as the catalog holds it. */
-  matchesName(query: ParsedQuery, name: string): boolean;
+  matchesName(query: ParsedQuery, name: string, language?: string): boolean;
   /** The tokens SQLite stores for a text, in order. */
   tokensOf(text: string): string[];
 }
@@ -50,8 +50,8 @@ export function openSearchIndex(): SearchIndex {
       store(normalizeText(a), normalizeText(b));
       return isFound(query);
     },
-    matchesName(query, name) {
-      store(searchableName(name), '');
+    matchesName(query, name, language) {
+      store(searchableName(name, language), '');
       return isFound(query);
     },
     tokensOf(text) {

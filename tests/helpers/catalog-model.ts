@@ -51,6 +51,7 @@ export interface ModelRow {
 
 const DAY = 86_400;
 const SHARED_TITLE_LIMIT = 25;
+const MAX_PINNED_TITLES = 3;
 
 export const dayOf = (seconds: number) => new Date(seconds * 1_000).toISOString().slice(0, 10);
 
@@ -63,33 +64,75 @@ const TYPED: Record<string, string> = {
 /** Text as ` word word `, so that a term is a substring. */
 export function wordsOf(text: string | null): string {
   const plain = (text ?? '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFKC')
     .toLowerCase()
+    .replaceAll('ς', 'σ')
+    .normalize('NFC')
+    .replaceAll('ё', 'е')
+    .normalize('NFD')
+    .replace(/([\p{Script=Latin}\p{Script=Greek}])[\u0300-\u036f]+/gu, '$1')
+    .normalize('NFC')
     .replace(/[łøđðıəßæœþ]/g, (letter) => TYPED[letter] ?? letter)
     .replace(/[ʻʼ]/g, ' ');
   return ` ${(plain.match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).join(' ')} `;
 }
 
-/** A title as whole titles are compared: `&` is the word "and". */
-const titleWordsOf = (title: string | null) => wordsOf((title ?? '').replaceAll('&', ' and '));
+/** A title as whole titles are compared: `&` is "and" and `<number>%` / `<number> per cent` is `<number> percent`. */
+const titleWordsOf = (title: string | null) =>
+  wordsOf(
+    (title ?? '')
+      .normalize('NFKC')
+      .replaceAll('&', ' and ')
+      .replace(/(?<![\p{L}\p{N}\p{M}])(\p{Nd}+)\s*%/gu, '$1 percent '),
+  ).replace(/ (\p{Nd}+) per cent(?= )/gu, ' $1 percent');
+
+const LOCAL_CONJUNCTIONS: Readonly<Record<string, readonly string[]>> = {
+  da: ['og'],
+  de: ['und'],
+  es: ['y', 'e'],
+  fr: ['et'],
+  it: ['e'],
+  nb: ['og'],
+  nl: ['en'],
+  nn: ['og'],
+  no: ['og'],
+  pt: ['e'],
+  sv: ['och'],
+};
 
 /**
- * A title or author as published, and as somebody types it who writes "and" for its `&`, leaves
- * both out, or leaves its apostrophes out. An elision such as `d'une` stays: nobody writes `dune`
- * for it.
+ * A title or author as published, and as somebody types it who writes "and" (or the show's language
+ * word) for `&`, leaves both out, writes "percent"/"per cent" for `<number>%`, or leaves apostrophes
+ * out. An elision such as `d'une` stays: nobody writes `dune` for it.
  */
-function spellingsOf(name: string | null): string[] {
+function spellingsOf(name: string | null, language?: string): string[] {
   const joined = (name ?? '').replace(
     /([\p{L}\p{N}]+)['’ʻʼ](?=(\p{L}))/gu,
     (written, before: string, next: string) =>
       /^(?:[cdjlmnst]|qu)$/i.test(before) && /[aeiouyh]/i.test(next) ? written : before,
   );
-  return [name, joined].flatMap((text) => [
-    wordsOf(text),
-    titleWordsOf(text),
-    titleWordsOf(text).replace(/ and(?= )/g, ''),
-  ]);
+  const base = /[\p{L}\p{M}]+/u.exec(language ?? '')?.[0]?.toLowerCase() ?? '';
+  const localized = LOCAL_CONJUNCTIONS[base] ?? [];
+  const percent = /(?<![\p{L}\p{N}\p{M}])(\p{Nd}+)\s*%/gu;
+  return [name ?? '', joined].flatMap((raw) => {
+    const unified = raw.normalize('NFKC');
+    const withPercent = unified.replace(percent, '$1 percent ');
+    const forms =
+      withPercent !== unified
+        ? [unified, withPercent, unified.replace(percent, '$1 per cent ')]
+        : [unified];
+    return forms.flatMap((form) => {
+      const withAnd = wordsOf(form.replaceAll('&', ' and '));
+      return [
+        wordsOf(form),
+        withAnd,
+        withAnd.replace(/ and(?= )/g, ''),
+        ...(form.includes('&')
+          ? localized.map((word) => wordsOf(form.replaceAll('&', ` ${word} `)))
+          : []),
+      ];
+    });
+  });
 }
 
 /** The character references that the made-up names are written with, beside the numbered ones. */
@@ -230,8 +273,8 @@ export class CatalogModel {
   search({ keeps = () => true, searchIn = 'all', sort = 'best', terms = {} }: ModelSearch) {
     const { all = [], none = [], title } = terms;
     const fieldsOf = ({ show, source }: ModelRow, among: SearchField | 'names') => {
-      const names = spellingsOf(show.title ?? null);
-      const authors = spellingsOf(show.author ?? null);
+      const names = spellingsOf(show.title ?? null, show.language);
+      const authors = spellingsOf(show.author ?? null, show.language);
       return {
         all: [...names, ...authors, wordsOf(source.description)],
         author: authors,
@@ -266,7 +309,11 @@ export class CatalogModel {
     };
     for (const row of matches) {
       const isNamed = searchIn !== 'all' || hasAll(fieldsOf(row, 'names'));
-      lists[pins && isTitled(row) ? 'pinned' : isNamed ? 'named' : 'other'].push(row);
+      if (pins && isTitled(row) && lists.pinned.length < MAX_PINNED_TITLES) {
+        lists.pinned.push(row);
+      } else {
+        lists[isNamed ? 'named' : 'other'].push(row);
+      }
     }
     const { named, other, pinned } = lists;
     const turns = Array.from({ length: Math.max(named.length, other.length) }, (_, turn) => [

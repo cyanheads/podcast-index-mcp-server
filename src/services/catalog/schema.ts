@@ -18,7 +18,7 @@ import {
  * Raise on any change to the tables, the tags, a function below, or the text folding and language
  * normalizing they rest on (`services/text/`): a store of another version is not opened.
  */
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 /** Tables only. {@link CREATE_INDEXES} follows once the rows are in. */
 export const CREATE_TABLES = `
@@ -93,8 +93,8 @@ const SPELLING_BREAK = '\u{e000}';
  * The `title` or `author` column of `search`: a name in every spelling people search for, the one as
  * written first. `It's` is held as `it s` and `its`, and `Bees & Wax` as `bees wax` and `bees and wax`.
  */
-export function searchableName(name: string): string {
-  return nameSpellings(name).join(` ${SPELLING_BREAK} `);
+export function searchableName(name: string, language?: string | null): string {
+  return nameSpellings(name, language).join(` ${SPELLING_BREAK} `);
 }
 
 /** On every show, so an expression of only exclusions has something to exclude from. */

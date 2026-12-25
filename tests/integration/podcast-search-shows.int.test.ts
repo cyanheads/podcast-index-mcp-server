@@ -159,18 +159,99 @@ it('finds a title typed without its apostrophe, and gives it as published', asyn
   }
 });
 
-it('takes NOT as a word when a show has the query as its title, and says how it was read', async () => {
+it('takes NOT as a word when a show title holds capital NOT, and says how it was read', async () => {
   const title = 'Do This, NOT That: Sales Tips';
-  await serveCatalog({ shows: [sourceShow({ id: 7_003, title }), SHOWS.hiveHour] });
+  const marketing = 'Do This, NOT That: Marketing Tips with Jay Schwedelson';
+  await serveCatalog({
+    shows: [
+      sourceShow({ id: 7_003, title }),
+      sourceShow({ id: 7_004, title: marketing }),
+      SHOWS.hiveHour,
+    ],
+  });
 
   const whole = await search({ query: title });
   expect(whole.structured).toMatchObject({ total: 1, shows: [{ feed_id: 7_003 }] });
   expect(whole.structured.notice).toBe(
-    'A show has exactly this title, so NOT was searched for as a word. To leave a word out, put a minus before it.',
+    'A matching show title contains NOT, so NOT was searched for as a word. To leave a word out, put - before it.',
   );
-  const start = await search({ query: 'Do This, NOT That' });
-  expect(start.structured).toMatchObject({ total: 0, shows: [] });
-  expect(start.structured.notice).toMatch(/^NOT was read as a minus on the term after it\. /);
+  expect(readSearch(blocksOf(whole))).toEqual(whole.structured);
+
+  const partial = await search({ query: 'Do This, NOT That Marketing Tips' });
+  expect(partial.structured).toMatchObject({ total: 1, shows: [{ feed_id: 7_004 }] });
+  expect(partial.structured.notice).toBe(
+    'A matching show title contains NOT, so NOT was searched for as a word. To leave a word out, put - before it.',
+  );
+
+  // Genuine exclusion with no capital-NOT show title still excludes.
+  const excluded = await search({ query: 'beekeeping NOT honey' });
+  expect(excluded.structured.notice).toMatch(/^NOT was read as a minus on the term after it\. /);
+
+  // All-caps query keeps NOT as a word and says why.
+  const allCaps = await search({ query: 'NBA NOT WNBA' });
+  expect(allCaps.structured.notice).toMatch(
+    /^NOT was searched for as a word because the query is all capitals\. To leave a word out, put - before it\./,
+  );
+  expect(readSearch(blocksOf(allCaps))).toEqual(allCaps.structured);
+});
+
+it('handles Unicode dash exclusions, exact dashed show titles, and lowercase or notices', async () => {
+  await serveCatalog({
+    shows: [
+      sourceShow({ id: 7_101, title: 'Beekeeping Weekly', description: 'Hives and bees.' }),
+      sourceShow({ id: 7_102, title: 'Beekeeping Honey', description: 'Raw honey.' }),
+      sourceShow({ id: 7_103, title: 'Foo –Bar', description: 'Dashed title.' }),
+      sourceShow({ id: 7_104, title: 'Trick or Treat Radio', description: 'Halloween.' }),
+      ...Array.from({ length: 26 }, (_, i) =>
+        sourceShow({ id: 7_200 + i, title: 'Knitting or Crochet', description: 'Yarn.' }),
+      ),
+    ],
+  });
+
+  const excluded = await search({ query: 'beekeeping −honey' });
+  expect(idsOf(excluded.structured.shows)).toEqual([7_101]);
+  expect(excluded.structured.notice).toBe(
+    'A dash before a term was read as - to exclude it. To search for the term instead, put a space after the dash or quote it.',
+  );
+  expect(readSearch(blocksOf(excluded))).toEqual(excluded.structured);
+
+  const dashedTitle = await search({ query: 'Foo –Bar' });
+  expect(idsOf(dashedTitle.structured.shows)).toEqual([7_103]);
+  expect(dashedTitle.structured.notice).toBe(
+    'A show has this title, so the dash was searched as punctuation instead of an exclusion. To leave a word out, put - before it.',
+  );
+  expect(readSearch(blocksOf(dashedTitle))).toEqual(dashedTitle.structured);
+
+  // Lowercase or emits notice when no exact title matches.
+  const looseOr = await search({ query: 'trick or treat' });
+  expect(idsOf(looseOr.structured.shows)).toEqual([7_104]);
+  expect(looseOr.structured.notice).toBe(
+    'Lowercase "or" was searched for as a word; uppercase OR joins alternatives.',
+  );
+
+  // Exact show title suppresses ONLY the lowercase-or notice, regardless of sort or >25 generic cutoff.
+  const exactOr = await search({ query: 'trick or treat radio', sort: 'newest_episode' });
+  expect(idsOf(exactOr.structured.shows)).toEqual([7_104]);
+  expect(exactOr.structured.notice).toBeUndefined();
+
+  const genericOr = await search({ query: 'knitting or crochet' });
+  expect(genericOr.structured.total).toBe(26);
+  expect(genericOr.structured.notice).toBeUndefined();
+
+  // Other rereadings stay when lowercase-or is suppressed.
+  const exactOrWithStar = await search({ query: 'trick or treat radio*' });
+  expect(exactOrWithStar.structured.notice).toBe(
+    'A * is not a wildcard: join the forms of a word with OR, or give each its own minus.',
+  );
+
+  // search_in: 'author' does NOT suppress lowercase-or.
+  const authorOr = await search({ query: 'trick or treat radio', search_in: 'author' });
+  expect(authorOr.structured.notice).toMatch(/^Lowercase "or" was searched for as a word;/);
+
+  // Offset past end on exact lowercase-or title still suppresses ONLY lowercase-or while keeping past-end notice.
+  const pastEndOr = await search({ query: 'trick or treat radio', offset: 50 });
+  expect(pastEndOr.structured.notice).toMatch(/^Offset 50 is past the last of 1 matching show\./);
+  expect(pastEndOr.structured.notice).not.toContain('Lowercase "or"');
 });
 
 it('flags the later of two feeds as the copy, and not the one that was listed first', async () => {

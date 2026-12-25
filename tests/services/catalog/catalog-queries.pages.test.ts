@@ -237,17 +237,46 @@ describe('a title that many shows share', () => {
     ...titled(25, 2_001, 'Radio Hour'),
     ...titled(26, 2_101, 'Podcast'),
     sourceShow({ id: 2_201, description: 'The best radio hour podcast.', popularityScore: 9 }),
+    sourceShow({ id: 2_202, title: 'The Radio Hour Experience', popularityScore: 9 }),
   ];
   let catalog: OpenCatalog;
   beforeAll(async () => {
     catalog = await openCatalog(afterAll, { shows, recommendations: [{ feedId: 1, sources: [] }] });
   });
 
-  it('is pinned for 25 shows', () => {
+  it('pins at most the top 3 exact titles for 25 shared shows, letting top subject shows rise to place 4', () => {
+    const expected = catalog.model.search({
+      terms: { all: [['radio'], ['hour']], title: 'radio hour' },
+    });
     const found = catalog.searchIds({ query: 'radio hour' });
-    expect(found).toHaveLength(26);
-    expect(found.at(0)).toBe(2_025);
-    expect(found.at(-1)).toBe(2_201);
+    expect(found).toHaveLength(27);
+    expect(found).toEqual(expected);
+    // Top 3 exact titles lead in pos order, then top subject show (title match) at place 4,
+    // alternating with top description match at place 5, with remaining 22 exact titles unpinned.
+    expect(found.slice(0, 5)).toEqual([2_025, 2_024, 2_023, 2_202, 2_201]);
+    expect(new Set(found).size).toBe(27);
+    // Duplicate-free paging across offsets and limits.
+    for (const limit of [1, 2, 3, 4, 7, 10]) {
+      const seen: number[] = [];
+      for (let offset = 0; offset <= found.length + 1; offset += limit) {
+        expectPage(catalog, { query: 'radio hour', limit, offset }, expected);
+        seen.push(...catalog.searchIds({ query: 'radio hour', limit, offset }));
+      }
+      expect(seen).toEqual(expected);
+    }
+  });
+
+  it('still pins up to 3 filtered exact titles when filters remove higher-ranked ones', () => {
+    const expected = catalog.model.search({
+      keeps: ({ show }) => !show.explicit,
+      terms: { all: [['radio'], ['hour']], title: 'radio hour' },
+    });
+    expectPage(
+      catalog,
+      { query: 'radio hour', excludeExplicit: true, limit: 50, offset: 0 },
+      expected,
+    );
+    expect(expected.slice(0, 4)).toEqual([2_025, 2_024, 2_023, 2_202]);
   });
 
   it('is generic for 26, so a show that only mentions it has the second place', () => {

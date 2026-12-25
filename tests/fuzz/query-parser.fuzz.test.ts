@@ -61,8 +61,26 @@ const queryOf = (words: fc.Arbitrary<string>) =>
         { weight: 6, arbitrary: words },
         { weight: 2, arbitrary: fc.tuple(words, words).map((pair) => `"${pair.join(' ')}"`) },
         { weight: 2, arbitrary: words.map((one) => `-${one}`) },
+        { weight: 1, arbitrary: words.map((one) => `−${one}`) },
+        { weight: 1, arbitrary: words.map((one) => `–${one}`) },
         { weight: 3, arbitrary: fc.constant('OR') },
-        { weight: 1, arbitrary: fc.constantFrom('AND', 'NEAR', '"', '-', '*', 'a:b', '^', '(') },
+        {
+          weight: 1,
+          arbitrary: fc.constantFrom(
+            'AND',
+            'NOT',
+            'or',
+            'NEAR',
+            '"',
+            '-',
+            '–',
+            '\u00ad',
+            '*',
+            'a:b',
+            '^',
+            '(',
+          ),
+        },
       ),
       { minLength: 1, maxLength: 5 },
     )
@@ -159,9 +177,20 @@ describe('random queries', () => {
         const terms = parsed(written);
         if (!terms) return;
         const whole = foldText(written);
-        for (const term of [...terms.groups.flat(), ...terms.excluded]) {
-          expect(foldKey(term)).toBe(term);
-          expect(firstTerm(whole, [term]), `${term} in ${written}`).toBeDefined();
+        for (const variant of [
+          terms,
+          terms.asTitle,
+          terms.asUnicodeDashTitle,
+          terms.asTitle?.asUnicodeDashTitle,
+        ]) {
+          if (!variant) continue;
+          const allTerms = new Set([...variant.groups.flat(), ...variant.excluded]);
+          expect(allTerms.size).toBeLessThanOrEqual(32);
+          for (const term of allTerms) {
+            expect(foldKey(term)).toBe(term);
+            expect(firstTerm(whole, [term]), `${term} in ${written}`).toBeDefined();
+          }
+          expect(() => index.matches(variant, [written, ''])).not.toThrow();
         }
       }),
       { numRuns: 500, seed },

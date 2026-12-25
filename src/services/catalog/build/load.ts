@@ -391,8 +391,8 @@ function loadShows(
     );
     insertText.run(
       pos,
-      searchableName(title),
-      searchableName(author),
+      searchableName(title, language),
+      searchableName(author, language),
       normalizeText(description),
       showTags({ categories, language, explicit: row.explicit > 0 }),
     );

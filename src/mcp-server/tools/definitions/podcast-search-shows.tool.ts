@@ -9,7 +9,7 @@ import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import type { NoMatch } from '@/services/catalog/show-search.js';
 import { displayTerm } from '@/services/text/normalize.js';
-import { type ParsedQuery, parseQuery } from '@/services/text/query-parser.js';
+import { LOWERCASE_OR_NOTICE, type ParsedQuery, parseQuery } from '@/services/text/query-parser.js';
 import { parseDateInput, readDateInput } from '../date-input.js';
 import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
 import {
@@ -25,6 +25,10 @@ import {
 
 const NAME = 'podcast_search_shows';
 const MAX_LIMIT = 750;
+const SHOW_NOT_AS_WORD =
+  'A matching show title contains NOT, so NOT was searched for as a word. To leave a word out, put - before it.';
+const SHOW_DASH_AS_TITLE =
+  'A show has this title, so the dash was searched as punctuation instead of an exclusion. To leave a word out, put - before it.';
 
 const FIELD_NAMES = {
   all: 'title, author or description',
@@ -289,12 +293,18 @@ export const podcastSearchShows = tool(NAME, {
       ctx.signal,
     );
     const { shows, total, no_match: noMatch } = result;
-    const readAs = result.isTitle ? query?.asTitle : query;
+    let readAs = result.isTitle ? query?.asTitle : query;
+    if (result.unicodeDashTitle) readAs = readAs?.asUnicodeDashTitle;
     ctx.log.info('Searched the podcast catalog', { total, returned: shows.length, sort, offset });
 
+    const rereadings = (readAs?.rereadings ?? []).filter(
+      (line) => !(result.exactTitle && line === LOWERCASE_OR_NOTICE),
+    );
     const next = offset + shows.length;
     const notice = joinNotices([
-      ...(readAs?.rereadings ?? []),
+      ...(result.isTitle ? [SHOW_NOT_AS_WORD] : []),
+      ...(result.unicodeDashTitle ? [SHOW_DASH_AS_TITLE] : []),
+      ...rereadings,
       limitNotice,
       pastSnapshotNotice(
         { published_since: publishedSince, added_since: addedSince },

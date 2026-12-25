@@ -209,7 +209,7 @@ describe('publishStore', () => {
     copyFileSync(goodStore, second);
     const pointer = publishStore(dataDir, second, store);
     expect(pointer).toEqual({
-      schema: 2,
+      schema: 3,
       file: expect.stringMatching(/^catalog-2026-12-19-[0-9a-f]{8}\.sqlite$/),
       snapshot_date: '2026-12-19',
       shows: 200,

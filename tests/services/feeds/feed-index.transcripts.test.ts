@@ -287,6 +287,30 @@ describe('a match', () => {
       [3, 110],
     ]);
   });
+
+  it('folds Greek accents and Russian yo, while keeping transcripts literal for %', () => {
+    const multi = vtt(
+      [0, 20, 'Ana: Ελλάδα και Μαΐου.'],
+      [20, 40, 'Ana: ἀγαθός τῇ ᾼ ῥυθμός.'],
+      [40, 60, 'Bo: Чёрный мёд и 99% невидимый.'],
+      [60, 80, 'Ana: Йод и їжак і ўрад.'],
+    );
+    for (const query of ['Ελλάδα', 'ΕΛΛΑΔΑ', 'Ελλαδα', 'Ελλα\u0301δα', 'Μαιου']) {
+      expect(at(multi, query), query).toEqual([[0, 0]]);
+    }
+    for (const query of ['αγαθος', 'τη', 'α', 'ρυθμος']) {
+      expect(at(multi, query), query).toEqual([[0, 20]]);
+    }
+    for (const query of ['Чёрный', 'Черный', 'ЧЁРНЫЙ', 'ме\u0308д', 'мед']) {
+      expect(at(multi, query), query).toEqual([[1, 40]]);
+    }
+    expect(at(multi, 'иод')).toEqual([]);
+    expect(at(multi, 'іжак')).toEqual([]);
+    expect(at(multi, 'урад')).toEqual([]);
+    // Transcripts match % as written: "percent" does not match "99%".
+    expect(at(multi, '99 невидимый')).toEqual([[1, 40]]);
+    expect(at(multi, '99 percent')).toEqual([]);
+  });
 });
 
 describe('more matches than asked for', () => {

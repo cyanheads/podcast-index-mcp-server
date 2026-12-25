@@ -720,7 +720,7 @@ describe('the text index', () => {
       expect(published(`${pos} author`)).toBe(foldKey(show.itunesAuthor ?? ''));
     }
     expect(words.get(`${stored(SHOWS.latin).pos} title`)?.join(' ')).toBe(
-      'cafe creme croissants \ue000 cafe creme and croissants',
+      'cafe creme croissants \ue000 cafe creme and croissants \ue000 cafe creme et croissants',
     );
     expect(words.get(`${stored(SHOWS.latin).pos} author`)).toEqual(['atelier', 'brulee']);
   });
@@ -800,7 +800,7 @@ describe('the finished file', () => {
   it('says what it is', () => {
     const meta = db.prepare('SELECT key, value FROM meta ORDER BY key').all<object>();
     expect(meta.map((row) => ({ ...row }))).toEqual([
-      { key: 'schema', value: '2' },
+      { key: 'schema', value: '3' },
       { key: 'shows', value: '200' },
       { key: 'snapshot_date', value: '2026-12-19' },
     ]);
