@@ -29,88 +29,104 @@
 
 ## Overview
 
-4.8 million podcasts from the [Podcast Index](https://podcastindex.org) catalog, with episodes, show notes, chapters, and transcripts read live from each show's own RSS feed. Find a show by topic, title, or host, search its episodes for a subject or a guest, and find where something was said, with the time and the source file to cite. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above, with no account or API key. Ships the `podcast-index-guide` agent skill (`skill://podcast-index-guide/SKILL.md`), which MCP clients read for choosing among same-titled shows, finding guest appearances, quoting with a speaker and a time, and telling a real miss from an unread feed.
+4.8 million podcasts from the open [Podcast Index](https://podcastindex.org) catalog, searchable by topic, title, or host. Look for a guest across 25 shows at once, or find the minute something was said in an episode with a transcript. No account or API key needed.
 
-Shows are searched in a copy of the catalog. The hosted endpoint has its own; a server you run needs one built before the first search: a 1.9 GB download that needs about 13 GB of free disk while it runs. [Getting started](#getting-started) has the command.
+Running the server yourself starts with building its catalog, a 1.9 GB download that needs about 13 GB of free disk. The hosted server above is ready to use.
 
 ### Tools
 
 | Tool | Description |
 |:---|:---|
-| `podcast_search_shows` | Search shows by words in the title, author, and description, with category, language, date, and episode-count filters |
-| `podcast_get_shows` | Look up shows by ID, feed URL, Apple Podcasts or podcastindex.org link, or a share link that holds the Apple ID, and optionally read hosts, funding links, and trailers from their feeds |
+| `podcast_search_shows` | Find shows by words in the title, author, or description, filtered by category, language, date, or episode count |
+| `podcast_get_shows` | Look up a show from an Apple Podcasts link, feed URL, or ID, with hosts, funding links, and trailers from its feed on request |
 | `podcast_get_related_shows` | Find shows recommended by the same podcasters, and other feeds of the same show |
-| `podcast_list_episodes` | List or search the episodes of up to 25 shows by words, date, season, type, or whether they have a transcript |
-| `podcast_get_episodes` | Get full show notes, credits, audio, transcript links, and chapters for up to 25 episodes |
-| `podcast_search_transcripts` | Find where something was said in up to 25 episodes, with the speaker label, time, and source file |
-| `podcast_get_transcript` | Read one episode's transcript as timed passages, from the start or from any second |
-| `podcast_list_reference` | List categories, languages, and accepted identifiers, and report the catalog's date and build state |
+| `podcast_list_episodes` | List the episodes of up to 25 shows, or search them by topic, guest, date, or season |
+| `podcast_get_episodes` | Get show notes, credits, audio and transcript links, and chapters for up to 25 episodes |
+| `podcast_search_transcripts` | Find where something was said in up to 25 episodes, with the speaker label and time |
+| `podcast_get_transcript` | Read one episode's transcript, from the start or from any second |
+| `podcast_list_reference` | List categories, languages, and accepted identifiers, and show the catalog's date and build state |
 
-Episode and transcript searches cover only the shows and episodes you name, so "which podcasts talked about X" cannot be answered across the whole index. About 5% of episodes have a transcript, and many feeds list only recent episodes. There are no charts, live-now listings, or play counts.
+Ships the [`podcast-index-guide`](./skills/podcast-index-guide/SKILL.md) agent skill (`skill://podcast-index-guide/SKILL.md`): picking the right feed, finding guest appearances, and quoting with a speaker and a time.
 
 ## Capability reference
 
+`podcast_search_shows`, `podcast_list_episodes`, and `podcast_search_transcripts` share one `query` syntax:
+
+- Every word must match. `"a phrase"` matches in order, and `-word` excludes
+- `OR` (uppercase) joins the two terms beside it, as in `beekeeping OR "urban farming"`. Parentheses do not group
+- Words match only as typed, with no stemming or wildcards: `beekeeper` does not find `beekeepers`
+
 ### `podcast_search_shows` <sub>tool</sub>
 
-- Optional `query` over title, author, and description; `search_in` limits it to `title` or `author`. Omit `query` to browse by filter
-- Filters: `categories`, `exclude_categories`, `languages`, `published_since`, `added_since`, `min_episodes`, `exclude_explicit`. `sort` is `best` (default), `newest_episode`, `recently_added`, or `most_recommended`
-- A show's `episode_count`, `newest_episode`, and `oldest_episode` hold as of `episodes_as_of`, which can be months before the snapshot, so `published_since` leaves out some shows that still publish
+- `query` is optional and covers title, author, and description; `search_in` limits it to `title` or `author`. Without it, the filters alone browse the catalog
+- Filters: `categories`, `exclude_categories`, `languages`, `published_since`, `added_since`, `min_episodes`, `exclude_explicit`
+- `sort` is `best` (default), `newest_episode`, `recently_added`, or `most_recommended`. The catalog has no charts or play counts
 - 25 shows per page, up to 750, with an exact `total`. When nothing matches, `no_match` counts the shows for each word alone and with each filter dropped
+- `newest_episode` can be months old (`episodes_as_of` dates it), so `published_since` misses some shows that still publish. `episode_count` stops at 1,000 for most shows
+- English-language beekeeping shows with at least 100 episodes and a new one since October 2026: `{ "query": "beekeeping", "languages": ["en"], "min_episodes": 100, "published_since": "2026-10" }`
 
 ---
 
 ### `podcast_get_shows` <sub>tool</sub>
 
-- `shows` takes feed IDs, podcast GUIDs, feed URLs, Apple Podcasts IDs or links, podcastindex.org links, and share links that hold the Apple ID (pod.link, Castro, Overcast, Episodes, Pocket Casts, Podfollow, Plink, Podcast Republic). The first 100 are looked up and the rest returned in `deferred`
-- Each result carries `found`, `matched_by`, and the catalog record, with `copy_of` when the feed is probably a re-host of another show and `other_matches` when several feeds share the identifier
-- `feed_details: true` also reads the feeds of the first 10 shows found for credited people, funding links, medium, license, location, trailers, the live episode count, and the date of the newest episode the feed lists; the rest are listed in `feed_details_deferred`
+- `shows` takes feed IDs, podcast GUIDs, feed URLs, Apple Podcasts IDs or links, podcastindex.org links, and share links that hold the Apple ID, such as `pod.link/1402749634`. The first 100 are looked up and the rest returned in `deferred`
+- The catalog has no Spotify, YouTube, or Amazon Music IDs: find those shows by title with `podcast_search_shows`
+- Each result has `found`, `matched_by`, and the catalog record, with `copy_of` when the feed is probably a re-host of another show and `other_matches` when several feeds share the identifier
+- `feed_details: true` also reads the first 10 shows' feeds (page 1 only on paged feeds, with `has_more_pages: true` when older pages are linked) for credited people, funding links, medium, license, location, trailers, and the live episode count and newest date. The rest are listed in `feed_details_deferred`
 
 ---
 
 ### `podcast_get_related_shows` <sub>tool</sub>
 
 - Up to 25 shows per call, in the forms `podcast_get_shows` takes. 10 shows per list, up to 250; one `offset` pages every list
-- `also_recommended` ranks shows by how many of the inputs' recommenders also recommend them. Each input has `recommending_shows`, `recommended_shows`, and `other_feeds`. Only about 22,000 shows are recommended by anyone, so empty lists are common
-- `other_feeds` rows carry Podcast Index's automated `label` (`copy`, `host_migration`, `same_owner_mirror`, `duplicate_listing`, `unclear`), its `confidence`, and `likely_original`, absent when the catalog's dates contradict it
+- `also_recommended` ranks shows by how many of the podcasters who recommend yours also recommend them. Only about 22,000 shows are recommended by anyone, so empty lists are common
+- Each input lists its `recommending_shows`, `recommended_shows`, and `other_feeds`
+- `other_feeds` carry Podcast Index's automated `label` (`copy`, `host_migration`, `same_owner_mirror`, `duplicate_listing`, `unclear`), its `confidence`, and the `likely_original` unless the catalog's dates contradict it
+- Shows recommended alongside *Lex Fridman Podcast*: `{ "shows": ["https://podcasts.apple.com/podcast/id1434243584"] }`
 
 ---
 
 ### `podcast_list_episodes` <sub>tool</sub>
 
-- Up to 25 shows per call, merged by date; 25 episodes per page, up to 1,250. Optional `query` over titles, show notes, and credited people, with `since`, `until`, `season`, `type` (`full`, `trailer`, `bonus`), and `has_transcript` filters
-- Each row carries the `episode` value the other three episode tools take and, with a `query`, `matched_in` and an `excerpt`
-- `feeds` gives each show's episode and transcript counts, newest and oldest dates, and `status`: `ok`, `stale`, `not_in_catalog`, `unreachable`, `timed_out`, `too_large`, `truncated`, or `not_a_feed`. When the host answered with an HTTP error, `http_status` gives it. The call fails with `feed_unavailable` only when no feed could be read
+- Up to 25 shows per call, merged by date (`order` is `newest` by default, or `oldest`); 25 episodes per page, up to 1,250
+- `query` searches titles, show notes, and credited people in the shows you name, never the whole index. Narrow with `since`, `until`, `season`, `type` (`full`, `trailer`, `bonus`), and `has_transcript`
+- Each row has the `episode` value the other three episode tools take and, with a `query`, `matched_in` and an `excerpt`
+- `feeds` gives each show's episode and transcript counts and a `status`: `ok`, `stale` for a copy up to a day old, or the reason the feed was not read, such as `unreachable`
+- Paged feeds (`rel="next"`) are followed up to 20 pages and 50 MB per feed (40 extra network fetches per call); `has_more_pages: true` marks feeds with unread older pages. Many feeds list only recent episodes; `oldest_in_feed` shows how far back one goes
+- Where Cory Doctorow is a guest or gets a mention on *Tech Won't Save Us* and *Offline with Jon Favreau* since 2020: `{ "shows": ["669959", "5049631"], "query": "\"cory doctorow\"", "since": "2020" }`
 
 ---
 
 ### `podcast_get_episodes` <sub>tool</sub>
 
-- Up to 25 `episode` values (`{feed_id}/{guid}`) per call; `include_chapters: true` also reads chapter lists
-- Full show notes as Markdown, credited people, audio URL, transcript links, soundbites, location, and license. `people_from` says whether the credits are the episode's own or the show's
+- Up to 25 `episode` values (`{feed_id}/{guid}`) or `pod.link` / `episodes.fm` episode links per call; `include_chapters: true` also reads chapter lists
+- Returns the full show notes as Markdown, credited people, audio URL, transcript links, soundbites, location, and license. `people_from` says whether the credits are the episode's own or the show's
 - An episode that cannot be returned has `found: false`, `guidance`, and a `miss`: `not_listed`, `not_in_catalog`, `feed_unavailable`, or `invalid_reference`
 
 ---
 
 ### `podcast_search_transcripts` <sub>tool</sub>
 
-- `query` against up to 25 episodes, with an optional `language`. Returns 5 matching passages per episode, up to 20 with `matches_per_episode`; `total_matches` counts them all
-- All the words must fall in one passage, at most a minute of one speaker. Each match has its text, the time of the matched words, the times of its passage, and the speaker label where the file gives them, and a `passage` number for `podcast_get_transcript`
-- `status` is `searched`, `no_transcript`, `unavailable`, or a `miss` value from `podcast_get_episodes`; only `searched` says anything about what was said. With no match, `no_match` counts each word on its own
+- Runs `query` against up to 25 episodes (`{feed_id}/{guid}` or `pod.link` / `episodes.fm` episode links), with an optional `language`. Returns 5 matching passages per episode, up to 20 with `matches_per_episode`; `total_matches` counts them all
+- About 5% of episodes in the index have a transcript. `podcast_list_episodes` with `has_transcript: true` lists a show's
+- All the words must fall in one passage, at most a minute of one speaker. Each match has its text, its `passage` number, and the time and speaker label where the file gives them
+- `status` is `searched`, `no_transcript`, `unavailable`, or a `miss` value from `podcast_get_episodes`. Only `searched` means the words were looked for; with no match, `no_match` counts each word on its own
+- How the International Maritime Organization's October 2025 vote on shipping emissions ended: `{ "episodes": ["7116756/Buzzsprout-18085699"], "query": "vote adjourn OR adjourned OR adjournment" }`
 
 ---
 
 ### `podcast_get_transcript` <sub>tool</sub>
 
-- One `episode` per call, 40 passages per page, up to 1,000. Start at a second with `from_s` or at a passage with `offset`, and choose a `language`
-- Passages carry speaker labels and times where the file gives them, with `source_url` and `available_languages`
+- One `episode` (`{feed_id}/{guid}` or a `pod.link` / `episodes.fm` episode link) per call, 40 passages per page, up to 1,000. Start at a second with `from_s` or at a passage with `offset`, and choose a `language`
+- Passages carry times and speaker labels where the file gives them, with the `source_url` to cite. Labels are the publisher's, and often numbers instead of names
 - `found: false` with `guidance` when the feed links no transcript or does not list the episode. Linked files that cannot be read fail with `transcript_unavailable`
 
 ---
 
 ### `podcast_list_reference` <sub>tool</sub>
 
-- `topic` is `categories` or `languages` (filter values with show counts, 100 per page, up to 1,000), `identifiers`, or `coverage`
-- `coverage` reports the snapshot date, show count, and build state. It and `identifiers` answer before the catalog is built
+- `topic` is `categories` or `languages` (filter values with show counts, 100 per page, up to 1,000), `identifiers` (the accepted forms of a show or episode reference), or `coverage`
+- `coverage` reports the snapshot date, show count, build state, and what the server has no data for. It and `identifiers` answer before the catalog is built
 
 ## Features
 
@@ -118,17 +134,17 @@ Built on [`@cyanheads/mcp-ts-core`](https://github.com/cyanheads/mcp-ts-core): s
 
 Podcast-specific:
 
-- Show search runs on a local SQLite full-text index built from Podcast Index's weekly public dump; the Podcast Index API is never called
-- The default order puts an exact title first, then alternates shows named for the query with popular shows that only mention it, each ranked by Podcast Index's popularity tier and how many podcasters recommend them
-- One query syntax for shows, episodes, and transcripts: every word must match, `"a phrase"` matches in order, `-word` or `NOT word` excludes, and `OR` joins the two terms beside it. Parentheses do not group. A word matches only in the form typed, with no stemming or wildcard, and `&` and `and` find the same titles and names
+- Shows are searched in a local SQLite full-text index built from Podcast Index's weekly public data file. The Podcast Index API is never called
+- Episodes, show notes, chapters, and transcripts come from each publisher's own feed when you ask. Copies are held in memory for a short time and never written to disk
+- The default order puts up to three exact-title matches first (when the title is not generic), then alternates shows named for the query with shows that only mention it. Each group is ordered by Podcast Index's popularity tier and how many podcasters recommend the show
 - Reads WebVTT, SubRip, JSON, HTML, and plain-text transcripts, and tries the next linked file when one fails
-- Fetches only addresses found in the catalog or in a publisher's feed, and refuses private network addresses. Feeds and transcripts are cached in memory and never written to disk
+- No tool fetches a URL you pass. Feeds, transcripts, and chapters are read only from addresses in the catalog or a publisher's feed, and private network addresses are refused
 
 Agent-friendly output:
 
-- Graceful partial failure: a feed or episode that cannot be read gets its own `status` or `miss` while the rest are answered, and inputs past a per-call limit come back in `deferred`, ready to send again
-- Honest misses: an unread feed, an unlisted episode, and a search with no match are reported differently, so a gap in the source is not taken for an answer
-- Provenance: `snapshot_date` dates catalog records, `episodes_as_of` dates a show's episode count and newest episode, which can be months older, and `feed_url`, `page_url`, and `source_url` name what to cite
+- Partial results: a feed or episode that cannot be read gets its own `status` or `miss` while the rest are answered. A call fails with `feed_unavailable` only when no feed could be read
+- Batches: inputs past a per-call limit come back in `deferred`, ready to send again
+- Provenance: `snapshot_date` dates catalog records, `read_at` dates a feed, and `feed_url`, `page_url`, and `source_url` name what to cite
 
 ## Getting started
 
@@ -138,15 +154,15 @@ Connect to the hosted instance, no install:
 claude mcp add --transport http podcast-index-mcp-server https://podcast-index.caseyjhand.com/mcp
 ```
 
-Or run it locally, which requires Node.js 24 or later, or Bun 1.4.4 or later.
+Or run it locally with Node.js 24 or later.
 
-**1. Build the catalog**, once, before the first search:
+**1. Build the catalog** before the first search:
 
 ```sh
 npx -y @cyanheads/podcast-index-mcp-server mirror init
 ```
 
-This downloads 1.9 GB, needs about 13 GB of free disk while it runs, and leaves a 4.8 GB database. After the download, expect 7 to 30 minutes, depending mostly on the disk. If the download is interrupted, run the command again to resume it.
+This downloads 1.9 GB, needs about 13 GB of free disk while it runs, and leaves a 4.8 GB database. The build after the download takes 7 to 30 minutes, depending mostly on the disk. If the download is interrupted, run the command again to resume it.
 
 **2. Add the server to Claude Code:**
 
@@ -167,7 +183,7 @@ For other clients, add this to the MCP config file:
 }
 ```
 
-The install buttons at the top do step 2 only. If you connect before building, tools that need the catalog fail with `catalog_not_ready` and the command to run, and the server starts using the catalog when the build finishes, without a restart.
+The install buttons at the top do not build the catalog. If you connect first, tools that need it fail with `catalog_not_ready` and the command to run. The server picks the catalog up when the build finishes, without a restart.
 
 A new snapshot appears each weekend: see [Keeping the catalog current](#keeping-the-catalog-current). For Docker or a source build, see [Running the server](#running-the-server).
 
@@ -178,7 +194,7 @@ Every setting is optional, and a blank value reads as unset.
 | Variable | Description | Default |
 |:---|:---|:---|
 | `PODCAST_INDEX_DATA_DIR` | Directory for the catalog and its builds. The `mirror` commands and the server must use the same one. | `$XDG_DATA_HOME/podcast-index-mcp-server`, or `~/.local/share/podcast-index-mcp-server` when `XDG_DATA_HOME` is unset, empty, or relative |
-| `PODCAST_INDEX_REFRESH_CRON` | Cron schedule for rebuilding the catalog, such as `0 6 * * 0`. Also builds it at startup when there is none this version can read. Unset, the server never downloads the catalog on its own. | none |
+| `PODCAST_INDEX_REFRESH_CRON` | Cron schedule for rebuilding the catalog, such as `0 6 * * 0`. Also builds it at startup when there is none to read. Unset, the server never downloads it. | none |
 | `PODCAST_INDEX_CLAMP_LIMITS` | `true` lowers a page size above a tool's cap to the cap and says so; `false` rejects it. | `true` |
 | `MCP_TRANSPORT_TYPE` | Transport: `stdio` or `http`. | `stdio` |
 | `MCP_HTTP_HOST` | HTTP server host. | `127.0.0.1` |
@@ -202,15 +218,17 @@ When on, the server sends a summary to `https://telemetry.cyanheads.com/v1/repor
 
 ### Keeping the catalog current
 
-Podcast Index publishes a new snapshot each weekend. To follow it, run `mirror refresh` from a scheduler, or set `PODCAST_INDEX_REFRESH_CRON` on a server that stays up. A refresh builds a new database beside the one in use, so searches keep working. While it runs, the data directory grows to about 18 GB. It downloads nothing when the snapshot is unchanged.
+Podcast Index publishes a new snapshot each weekend. To follow it, run `mirror refresh` from a scheduler, or set `PODCAST_INDEX_REFRESH_CRON` on a server that stays up.
 
-A version that changes the store's layout cannot open a catalog built before it: run `mirror init` again after upgrading. With `PODCAST_INDEX_REFRESH_CRON` set, the server starts that build itself at startup. Until it finishes, searches fail with `catalog_not_ready`.
+- A refresh builds the new database beside the one in use, so searches keep working. The data directory grows to about 18 GB meanwhile
+- Each new snapshot is another 1.9 GB download. Nothing is downloaded when the snapshot is unchanged
+- Some upgrades change the catalog's layout. Run `mirror init` again after one; until it finishes, searches fail with `catalog_not_ready`. With `PODCAST_INDEX_REFRESH_CRON` set, the server starts that build itself
 
 | Command | Does |
 |:---|:---|
 | `mirror init` | Builds the catalog, or stops early when it already holds the newest snapshot |
 | `mirror refresh` | The same, under the name to use in a scheduler |
-| `mirror verify` | Prints the snapshot date, show count, and file, and checks the database for damage. Exits 1 and says so when the catalog was built for another version |
+| `mirror verify` | Prints the snapshot date, show count, and file, and checks the database for damage. Exits 1 when the catalog is missing, damaged, or built for another version |
 
 Run each as `npx -y @cyanheads/podcast-index-mcp-server mirror <action>`. It prints the data directory first and exits 0 on success, 1 on failure or when a build is already running, and 2 on a usage error.
 
@@ -272,7 +290,7 @@ The image defaults to HTTP transport, stateless session mode, and logs to `/var/
 | `src/services/feeds` | Feed, chapter, and transcript fetching, parsing, caching, and search. |
 | `src/services/text` | Text folding, query syntax, and HTML-to-Markdown conversion. |
 | `tests/` | Unit, integration, and fuzz tests. |
-| `skills/` | The published `podcast-index-guide` agent skill, served over MCP and shipped in the package, the `.mcpb` bundle, and the Docker image. |
+| `skills/` | The `podcast-index-guide` agent skill, served over MCP. |
 
 ## Development guide
 

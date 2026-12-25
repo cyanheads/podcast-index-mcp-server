@@ -57,7 +57,7 @@ One file per tool in `src/mcp-server/tools/definitions/`. All are read-only.
 | `podcast_get_transcript` | One transcript, a page of passages at a time | Catalog, then one feed and transcript |
 | `podcast_list_reference` | Accepted filter values and identifiers, coverage, build state | Catalog |
 
-A `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) is the only input the other three episode tools take.
+The other three episode tools take a `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) or a `pod.link` / `episodes.fm` episode link (`/{apple_id}/episode/{token}`, base64 GUID or 32-hex MD5); Apple Podcasts `?i=` links are rejected because feeds do not carry Apple's episode numbers.
 
 ---
 
@@ -78,7 +78,7 @@ A `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) is the only input
 
 ## Feed Rules
 
-- **The server fetches only addresses it found itself:** a feed URL from the catalog, or a transcript or chapters URL from that feed. No tool takes a URL to fetch. Every request goes through `src/services/public-fetch.ts`, which refuses private addresses.
+- **The server fetches only addresses it found itself:** a feed URL from the catalog, or a `rel="next"` page, transcript, or chapters URL from that feed. No tool takes a URL to fetch. Every request goes through `src/services/public-fetch.ts`, which refuses private addresses.
 - **The service returns data, the tool writes the words.** `FeedService` answers per feed or episode with a status and never writes prose for a caller. `src/services/feeds/feed-operations.ts` is the contract between them. Notices, guidance, schemas and both renderings live in the tools.
 - **A miss, an outage and an empty result read differently.** "Not listed" means the feed was read. An unread feed or transcript says nothing about what it holds, and no notice may imply that something was never released or never said.
 - **One 30 s deadline per call,** from `withCallDeadline(ctx.signal)`, covers the catalog lookup and every read.
@@ -103,8 +103,11 @@ export const podcastGetEpisodes = tool(NAME, {
   errors: [/* declared inline, see Errors */],
 
   async handler(input, ctx) {
-    const { taken, deferred, hasReference } = readEpisodeInputs(input.episodes, MAX_EPISODES);
-    if (!hasReference) throw ctx.fail('invalid_episode_reference', NO_EPISODE_REFERENCE);
+    const parsed = readEpisodeInputs(input.episodes, MAX_EPISODES);
+    const { taken, deferred, hasReference } = parsed;
+    if (!hasReference) {
+      throw ctx.fail('invalid_episode_reference', ...invalidEpisodeInputsFailure(parsed));
+    }
     const signal = withCallDeadline(ctx.signal);
     // … ask FeedService, turn each answer into a result, build one notice
     if (notice) ctx.enrich.notice(notice);
@@ -161,12 +164,14 @@ Handlers throw — the framework catches, classifies, and formats.
 ```ts
 errors: [
   { reason: 'invalid_episode_reference', code: JsonRpcErrorCode.ValidationError,
-    when: 'No entry in episodes has the form {feed_id}/{guid}.',
-    recovery: 'Copy the episode value from a podcast_list_episodes row.' },
+    when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
+    recovery: 'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.' },
 ],
 async handler(input, ctx) {
-  const { hasReference } = readEpisodeInputs(input.episodes, MAX_EPISODES);
-  if (!hasReference) throw ctx.fail('invalid_episode_reference', NO_EPISODE_REFERENCE);
+  const parsed = readEpisodeInputs(input.episodes, MAX_EPISODES);
+  if (!parsed.hasReference) {
+    throw ctx.fail('invalid_episode_reference', ...invalidEpisodeInputsFailure(parsed));
+  }
   // …
 }
 ```
@@ -206,7 +211,7 @@ src/
       sqlite.ts                         # openSqlite(): one interface over bun:sqlite and node:sqlite
       bun-sqlite.d.ts                   # The part of bun:sqlite that sqlite.ts uses, typed
       store-files.ts                    # current.json, the build lock, the build state, and their paths
-      show-reference.ts                 # Reads a feed ID, Apple ID or link, share link with an Apple ID, GUID, or feed URL
+      show-reference.ts                 # Reads a feed ID, Apple ID or link, share link (show or episode), GUID, or feed URL
       catalog-queries.ts                # Every question the worker answers: lookup, connections, value lists, and search through show-search.ts
       show-search.ts                    # Show search: filters, the order of the matches, why nothing matched
       store-reader.ts                   # One open store: prepared statements, and show records by position
@@ -254,7 +259,7 @@ src/
 | Files | kebab-case, `.tool.ts` for tools | `podcast-search-shows.tool.ts` |
 | Tool names | snake_case with the `podcast_` prefix | `podcast_search_shows` |
 | Directories | kebab-case | `src/mcp-server/` |
-| Descriptions | Single string or template literal, no `+` concatenation | `'The episode value of a podcast_list_episodes row: {feed_id}/{guid}.'` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'The episode value of a podcast_list_episodes row ({feed_id}/{guid}) or a pod.link or episodes.fm episode link.'` |
 
 ---
 
