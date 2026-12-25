@@ -622,3 +622,49 @@ it('publishes whole numbers as plain integers', () => {
     ),
   });
 });
+
+describe('paged feeds (rel="next")', () => {
+  it('finds an episode on page 2 and stops before page 3', async () => {
+    const p2 = `${feedUrl(7001)}?page=2`;
+    const p3 = `${feedUrl(7001)}?page=3`;
+    const { host } = serveShows({
+      7001: rss(
+        `<title>Paged</title><podcast:person>Page One Host</podcast:person><atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02', title: 'One' })}`,
+      ),
+    });
+    host.serve(
+      p2,
+      rss(
+        `<atom:link href="${p3}" rel="next"/>${item('ep-2', { day: '2024-03-01', title: 'Two' })}`,
+      ),
+    );
+    host.serve(p3, rss(item('ep-3', { day: '2024-02-01', title: 'Three' })));
+
+    const { notice, structured } = await ask(podcastGetEpisodes, { episodes: ['7001/ep-2'] });
+    expect(notice).toBeUndefined();
+    expect(host.count).toBe(2);
+    expect(host.requests(p3)).toHaveLength(0);
+    expect(structured.results[0]).toMatchObject({
+      episode: '7001/ep-2',
+      found: true,
+      people: [{ name: 'Page One Host' }],
+      people_from: 'show',
+      show_title: 'Paged',
+      title: 'Two',
+    });
+  });
+
+  it('says older pages were not read on not_listed when a later page fails', async () => {
+    const p2 = `${feedUrl(7001)}?page=2`;
+    const { host } = serveShows({
+      7001: rss(`<atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`),
+    });
+    host.serve(p2, { status: 500 });
+
+    const { structured } = await ask(podcastGetEpisodes, { episodes: ['7001/older'] });
+    expect(structured.results[0]).toMatchObject({ found: false, miss: 'not_listed' });
+    expect(structured.results[0]?.guidance).toMatch(/older pages were not read/i);
+    expect(structured.results[0]?.guidance).toContain('2024-04-02');
+    expect(structured.results[0]?.guidance).not.toMatch(/publishers drop old episodes/i);
+  });
+});

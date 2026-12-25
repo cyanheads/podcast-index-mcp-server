@@ -44,12 +44,13 @@ const IDENTIFIERS = [
   {
     form: 'Apple Podcasts ID or link',
     example: 'https://podcasts.apple.com/podcast/id1584274529',
-    notes: 'Also id1584274529, or the number alone: 70,000,000 and up is read as an Apple ID.',
+    notes:
+      'Also id1584274529, or the number alone: 70,000,000 and up is read as an Apple ID. Episode links carrying ?i= name only the show here because podcast feeds do not carry Apple’s episode numbers; find the episode by title with podcast_list_episodes.',
   },
   {
     form: 'Share link with an Apple ID',
     example: 'https://pod.link/1584274529',
-    notes: `${Array.from(APPLE_ID_LINKS, ([host, beforeId]) => `${host}${beforeId}{apple_id}`).join(', ')}. A further path or a query string makes no difference. Any other address of these services is looked up as a feed URL; if that misses, find the show by title with podcast_search_shows.`,
+    notes: `${Array.from(APPLE_ID_LINKS, ([host, beforeId]) => `${host}${beforeId}{apple_id}`).join(', ')}. A further path or a query string makes no difference in shows; pod.link and episodes.fm /episode/ links also work directly in the episode tools. Any other address of these services is looked up as a feed URL; if that misses, find the show by title with podcast_search_shows.`,
   },
   {
     form: 'podcastindex.org link',
@@ -60,7 +61,7 @@ const IDENTIFIERS = [
     form: 'Episode',
     example: '920666/PC2068',
     notes:
-      'A feed ID, a slash, and the GUID the feed gives the episode. Copy it from the episode value of a podcast_list_episodes row; podcast_get_episodes, podcast_search_transcripts and podcast_get_transcript take nothing else.',
+      'A feed ID, a slash, and the GUID the feed gives the episode (from the episode value of a podcast_list_episodes row), or a pod.link/{apple_id}/episode/{token} or episodes.fm/{apple_id}/episode/{token} link (base64 GUID or 32-hex MD5). Accepted by podcast_get_episodes, podcast_search_transcripts and podcast_get_transcript; Apple Podcasts ?i= links are not, because feeds do not carry Apple’s episode numbers.',
   },
 ];
 

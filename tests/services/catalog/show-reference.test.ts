@@ -4,7 +4,12 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { parseShowReference, type ShowReference } from '@/services/catalog/show-reference.js';
+import {
+  type EpisodeLink,
+  parseEpisodeLink,
+  parseShowReference,
+  type ShowReference,
+} from '@/services/catalog/show-reference.js';
 import { expectLinearCost } from '../../helpers/growth.js';
 
 type Cases = [input: string, reference: ShowReference][];
@@ -266,5 +271,132 @@ describe('any other text', () => {
     const marks = (size: number) => 'a\u0301\u0323'.repeat(size);
     expectLinearCost((size) => `http://${marks(size)}`, parseShowReference, 100);
     expectLinearCost((size) => `a.${marks(size)}/feed`, parseShowReference, 100);
+  });
+});
+
+describe('an episode share link', () => {
+  const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
+  const b64url = (text: string) => Buffer.from(text, 'utf8').toString('base64url');
+
+  it.each<[string, EpisodeLink]>([
+    [
+      'pod.link/1309300649/episode/NWM3OWU2ZGEtYTdjNS00OWViLTgwMDItMjczZmNhNjIzYTUy',
+      {
+        kind: 'share_guid',
+        appleId: 1_309_300_649,
+        id: '5c79e6da-a7c5-49eb-8002-273fca623a52',
+      },
+    ],
+    [
+      'https://www.EPISODES.FM/001309300649/EPISODE/NWM3OWU2ZGEtYTdjNS00OWViLTgwMDItMjczZmNhNjIzYTUy/?utm=1#top',
+      {
+        kind: 'share_guid',
+        appleId: 1_309_300_649,
+        id: '5c79e6da-a7c5-49eb-8002-273fca623a52',
+      },
+    ],
+    [
+      'pod.link/1200361736/episode/Z2lkOi8vYXJ0MTktZXBpc29kZS1sb2NhdG9yL1YwL05uYmJudDNfOHRzZ2RTM2xjQS1IZlBneVEzeWZOMElWMkhFdEdxS3RORDg=',
+      {
+        kind: 'share_guid',
+        appleId: 1_200_361_736,
+        id: 'gid://art19-episode-locator/V0/Nnbbnt3_8tsgdS3lcA-HfPgyQ3yfN0IV2HEtGqKtND8',
+      },
+    ],
+    [
+      // Percent-encoded = (%3D), + (%2B), / (%2F) for standard base64 of "ep>?/" -> "ZXA+Py8="
+      'https://pod.link/1584274529/episode/ZXA%2BPy8%3D',
+      { kind: 'share_guid', appleId: 1_584_274_529, id: 'ep>?/' },
+    ],
+    [
+      // Base64url (- and _) without padding for "ep>?/" -> "ZXA-Py8"
+      `https://episodes.fm/1584274529/episode/${b64url('ep>?/')}`,
+      { kind: 'share_guid', appleId: 1_584_274_529, id: 'ep>?/' },
+    ],
+    [
+      // Whitespace and control characters in decoded GUID collapse like feed-parser.ts
+      `pod.link/1584274529/episode/${b64('  ep\t\n\u0007one  ')}`,
+      { kind: 'share_guid', appleId: 1_584_274_529, id: 'ep one' },
+    ],
+    [
+      'pod.link/1740187810/episode/97572e9f77b22be6e785d2c4c7178c6b',
+      {
+        kind: 'share_md5',
+        appleId: 1_740_187_810,
+        md5: '97572e9f77b22be6e785d2c4c7178c6b',
+      },
+    ],
+    [
+      'HTTPS://WWW.POD.LINK/1740187810/Episode/97572E9F77B22BE6E785D2C4C7178C6B/?a=1#b',
+      {
+        kind: 'share_md5',
+        appleId: 1_740_187_810,
+        md5: '97572e9f77b22be6e785d2c4c7178c6b',
+      },
+    ],
+    [
+      // 32-hex token whose base64 bytes happen to be valid UTF-8 carries fallbackId
+      `https://pod.link/1584274529/episode/${'a0c0'.repeat(8)}`,
+      {
+        kind: 'share_md5',
+        appleId: 1_584_274_529,
+        md5: 'a0c0'.repeat(8),
+        fallbackId: 'kG4'.repeat(8),
+      },
+    ],
+    [
+      'https://podcasts.apple.com/us/podcast/episode-280-cridle-tickle/id1584274529?i=1000807033345',
+      { kind: 'apple_episode', appleId: 1_584_274_529, episodeId: '1000807033345' },
+    ],
+    [
+      'geo.itunes.apple.com/us/podcast/show/id1584274529?i=1000807033345&mt=2#top',
+      { kind: 'apple_episode', appleId: 1_584_274_529, episodeId: '1000807033345' },
+    ],
+    [
+      'https://embed.podcasts.apple.com/WebObjects/MZStore.woa/wa/viewPodcast?id=1584274529&i=1000',
+      { kind: 'apple_episode', appleId: 1_584_274_529, episodeId: '1000' },
+    ],
+  ])('parses %s', (input, expected) => {
+    expect(parseEpisodeLink(input)).toEqual(expected);
+  });
+
+  it.each([
+    'https://pod.link/1309300649',
+    'https://pod.link/1309300649.rss',
+    'https://pod.link/1309300649/episode/',
+    'https://pod.link/1309300649/episode/not-valid!',
+    'https://pod.link/1309300649/episode/%ZZ',
+    'https://pod.link/1309300649/episode/%E0%A4%A',
+    'https://pod.link/1309300649/episode/abcde',
+    'https://pod.link/1309300649/episode/YWJj=',
+    'https://pod.link/1309300649/episode/YW+j-w==',
+    'https://pod.link/1309300649/episode/%2F%2F8%3D', // invalid UTF-8 (0xff 0xff)
+    'https://pod.link/1309300649/episode/ICAg', // whitespace only
+    'https://pod.link/1309300649/episode/AA==', // control char only
+    'https://pod.link/1309300649/episode/YWJj/extra',
+    'https://pod.link/99999999999999999999/episode/YWJj',
+    'https://castro.fm/itunes/1056838077/episode/YWJj',
+    'https://podcasts.apple.com/us/podcast/hive-hour/id1584274529',
+    'https://podcasts.apple.com/us/podcast/hive-hour/id1584274529?i=abc',
+    'https://podcasts.apple.com/us/podcast/hive-hour/id1584274529?i=',
+    'https://podcasts.apple.com/us/browse?i=1000807033345',
+    'https://overcast.fm/itunes1056838077/hive-hour?i=1#top',
+    '7001/g1',
+    '',
+  ])('rejects %j cleanly', (input) => {
+    expect(parseEpisodeLink(input)).toBeUndefined();
+  });
+
+  it('costs in proportion to its length', () => {
+    expectLinearCost(
+      (size) => `https://pod.link/1309300649/episode/${'AAAA'.repeat(size)}!`,
+      parseEpisodeLink,
+      100,
+    );
+    expectLinearCost(
+      (size) => `https://pod.link/${'1'.repeat(size)}/episode/${'a'.repeat(size)}`,
+      parseEpisodeLink,
+      100,
+    );
   });
 });

@@ -24,9 +24,10 @@ class Line {
     host: string,
     budgets: RequestBudget | (() => Iterable<RequestBudget>) = new RequestBudget(),
     signal = patient,
+    priority?: () => 'normal' | 'low',
   ): Promise<void> {
     const from = typeof budgets === 'function' ? budgets : () => [budgets];
-    return this.slots.take(host, from, signal).then((release) => {
+    return this.slots.take(host, from, signal, priority).then((release) => {
       this.going.push(name);
       this.#releases.set(name, release);
     });
@@ -201,5 +202,70 @@ describe('a request nobody wants any more', () => {
     // Nobody else lost their place in the line over it.
     await line.finish('second');
     expect(line.going).toEqual(['first', 'second', 'third']);
+  });
+});
+
+describe('low-priority requests (extra pages)', () => {
+  const low = () => 'low' as const;
+
+  it('leave headroom for concurrent primary requests, both overall and per host', async () => {
+    const line = new Line();
+    const [callA, callB, callC] = [new RequestBudget(), new RequestBudget(), new RequestBudget()];
+    for (let i = 1; i <= 5; i++) void line.ask(`a${i}`, `a${i}.example`, callA, patient, low);
+    for (let i = 1; i <= 5; i++) void line.ask(`b${i}`, `b${i}.example`, callB, patient, low);
+    await settle();
+    // Low-priority work across calls takes at most 5 process slots total, leaving 5 for normal reads.
+    expect(line.going).toHaveLength(5);
+
+    // An arriving call's 5 primary requests start immediately without waiting on extra pages.
+    for (let i = 1; i <= 5; i++) void line.ask(`c${i}`, `c${i}.example`, callC);
+    await settle();
+    expect(line.going.slice(5)).toEqual(['c1', 'c2', 'c3', 'c4', 'c5']);
+  });
+
+  it('cap per-host low-priority work so a primary read to the same host starts immediately', async () => {
+    const line = new Line();
+    const [callA, callB, callC] = [new RequestBudget(), new RequestBudget(), new RequestBudget()];
+    for (const name of ['a1', 'a2']) void line.ask(name, 'same.example', callA, patient, low);
+    for (const name of ['b1', 'b2']) void line.ask(name, 'same.example', callB, patient, low);
+    await settle();
+    // Only 2 low-priority requests run against the same host, leaving 2 host slots for primary reads.
+    expect(line.going).toEqual(['a1', 'a2']);
+
+    void line.ask('c1', 'same.example', callC);
+    void line.ask('c2', 'same.example', callC);
+    await settle();
+    expect(line.going.slice(2)).toEqual(['c1', 'c2']);
+  });
+
+  it('always yield freed slots to waiting primary requests before queued extra pages', async () => {
+    const line = new Line();
+    // Fill all 10 process slots with primary requests first.
+    for (let i = 1; i <= 10; i++) void line.ask(`p${i}`, `p${i}.example`);
+    await settle();
+    expect(line.going).toHaveLength(10);
+
+    // Queue a low-priority request first, then a primary request behind it.
+    void line.ask('extra', 'extra.example', new RequestBudget(), patient, low);
+    void line.ask('page1', 'page1.example', new RequestBudget());
+    await line.finish('p1');
+    expect(line.going.slice(10)).toEqual(['page1']);
+    await line.finish('p2');
+    expect(line.going.slice(11)).toEqual(['extra']);
+  });
+
+  it('promote a waiting shared request as soon as a primary caller joins it', async () => {
+    const line = new Line();
+    const callA = new RequestBudget();
+    for (let i = 1; i <= 5; i++) void line.ask(`a${i}`, `a${i}.example`, callA, patient, low);
+    let currentPriority: 'normal' | 'low' = 'low';
+    void line.ask('shared', 'shared.example', new RequestBudget(), patient, () => currentPriority);
+    await settle();
+    expect(line.going).toHaveLength(5);
+
+    currentPriority = 'normal';
+    line.slots.admit();
+    await settle();
+    expect(line.going.slice(5)).toEqual(['shared']);
   });
 });

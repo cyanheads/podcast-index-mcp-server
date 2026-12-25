@@ -7,10 +7,12 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import type { EpisodeListRequest, TranscriptSearch } from '@/services/feeds/feed-operations.js';
+import { withCallDeadline } from '@/services/feeds/feed-service.js';
 import { parseQuery } from '@/services/text/query-parser.js';
+import { fakeDeadlines } from '../helpers/deadlines.js';
 import { feedXml, type ServedFeeds, serveFeeds, show, staying } from '../helpers/feed-service.js';
 import { rss } from '../helpers/feeds.js';
-import { NO_CONNECTION, notModified, type Reply } from '../helpers/publisher-host.js';
+import { NO_CONNECTION, notModified, type Reply, redirectTo } from '../helpers/publisher-host.js';
 
 vi.mock('node:worker_threads', async (original) =>
   (await import('../helpers/feed-workers.js')).withFeedWorkers(await original()),
@@ -297,6 +299,7 @@ describe('a transcript', () => {
     await expect(search(feeds, ['1'], 'pacific')).resolves.toEqual([
       {
         availableLanguages: ['en'],
+        episodeId: '1',
         failed: [{ reason: 'empty', type: 'text/vtt', url: file('empty') }],
         feed: { readAtMs: START_MS, status: 'ok' },
         matches: [
@@ -372,11 +375,24 @@ describe('a transcript', () => {
     const feed = { readAtMs: START_MS, status: 'ok' };
     const heading = { feed, showTitle: 'A' };
     expect(outcomes).toEqual([
-      { ...heading, availableLanguages: [], status: 'no_transcript', title: 'Episode none' },
-      { ...heading, availableLanguages: ['es'], status: 'no_transcript', title: 'Episode spanish' },
+      {
+        ...heading,
+        availableLanguages: [],
+        episodeId: 'none',
+        status: 'no_transcript',
+        title: 'Episode none',
+      },
+      {
+        ...heading,
+        availableLanguages: ['es'],
+        episodeId: 'spanish',
+        status: 'no_transcript',
+        title: 'Episode spanish',
+      },
       {
         ...heading,
         availableLanguages: ['en'],
+        episodeId: 'broken',
         failed: [{ reason: 'empty', type: 'text/vtt', url: file('broken') }],
         status: 'unavailable',
         title: 'Episode broken',
@@ -443,5 +459,376 @@ describe('a transcript', () => {
       failed: [{ reason: 'unreachable', url: file('good') }],
       status: 'unavailable',
     });
+  });
+});
+
+describe('paged feeds (rel="next")', () => {
+  const day = (n: number) => `<pubDate>${new Date(Date.UTC(2024, 0, n)).toUTCString()}</pubDate>`;
+  const next = (url: string) => `<atom:link href="${url}" rel="next"/>`;
+  const ep = (guid: string, title: string, n?: number, rest = '') =>
+    `<item><guid>${guid}</guid><title>${title}</title>${n !== undefined ? day(n) : ''}${rest}</item>`;
+  const padded = (text: string, bytes: number): Uint8Array[] => {
+    const document = new TextEncoder().encode(text);
+    const padding = new Uint8Array(bytes - document.byteLength).fill(0x20);
+    return [document.slice(0, -1), padding, document.slice(-1)];
+  };
+
+  it('merges pages deduplicated by GUID, keeps page-1 channel metadata, and preserves language and NOT title behavior', async () => {
+    const { host, service } = serveFeeds();
+    const p1 = 'https://podigee.example/feed/mp3';
+    const p2 = 'https://podigee.example/feed/mp3?page=2';
+    host.serve(
+      p1,
+      rss(
+        `<title>KI-Update</title><language>de</language><podcast:person role="host">Isabel</podcast:person>${next(p2)}${ep('g3', 'Neu', 30)}${ep('g2', 'Overlap Page 1', 20)}`,
+      ),
+    );
+    // Page 2 has duplicate g2 (different title/date — first occurrence wins!), omits channel metadata,
+    // has localized & and a capital-NOT episode title!
+    host.serve(
+      p2,
+      rss(
+        `<title>Wrong Page 2 Title</title>${ep('g2', 'Overlap Page 2', 1)}${ep('g1', 'KI & Technik', 10)}${ep('g0', "You're NOT Lazy", 5)}`,
+      ),
+    );
+    const ref = show(1, p1, { title: 'Catalog Title' });
+
+    const all = await service.listEpisodes(
+      { feeds: [ref], limit: 2, offset: 1, order: 'oldest' },
+      staying(),
+    );
+    expect(host.count).toBe(2);
+    // Order oldest across pages: g0 (day 5), g1 (day 10), g2 (day 20), g3 (day 30). Slice [1, 3) => g1, g2.
+    expect(all.episodes.map(({ id, title }) => [id, title])).toEqual([
+      ['g1', 'KI & Technik'],
+      ['g2', 'Overlap Page 1'],
+    ]);
+    expect(all.feeds[0]).toMatchObject({
+      episodesInFeed: 4,
+      matches: 4,
+      newestMs: Date.UTC(2024, 0, 30),
+      oldestMs: Date.UTC(2024, 0, 5),
+      status: 'ok',
+      title: 'KI-Update',
+    });
+    expect(all.feeds[0]).not.toHaveProperty('hasMorePages');
+
+    // Localized & on page 2 uses page 1's German language and page 1's host credit.
+    const localized = await service.listEpisodes(
+      {
+        feeds: [ref],
+        limit: 10,
+        offset: 0,
+        order: 'newest',
+        query: parseQuery('isabel "ki und technik"'),
+      },
+      staying(),
+    );
+    expect(localized.episodes.map(({ id, matchedIn }) => [id, matchedIn])).toEqual([
+      ['g1', ['title', 'people']],
+    ]);
+
+    // Capital-NOT title on page 2 switches the whole call to asTitle without re-fetching.
+    const notSearch = await service.listEpisodes(
+      { feeds: [ref], limit: 10, offset: 0, order: 'newest', query: parseQuery("You're NOT Lazy") },
+      staying(),
+    );
+    expect(notSearch.notAsWord).toBe(true);
+    expect(notSearch.episodes.map(({ id }) => id)).toEqual(['g0']);
+    expect(host.count).toBe(2);
+  });
+
+  it('resolves relative rel="next" against a redirected page final URL', async () => {
+    const { host, service } = serveFeeds();
+    host.serve('https://old.example/feed', redirectTo('https://cdn.example/shows/1/feed.xml'));
+    host.serve(
+      'https://cdn.example/shows/1/feed.xml',
+      rss(`${next('?page=2')}${ep('g2', 'Two', 2)}`),
+    );
+    host.serve('https://cdn.example/shows/1/feed.xml?page=2', rss(ep('g1', 'One', 1)));
+    const listing = await service.listEpisodes(
+      { feeds: [show(1, 'https://old.example/feed')], limit: 10, offset: 0, order: 'newest' },
+      staying(),
+    );
+    expect(listing.episodes.map(({ id }) => id)).toEqual(['g2', 'g1']);
+    expect(listing.feeds[0]).not.toHaveProperty('hasMorePages');
+    expect(host.count).toBe(3);
+  });
+
+  it('stops cleanly on empty page, zero new GUIDs, or visited-URL cycle', async () => {
+    const { host, service } = serveFeeds();
+    // 1. Empty page 2 (even though it still links page 3!)
+    const empty1 = 'https://empty.example/p1';
+    const empty2 = 'https://empty.example/p2';
+    const empty3 = 'https://empty.example/p3';
+    host.serve(empty1, rss(`${next(empty2)}${ep('a', 'A', 2)}`));
+    host.serve(empty2, rss(next(empty3)));
+    host.serve(empty3, rss(ep('never', 'Never', 1)));
+
+    // 2. Page 2 repeats only page 1 GUIDs
+    const dup1 = 'https://dup.example/p1';
+    const dup2 = 'https://dup.example/p2';
+    const dup3 = 'https://dup.example/p3';
+    host.serve(dup1, rss(`${next(dup2)}${ep('a', 'A', 2)}`));
+    host.serve(dup2, rss(`${next(dup3)}${ep('a', 'A again', 2)}`));
+    host.serve(dup3, rss(ep('never', 'Never', 1)));
+
+    // 3. Visited-URL cycle (p1 -> p2 -> p1)
+    const cyc1 = 'https://cyc.example/p1';
+    const cyc2 = 'https://cyc.example/p2';
+    host.serve(cyc1, rss(`${next(cyc2)}${ep('a', 'A', 2)}`));
+    host.serve(cyc2, rss(`${next(cyc1)}${ep('b', 'B', 1)}`));
+
+    const listing = await service.listEpisodes(
+      {
+        feeds: [show(1, empty1), show(2, dup1), show(3, cyc1)],
+        limit: 10,
+        offset: 0,
+        order: 'newest',
+      },
+      staying(),
+    );
+    expect(listing.feeds).toMatchObject([
+      { episodesInFeed: 1, feedId: 1, status: 'ok' },
+      { episodesInFeed: 1, feedId: 2, status: 'ok' },
+      { episodesInFeed: 2, feedId: 3, status: 'ok' },
+    ]);
+    for (const report of listing.feeds) expect(report).not.toHaveProperty('hasMorePages');
+    expect(host.requests(empty3)).toHaveLength(0);
+    expect(host.requests(dup3)).toHaveLength(0);
+    expect(host.count).toBe(6);
+  });
+
+  it('caps each feed at 20 pages and sets hasMorePages only when a 21st page remains', async () => {
+    const { host, service } = serveFeeds();
+    const serveChain = (domain: string, totalPages: number) => {
+      for (let p = 1; p <= totalPages; p++) {
+        const url = `https://${domain}/p${p}`;
+        const link = p < totalPages ? next(`https://${domain}/p${p + 1}`) : '';
+        host.serve(url, rss(`${link}${ep(`${domain}-${p}`, `Ep ${p}`, totalPages + 1 - p)}`));
+      }
+      return `https://${domain}/p1`;
+    };
+    const exact20 = serveChain('exact.example', 20);
+    const over21 = serveChain('over.example', 21);
+
+    const listing = await service.listEpisodes(
+      { feeds: [show(1, exact20), show(2, over21)], limit: 100, offset: 0, order: 'newest' },
+      staying(),
+    );
+    expect(listing.feeds[0]).toMatchObject({ episodesInFeed: 20, status: 'ok' });
+    expect(listing.feeds[0]).not.toHaveProperty('hasMorePages');
+    expect(listing.feeds[1]).toMatchObject({
+      episodesInFeed: 20,
+      hasMorePages: true,
+      status: 'ok',
+    });
+    expect(host.requests('https://over.example/p21')).toHaveLength(0);
+    expect(host.count).toBe(40);
+  });
+
+  it('caps each feed at 50 MB decoded across pages', async () => {
+    const { host, service } = serveFeeds();
+    const ok1 = 'https://fit.example/p1';
+    const ok2 = 'https://fit.example/p2';
+    host.serve(ok1, { body: padded(rss(`${next(ok2)}${ep('f2', 'Two', 2)}`), 25_000_000) });
+    host.serve(ok2, { body: padded(rss(ep('f1', 'One', 1)), 25_000_000) });
+
+    const big1 = 'https://big.example/p1';
+    const big2 = 'https://big.example/p2';
+    host.serve(big1, { body: padded(rss(`${next(big2)}${ep('b2', 'Two', 2)}`), 26_000_000) });
+    host.serve(big2, { body: padded(rss(ep('b1', 'One', 1)), 26_000_000) });
+
+    const listing = await service.listEpisodes(
+      { feeds: [show(1, ok1), show(2, big1)], limit: 10, offset: 0, order: 'newest' },
+      staying(),
+    );
+    expect(listing.feeds[0]).toMatchObject({ episodesInFeed: 2, status: 'ok' });
+    expect(listing.feeds[0]).not.toHaveProperty('hasMorePages');
+    expect(listing.feeds[1]).toMatchObject({ episodesInFeed: 1, hasMorePages: true, status: 'ok' });
+  });
+
+  it('caps extra network fetches at 40 per call and advances further from cache on repeat call', async () => {
+    const { host, service } = serveFeeds();
+    const shows = [1, 2, 3].map((id) => {
+      for (let p = 1; p <= 20; p++) {
+        const url = `https://s${id}.example/p${p}`;
+        const link = p < 20 ? next(`https://s${id}.example/p${p + 1}`) : '';
+        host.serve(url, rss(`${link}${ep(`s${id}-${p}`, `Show ${id} Ep ${p}`, 21 - p)}`));
+      }
+      return show(id, `https://s${id}.example/p1`);
+    });
+
+    // Call 1: 3 page-1s + 40 extra fetches = 43 HTTP requests total; 17 pages still unread.
+    const first = await service.listEpisodes(
+      { feeds: shows, limit: 100, offset: 0, order: 'newest' },
+      staying(),
+    );
+    expect(host.count).toBe(43);
+    expect(first.total).toBe(43);
+    expect(first.feeds.some((f) => 'hasMorePages' in f && f.hasMorePages)).toBe(true);
+
+    // Call 2: cached pages do not count toward the 40 cap; only the remaining 17 pages are fetched.
+    const second = await service.listEpisodes(
+      { feeds: shows, limit: 100, offset: 0, order: 'newest' },
+      staying(),
+    );
+    expect(host.count).toBe(60);
+    expect(second.total).toBe(60);
+    for (const report of second.feeds) expect(report).not.toHaveProperty('hasMorePages');
+  });
+
+  it('fetches page 1 of every named show before any page 2+ request draws a slot', async () => {
+    const { host, service } = serveFeeds();
+    const a1 = 'https://a.example/p1';
+    const a2 = 'https://a.example/p2';
+    const b1 = 'https://b.example/p1';
+    host.serve(a1, rss(`${next(a2)}${ep('a1', 'A1', 2)}`));
+    host.serve(a2, rss(ep('a2', 'A2', 1)));
+    host.serve(b1, rss(ep('b1', 'B1', 3)));
+    host.hold(b1);
+
+    const listing = service.listEpisodes(
+      { feeds: [show(1, a1), show(2, b1)], limit: 10, offset: 0, order: 'newest' },
+      staying(),
+    );
+    await host.arrived(1, a1);
+    await host.arrived(1, b1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Show A's page 1 finished, yet Show A's page 2 must not start while Show B's page 1 is pending.
+    expect(host.requests(a2)).toHaveLength(0);
+
+    host.release(b1);
+    const result = await listing;
+    expect(result.episodes.map(({ id }) => id)).toEqual(['b1', 'a1', 'a2']);
+    expect(host.requests(a2)).toHaveLength(1);
+  });
+
+  it('does not let one call’s extra pages starve another call’s page-1 reads', async () => {
+    const { host, service } = serveFeeds();
+    const slowShows = Array.from({ length: 5 }, (_, i) => {
+      const p1 = `https://slow${i}.example/p1`;
+      const p2 = `https://slow${i}.example/p2`;
+      host.serve(p1, rss(`${next(p2)}${ep(`s${i}-1`, 'One', 2)}`));
+      host.serve(p2, rss(ep(`s${i}-2`, 'Two', 1)));
+      host.hold(p2);
+      return show(i + 1, p1);
+    });
+    const fastShow = show(99, host.serve('https://fast.example/p1', rss(ep('f1', 'Fast', 1))));
+
+    const callA = service.listEpisodes(
+      { feeds: slowShows, limit: 10, offset: 0, order: 'newest' },
+      staying(),
+    );
+    // Wait until Call A's 5 extra-page fetches are all in flight.
+    await host.arrived(10);
+
+    // Call B's page-1 read completes immediately even while Call A's 5 extra pages are held!
+    const callB = await service.listEpisodes(
+      { feeds: [fastShow], limit: 10, offset: 0, order: 'newest' },
+      staying(),
+    );
+    expect(callB.episodes.map(({ id }) => id)).toEqual(['f1']);
+
+    for (let i = 0; i < 5; i++) host.release(`https://slow${i}.example/p2`);
+    expect((await callA).total).toBe(10);
+  });
+
+  it('preserves read pages on 30 s deadline and later-page failures, but rethrows caller cancel', async () => {
+    const deadlines = fakeDeadlines();
+    const { host, service } = serveFeeds();
+    const p1 = 'https://dl.example/p1';
+    const p2 = 'https://dl.example/p2';
+    host.serve(p1, rss(`${next(p2)}${ep('e1', 'One', 2)}`));
+    host.serve(p2, rss(ep('e2', 'Two', 1)));
+    host.hold(p2);
+
+    const timed = service.listEpisodes(
+      { feeds: [show(1, p1)], limit: 10, offset: 0, order: 'newest' },
+      { signal: withCallDeadline(new AbortController().signal) },
+    );
+    await host.arrived(1, p2);
+    deadlines.find(({ ms }) => ms === 30_000)?.pass();
+    await expect(timed).resolves.toMatchObject({
+      episodes: [{ id: 'e1' }],
+      feeds: [{ episodesInFeed: 1, hasMorePages: true, status: 'ok' }],
+      total: 1,
+    });
+
+    // Later-page failures (404, 500, truncated, not_a_feed) preserve page 1 with hasMorePages.
+    const failures: [string, Reply][] = [
+      ['404', { status: 404 }],
+      ['500', { status: 500 }],
+      ['cut', rss(ep('x', 'X')).slice(0, -10)],
+      ['html', '<html><body>nope</body></html>'],
+    ];
+    for (const [label, reply] of failures) {
+      const f1 = `https://fail-${label}.example/p1`;
+      const f2 = `https://fail-${label}.example/p2`;
+      host.serve(f1, rss(`${next(f2)}${ep('ok1', 'One', 1)}`));
+      host.serve(f2, reply);
+      const res = await service.listEpisodes(
+        { feeds: [show(10, f1)], limit: 10, offset: 0, order: 'newest' },
+        staying(),
+      );
+      expect(res.feeds[0], label).toMatchObject({
+        episodesInFeed: 1,
+        hasMorePages: true,
+        status: 'ok',
+      });
+    }
+
+    // Caller cancel during page 2 rejects with caller's reason (never degrades to partial result).
+    const c1 = 'https://cancel.example/p1';
+    const c2 = 'https://cancel.example/p2';
+    host.serve(c1, rss(`${next(c2)}${ep('c1', 'One', 1)}`));
+    host.serve(c2, rss(ep('c2', 'Two', 1)));
+    host.hold(c2);
+    const caller = new AbortController();
+    const reason = new Error('Caller left');
+    const cancelling = service.listEpisodes(
+      { feeds: [show(20, c1)], limit: 10, offset: 0, order: 'newest' },
+      { signal: caller.signal },
+    );
+    await host.arrived(1, c2);
+    caller.abort(reason);
+    await expect(cancelling).rejects.toBe(reason);
+  });
+
+  it('stops episode lookup as soon as all wanted GUIDs for a feed are found and schedules page 1 first', async () => {
+    const { host, service } = serveFeeds();
+    const a1 = 'https://ea.example/p1';
+    const a2 = 'https://ea.example/p2';
+    const a3 = 'https://ea.example/p3';
+    const b1 = 'https://eb.example/p1';
+    host.serve(a1, rss(`${next(a2)}${ep('a1', 'A1', 3)}`));
+    host.serve(a2, rss(`${next(a3)}${ep('a2', 'A2', 2)}`));
+    host.serve(a3, rss(ep('a3', 'A3', 1)));
+    host.serve(b1, rss(ep('b1', 'B1', 4)));
+    host.hold(b1);
+
+    const lookup = service.getEpisodes(
+      {
+        episodes: [
+          { feed: show(1, a1), id: 'a2' },
+          { feed: show(2, b1), id: 'b1' },
+        ],
+        includeChapters: false,
+      },
+      staying(),
+    );
+    await host.arrived(1, a1);
+    await host.arrived(1, b1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(host.requests(a2)).toHaveLength(0);
+
+    host.release(b1);
+    const results = await lookup;
+    expect(results.map((r) => (r.status === 'found' ? r.episode.id : r.status))).toEqual([
+      'a2',
+      'b1',
+    ]);
+    expect(host.requests(a2)).toHaveLength(1);
+    expect(host.requests(a3)).toHaveLength(0);
   });
 });

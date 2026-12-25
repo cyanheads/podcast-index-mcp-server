@@ -11,7 +11,12 @@ import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import { LOOKALIKE_LABELS } from '@/services/catalog/schema.js';
 import type { RelatedShow } from '@/services/catalog/show-record.js';
 import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
-import { NO_SHOW_REFERENCE, readShowInputs, showsSchema } from '../show-input.js';
+import {
+  episodeLinkNotice,
+  NO_SHOW_REFERENCE,
+  readShowInputs,
+  showsSchema,
+} from '../show-input.js';
 import {
   categoryText,
   code,
@@ -166,7 +171,7 @@ export const podcastGetRelatedShows = tool(NAME, {
       code: JsonRpcErrorCode.ValidationError,
       when: 'No entry in shows is an accepted show reference.',
       recovery:
-        'Send a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link. To look a show up by name, call podcast_search_shows.',
+        'Send a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, podcastindex.org link, or share link that holds the Apple ID. To look a show up by name, call podcast_search_shows.',
     },
   ],
 
@@ -215,6 +220,7 @@ export const podcastGetRelatedShows = tool(NAME, {
 
     const notice = joinNotices([
       limitNotice,
+      episodeLinkNotice(taken),
       missed > 0
         ? `${missed} of ${plural(inputs.length, 'reference')} matched no show: see guidance on ${missed === 1 ? 'that input' : 'those inputs'}.`
         : undefined,

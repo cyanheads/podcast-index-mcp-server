@@ -245,3 +245,47 @@ describe('a question of the wrong kind of file', () => {
     );
   });
 });
+
+describe('page metadata (bodyBytes and finalUrl)', () => {
+  it('records decoded bodyBytes and resolves relative rel="next" against finalUrl across load, ask, and renew', () => {
+    const index = new FeedIndex();
+    const xml = rss('<atom:link rel="next" href="?page=2"/><item><guid>a</guid></item>');
+    const finalUrl = 'https://cdn.example/shows/1/feed.xml';
+    const loaded = index.load(
+      loadOf(xml, {
+        finalUrl,
+        questions: [details, { count: 10, operation: 'list', order: 'newest', skip: 0 }],
+      }),
+      present,
+    );
+    expect(loaded).toMatchObject({
+      bodyBytes: new TextEncoder().encode(xml).byteLength,
+      finalUrl,
+      ok: true,
+    });
+    if (loaded.ok) {
+      expect(loaded.answers[0]).toMatchObject({ episodesInFeed: 1, hasMorePages: true });
+      expect(loaded.answers[1]).toMatchObject({
+        nextPageUrl: 'https://cdn.example/shows/1/feed.xml?page=2',
+      });
+    }
+
+    const asked = index.ask(FEED, details, 0, present);
+    expect(asked).toMatchObject({
+      answer: { episodesInFeed: 1, hasMorePages: true },
+      bodyBytes: new TextEncoder().encode(xml).byteLength,
+      finalUrl,
+      hit: true,
+    });
+
+    const renewed = index.renew(
+      { file: FEED, questions: [details], readAtMs: 5_000, validators: {} },
+      present,
+    );
+    expect(renewed).toMatchObject({
+      bodyBytes: new TextEncoder().encode(xml).byteLength,
+      finalUrl,
+      ok: true,
+    });
+  });
+});

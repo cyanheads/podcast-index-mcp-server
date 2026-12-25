@@ -97,7 +97,7 @@ describe('over the made-up shows', () => {
     ['https://podcastindex.org/podcast/201', 'feed_id'],
     ['1500000201', 'apple_id'],
     ['id1500000201', 'apple_id'],
-    ['https://podcasts.apple.com/us/podcast/hive-hour/id1500000201?i=1000', 'apple_id'],
+    ['https://podcasts.apple.com/us/podcast/hive-hour/id1500000201', 'apple_id'],
     ['https://itunes.apple.com/podcast?id=1500000201', 'apple_id'],
     ['0f1e2d3c-4b5a-5978-8695-0000000000c9', 'podcast_guid'],
     ['0F1E2D3C4B5A597886950000000000C9', 'podcast_guid'],
@@ -113,6 +113,18 @@ describe('over the made-up shows', () => {
       snapshot_date: '2026-12-19',
     });
     expect(structured.results[0]?.show?.title).toBe('Hive Hour');
+  });
+
+  it('finds a show from an Apple Podcasts ?i= episode link and notes only the show was read', async () => {
+    const input = 'https://podcasts.apple.com/us/podcast/hive-hour/id1500000201?i=1000';
+    const result = await getShows([input]);
+    expect(result.structured).toEqual({
+      deferred: [],
+      notice: expect.stringMatching(/only the show.*podcast_list_episodes/i),
+      results: [{ input, found: true, matched_by: 'apple_id', show: model.row(201).show }],
+      snapshot_date: '2026-12-19',
+    });
+    expect(readLookups(blocksOf(result))).toEqual(result.structured);
   });
 
   it('answers a miss of each kind with what was looked up, and where to look instead', async () => {

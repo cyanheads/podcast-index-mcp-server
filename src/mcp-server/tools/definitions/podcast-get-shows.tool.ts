@@ -30,7 +30,12 @@ import {
   wasRead,
 } from '../episode-output.js';
 import { wholeNumberSchema } from '../limits.js';
-import { NO_SHOW_REFERENCE, readShowInputs, showsSchema } from '../show-input.js';
+import {
+  episodeLinkNotice,
+  NO_SHOW_REFERENCE,
+  readShowInputs,
+  showsSchema,
+} from '../show-input.js';
 import {
   asOfText,
   code,
@@ -56,7 +61,15 @@ const feedDetailsSchema = z.object({
   read_at: z.string().optional().describe('When the feed was read, ISO 8601 UTC.'),
   episodes_in_feed: wholeNumberSchema()
     .optional()
-    .describe('Episodes the feed lists now. A publisher may list only recent ones.'),
+    .describe(
+      'Episodes the feed lists now (page 1 only when has_more_pages is true). A publisher may list only recent ones.',
+    ),
+  has_more_pages: z
+    .boolean()
+    .optional()
+    .describe(
+      'true when page 1 links older pages with rel="next", which feed_details does not read. Absent on single-page feeds.',
+    ),
   newest_in_feed: z
     .string()
     .optional()
@@ -105,6 +118,7 @@ function toFeedDetails(result: FeedDetailsResult): FeedDetails {
     status,
     read_at: isoTime(result.readAtMs),
     episodes_in_feed: result.episodesInFeed,
+    ...(result.hasMorePages && { has_more_pages: true }),
     ...(newestMs !== undefined && { newest_in_feed: isoDay(newestMs) }),
     people,
     funding,
@@ -119,6 +133,13 @@ function toFeedDetails(result: FeedDetailsResult): FeedDetails {
   };
 }
 
+function pagedDetailsNotice(details: readonly FeedDetailsResult[]): string | undefined {
+  const paged = details.filter((result) => wasRead(result) && result.hasMorePages);
+  if (paged.length === 0) return;
+  const listed = paged.map(({ feedId }) => `feed ${feedId}`).join(', ');
+  return `${paged.length === 1 ? 'One feed' : `${paged.length} feeds`} (${listed}) ${paged.length === 1 ? 'links' : 'link'} older pages that feed_details did not read, so episodes_in_feed is page 1’s count only. Call podcast_list_episodes for older episodes.`;
+}
+
 function feedSection(feed: FeedDetails): string {
   return [
     [
@@ -129,6 +150,7 @@ function feedSection(feed: FeedDetails): string {
         `Episodes in feed: ${feed.episodes_in_feed?.toLocaleString('en-US') ?? 'Not given'}`,
         `Newest in feed: ${feed.newest_in_feed ?? 'Not given'}`,
         `Medium: ${nameText(feed.medium)}`,
+        ...(feed.has_more_pages ? ['More pages: yes (page 1 only)'] : []),
       ].join(' | '),
       placeAndTermsLine(feed.location, feed.license),
     ].join('\n'),
@@ -158,7 +180,7 @@ function feedSection(feed: FeedDetails): string {
 export const podcastGetShows = tool('podcast_get_shows', {
   title: 'Get Podcasts',
   description:
-    'Look up podcasts by feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link, up to 100 at once. Returns each show’s catalog record, including whether the feed is probably a copy of another show. Set feed_details to also read the first 10 shows’ own feeds for hosts, funding links, medium, license, location, trailers, and the live episode count and newest date. To find a show by name, use podcast_search_shows; for its episodes, send feed_id in shows to podcast_list_episodes.',
+    'Look up podcasts by feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, podcastindex.org link, or share link that holds the Apple ID, up to 100 at once. Returns each show’s catalog record, including whether the feed is probably a copy of another show. Set feed_details to also read the first 10 shows’ own feeds for hosts, funding links, medium, license, location, trailers, and the live episode count and newest date. To find a show by name, use podcast_search_shows; for its episodes, send feed_id in shows to podcast_list_episodes.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -252,7 +274,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
       code: JsonRpcErrorCode.ValidationError,
       when: 'No entry in shows is an accepted show reference.',
       recovery:
-        'Send a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link. To look a show up by name, call podcast_search_shows.',
+        'Send a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, podcastindex.org link, or share link that holds the Apple ID. To look a show up by name, call podcast_search_shows.',
     },
   ],
 
@@ -298,6 +320,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
     });
 
     const notice = joinNotices([
+      episodeLinkNotice(taken),
       missed > 0
         ? `${missed} of ${plural(taken.length, 'reference')} matched no show: see guidance on ${missed === 1 ? 'that result' : 'those results'}.`
         : undefined,
@@ -305,6 +328,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
         ? `${plural(unread.length, 'feed')} could not be read, so only the catalog record is given: ${unreadFeedsText(unread)}. ${unreadFeedsAdvice(unread)}`
         : undefined,
       staleNotice(details.filter(wasRead)),
+      pagedDetailsNotice(details),
       feedsDeferred.length > 0
         ? `Only the first ${MAX_FEEDS} shows’ feeds were read. Call again with feed_details and shows set to the ${feedsDeferred.length} in feed_details_deferred.`
         : undefined,

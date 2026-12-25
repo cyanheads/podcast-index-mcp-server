@@ -116,6 +116,30 @@ describe('the service as the server starts it', () => {
     ).resolves.toMatchObject({ failed: [{ reason: 'unreachable' }], status: 'unavailable' });
     expect(host.count).toBe(1);
   });
+
+  it('refuses a rel="next" link to a private address and keeps page 1 with hasMorePages', async () => {
+    const { host, service } = await start();
+    resolver.addresses.set('inside.example', '10.0.0.8');
+    const url1 = host.serve(
+      'https://feeds.example/p1',
+      rss('<atom:link rel="next" href="http://127.0.0.1/p2"/><item><guid>a</guid></item>'),
+    );
+    const url2 = host.serve(
+      'https://feeds.example/p2',
+      rss('<atom:link rel="next" href="https://inside.example/p2"/><item><guid>b</guid></item>'),
+    );
+    const listing = await service.listEpisodes(
+      { feeds: [show(1, url1), show(2, url2)], limit: 10, offset: 0, order: 'newest' },
+      staying(),
+    );
+    expect(listing.episodes.map(({ id }) => id)).toEqual(['a', 'b']);
+    expect(listing.feeds).toMatchObject([
+      { episodesInFeed: 1, feedId: 1, hasMorePages: true, status: 'ok' },
+      { episodesInFeed: 1, feedId: 2, hasMorePages: true, status: 'ok' },
+    ]);
+    expect(host.count).toBe(2);
+    expect(host.unexpected).toEqual([]);
+  });
 });
 
 describe('contact details of a show’s owner', () => {

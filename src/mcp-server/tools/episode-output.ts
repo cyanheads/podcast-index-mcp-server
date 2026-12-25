@@ -314,9 +314,12 @@ export function episodeMissGuidance(feedId: number, miss: EpisodeMiss): string {
     const feeds = [{ feedId, ...miss.feed }];
     return `The show’s feed could not be read, which says nothing about the episode: ${unreadFeedsText(feeds)}. ${unreadFeedsAdvice(feeds)}`;
   }
-  const { episodesInFeed, feed, oldestMs } = miss;
+  const { episodesInFeed, feed, hasMorePages, oldestMs } = miss;
   const copy = feed.status === 'stale' ? ` in the copy read at ${isoTime(feed.readAtMs)}` : '';
   const oldest = oldestMs === undefined ? '' : `, the oldest from ${isoDay(oldestMs)}`;
+  if (hasMorePages) {
+    return `Feed ${feedId} did not list this episode in the ${plural(episodesInFeed, 'episode')} read${copy}${oldest}, and older pages were not read; the episode may be on an unread older page. Call again to read further, or call podcast_list_episodes with shows ["${feedId}"] for the episodes listed so far.`;
+  }
   return `Feed ${feedId} does not list this episode${copy}. It holds ${plural(episodesInFeed, 'episode')}${oldest}; publishers drop old episodes and sometimes change their GUIDs. Call podcast_list_episodes with shows ["${feedId}"] for the episodes it lists now.`;
 }
 

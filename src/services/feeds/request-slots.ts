@@ -10,6 +10,11 @@ const CALL_REQUESTS = 5;
 const CALL_REQUESTS_PER_HOST = 2;
 const PROCESS_REQUESTS = 10;
 const PROCESS_REQUESTS_PER_HOST = 4;
+/** Optional extra-page fetches take at most half the process's slots so primary page-1 reads keep room. */
+const PROCESS_LOW_REQUESTS = 5;
+const PROCESS_LOW_REQUESTS_PER_HOST = 2;
+
+export type RequestPriority = 'normal' | 'low';
 
 /** Counts the requests going on, in all and by host, against a limit for each. */
 export class RequestBudget {
@@ -47,10 +52,13 @@ interface Applicant {
   readonly budgets: () => Iterable<RequestBudget>;
   readonly grant: (release: () => void) => void;
   readonly host: string;
+  /** Re-evaluated on admission so a shared read promotes if a primary caller joins it. */
+  readonly priority: () => RequestPriority;
 }
 
-/** Hands out the process's slots: calls take turns, with those of their requests that may go. */
+/** Hands out the process's slots: primary requests precede optional ones, and calls take turns within each tier. */
 export class RequestSlots {
+  readonly #low = new RequestBudget(PROCESS_LOW_REQUESTS, PROCESS_LOW_REQUESTS_PER_HOST);
   readonly #process = new RequestBudget(PROCESS_REQUESTS, PROCESS_REQUESTS_PER_HOST);
   readonly #turns = new Turns();
   /** In the order of arrival. */
@@ -65,6 +73,7 @@ export class RequestSlots {
     host: string,
     budgets: () => Iterable<RequestBudget>,
     signal: AbortSignal,
+    priority: () => RequestPriority = () => 'normal',
   ): Promise<() => void> {
     return new Promise((resolve, reject) => {
       if (signal.aborted) {
@@ -82,6 +91,7 @@ export class RequestSlots {
           resolve(release);
         },
         host,
+        priority,
       };
       signal.addEventListener('abort', onAbort, { once: true });
       this.#waiting.push(applicant);
@@ -92,14 +102,16 @@ export class RequestSlots {
   /** Lets in every waiting request that now has room. Called again when another call joins one. */
   admit(): void {
     for (let next = this.#next(); next; next = this.#next()) {
-      const { applicant, budget } = next;
+      const { applicant, budget, priority } = next;
       const { grant, host } = applicant;
       this.#waiting.splice(this.#waiting.indexOf(applicant), 1);
       this.#turns.take([budget]);
       this.#process.add(host);
+      if (priority === 'low') this.#low.add(host);
       budget.add(host);
       grant(() => {
         this.#process.remove(host);
+        if (priority === 'low') this.#low.remove(host);
         budget.remove(host);
         this.admit();
       });
@@ -107,14 +119,25 @@ export class RequestSlots {
   }
 
   /** The waiting request to go next, and the budget with room that it counts against. */
-  #next(): { applicant: Applicant; budget: RequestBudget } | undefined {
-    const able = this.#waiting
-      .filter(({ host }) => this.#process.hasRoom(host))
+  #next(): { applicant: Applicant; budget: RequestBudget; priority: RequestPriority } | undefined {
+    const primary = this.#able('normal');
+    if (primary.length > 0) return this.#turns.next(primary, ({ budget }) => [budget]);
+    return this.#turns.next(this.#able('low'), ({ budget }) => [budget]);
+  }
+
+  #able(
+    wanted: RequestPriority,
+  ): { applicant: Applicant; budget: RequestBudget; priority: RequestPriority }[] {
+    return this.#waiting
+      .filter((applicant) => {
+        if (applicant.priority() !== wanted) return false;
+        if (!this.#process.hasRoom(applicant.host)) return false;
+        return wanted === 'normal' || this.#low.hasRoom(applicant.host);
+      })
       .flatMap((applicant) =>
         [...applicant.budgets()]
           .filter((budget) => budget.hasRoom(applicant.host))
-          .map((budget) => ({ applicant, budget })),
+          .map((budget) => ({ applicant, budget, priority: wanted })),
       );
-    return this.#turns.next(able, ({ budget }) => [budget]);
   }
 }

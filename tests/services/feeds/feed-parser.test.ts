@@ -778,6 +778,129 @@ describe('contact details', () => {
       true,
     );
   });
+
+  it('leave out a mailto next-page link', () => {
+    expect(leaks(rss(`<atom:link rel="next" href="mailto:${SECRET}@example.com"/>`))).toBe(false);
+  });
+});
+
+describe('paged feeds (rel="next")', () => {
+  it('omits nextPageUrl on a single-page feed without rel="next"', () => {
+    const feed = channel(
+      '<atom:link href="https://kiupdate.podigee.io/feed/mp3" rel="self"/><atom:link href="https://kiupdate.podigee.io/feed/mp3" rel="first"/><atom:link href="https://kiupdate.podigee.io/feed/mp3?page=2" rel="last"/><link>https://www.heise.de/</link>',
+    );
+    expect(feed).not.toHaveProperty('nextPageUrl');
+  });
+
+  it.each([
+    [
+      'Podigee href-before-rel',
+      rss(
+        '<atom:link href="https://kiupdate.podigee.io/feed/mp3" rel="self"/><atom:link href="https://kiupdate.podigee.io/feed/mp3?page=2" rel="next"/>',
+      ),
+      'https://kiupdate.podigee.io/feed/mp3?page=2',
+    ],
+    [
+      'Omny rel-before-href with type',
+      rss(
+        '<atom:link rel="self" type="application/rss+xml" href="https://www.omnycontent.com/d/playlist/p/podcast.rss" /><atom:link rel="next" type="application/rss+xml" href="https://www.omnycontent.com/d/playlist/p/podcast.rss?page=2" />',
+      ),
+      'https://www.omnycontent.com/d/playlist/p/podcast.rss?page=2',
+    ],
+    [
+      'SoundCloud cursor query',
+      rss(
+        '<atom:link href="https://feeds.soundcloud.com/users/soundcloud:users:21436304/sounds.rss?before=727824955" rel="next" type="application/rss+xml"/>',
+      ),
+      'https://feeds.soundcloud.com/users/soundcloud:users:21436304/sounds.rss?before=727824955',
+    ],
+    [
+      'custom Atom prefix',
+      rss(
+        '<a:link rel="next" href="https://example.com/feed?page=2"/>',
+        'xmlns:a="http://www.w3.org/2005/Atom"',
+      ),
+      'https://example.com/feed?page=2',
+    ],
+    [
+      'undeclared atom: prefix',
+      rss('<atom:link rel="next" href="https://example.com/feed?page=2"/>', ''),
+      'https://example.com/feed?page=2',
+    ],
+    [
+      'default Atom namespace on link in RSS',
+      rss(
+        '<link xmlns="http://www.w3.org/2005/Atom" rel="next" href="https://example.com/feed?page=2"/>',
+        '',
+      ),
+      'https://example.com/feed?page=2',
+    ],
+    [
+      'Atom feed <link>',
+      '<feed xmlns="http://www.w3.org/2005/Atom"><title>Hive</title><link rel="self" href="https://example.com/atom"/><link rel="next" href="https://example.com/atom?page=2"/></feed>',
+      'https://example.com/atom?page=2',
+    ],
+    [
+      'prefixed Atom feed <a:link>',
+      '<a:feed xmlns:a="http://www.w3.org/2005/Atom"><a:link rel="next" href="https://example.com/atom?page=2"/></a:feed>',
+      'https://example.com/atom?page=2',
+    ],
+    [
+      'space-separated and uppercase rel tokens',
+      rss('<atom:link rel="  archive  NEXT " href="https://example.com/feed?page=2&amp;a=1"/>'),
+      'https://example.com/feed?page=2&a=1',
+    ],
+  ])('extracts channel-level rel="next" from %s', (_name, xml, expected) => {
+    const result = parseFeed(xml);
+    expect(result.ok).toBe(true);
+    if (result.ok) expect(result.feed.nextPageUrl).toBe(expected);
+  });
+
+  it('resolves relative hrefs against baseUrl and strips fragments', () => {
+    const base = 'https://cdn.example/shows/hive/feed.xml';
+    for (const [href, expected] of [
+      ['?page=2', 'https://cdn.example/shows/hive/feed.xml?page=2'],
+      ['page-2.xml', 'https://cdn.example/shows/hive/page-2.xml'],
+      ['/v2/feed?page=2#top', 'https://cdn.example/v2/feed?page=2'],
+      ['//other.example/feed?page=2', 'https://other.example/feed?page=2'],
+    ] as const) {
+      const result = parseFeed(rss(`<atom:link rel="next" href="${href}"/>`), base);
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.feed.nextPageUrl).toBe(expected);
+    }
+    // Without a base URL, a relative href cannot be resolved and is dropped.
+    expect(channel('<atom:link rel="next" href="?page=2"/>').nextPageUrl).toBeUndefined();
+  });
+
+  it('ignores item-level, nested, non-next, and non-http(s) links', () => {
+    const base = 'https://example.com/feed.xml';
+    for (const xml of [
+      rss(
+        '<item><guid>a</guid><atom:link rel="next" href="https://example.com/item-next"/></item>',
+      ),
+      '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>1</id><link rel="next" href="https://example.com/entry-next"/></entry></feed>',
+      rss('<image><atom:link rel="next" href="https://example.com/nested-next"/></image>'),
+      rss('<atom:link rel="next-page" href="https://example.com/p2"/>'),
+      rss('<atom:link rel="previous" href="https://example.com/p0"/>'),
+      rss('<atom:link rel="next" href="ftp://example.com/p2"/>'),
+      rss('<atom:link rel="next" href="file:///etc/passwd"/>'),
+      rss('<atom:link rel="next" href="javascript:alert(1)"/>'),
+      rss('<atom:link rel="next" href="mailto:a@example.com"/>'),
+      rss('<atom:link rel="next" href="  "/>'),
+    ]) {
+      const result = parseFeed(xml, base);
+      expect(result.ok, xml).toBe(true);
+      if (result.ok) expect(result.feed.nextPageUrl, xml).toBeUndefined();
+    }
+    // Falls through an invalid rel="next" to the first valid http(s) one.
+    const fallback = parseFeed(
+      rss(
+        '<atom:link rel="next" href="javascript:void(0)"/><atom:link rel="next" href="?page=2"/>',
+      ),
+      base,
+    );
+    expect(fallback.ok && fallback.feed.nextPageUrl).toBe('https://example.com/feed.xml?page=2');
+  });
 });
 
 describe('cost', () => {

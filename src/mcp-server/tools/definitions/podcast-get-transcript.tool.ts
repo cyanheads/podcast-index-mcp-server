@@ -8,7 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import type { TranscriptReading } from '@/services/feeds/feed-operations.js';
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
-import { answerEpisodes, readEpisodeInput } from '../episode-input.js';
+import { answerEpisode, invalidEpisodeInputFailure, readEpisodeInput } from '../episode-input.js';
 import {
   episodeMissGuidance,
   failedFormatsSection,
@@ -59,14 +59,16 @@ function pageNotice(
 export const podcastGetTranscript = tool(NAME, {
   title: 'Get Podcast Transcript',
   description:
-    'Read one episode’s transcript as timed passages, from the start or from any second of it. Takes an episode value from podcast_list_episodes. To read around a quote, set offset to the passage number of a podcast_search_transcripts match, less one or two; to find a quote, use that tool. Speaker labels are the publisher’s and are often numbers, not names: the opening usually shows which is the host.',
+    'Read one episode’s transcript as timed passages, from the start or from any second of it. Takes an episode value from podcast_list_episodes or a pod.link or episodes.fm episode link. To read around a quote, set offset to the passage number of a podcast_search_transcripts match, less one or two; to find a quote, use that tool. Speaker labels are the publisher’s and are often numbers, not names: the opening usually shows which is the host.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
     episode: z
       .string()
       .min(1)
-      .describe('The episode value of a podcast_list_episodes row: {feed_id}/{guid}.'),
+      .describe(
+        'The episode value of a podcast_list_episodes row ({feed_id}/{guid}) or a pod.link or episodes.fm episode link.',
+      ),
     language: z
       .string()
       .optional()
@@ -87,7 +89,15 @@ export const podcastGetTranscript = tool(NAME, {
   }),
 
   output: z.object({
-    episode: z.string().describe('The {feed_id}/{guid} reference.'),
+    episode: z
+      .string()
+      .describe(
+        'Canonical {feed_id}/{guid} reference, or the input as sent when it could not be resolved to one.',
+      ),
+    input: z
+      .string()
+      .optional()
+      .describe('The episode link as sent, when it differs from episode.'),
     found: z.boolean().describe('Whether there is a transcript to read.'),
     title: z.string().optional().describe('Episode title, as published.'),
     show_title: z.string().optional().describe('Show title, from the feed, else from the catalog.'),
@@ -140,8 +150,9 @@ export const podcastGetTranscript = tool(NAME, {
     {
       reason: 'invalid_episode_reference',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'episode does not have the form {feed_id}/{guid}.',
-      recovery: 'Copy the episode value from a podcast_list_episodes row.',
+      when: 'episode is not a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
+      recovery:
+        'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.',
     },
     {
       reason: 'feed_unavailable',
@@ -164,10 +175,7 @@ export const podcastGetTranscript = tool(NAME, {
   async handler(input, ctx) {
     const named = readEpisodeInput(input.episode);
     if (!named.reference) {
-      throw ctx.fail(
-        'invalid_episode_reference',
-        `episode does not have the form {feed_id}/{guid}: "${named.episode}".`,
-      );
+      throw ctx.fail('invalid_episode_reference', ...invalidEpisodeInputFailure(named));
     }
     const { from_s: fromS, offset } = input;
     const language = input.language?.trim() || undefined;
@@ -178,26 +186,25 @@ export const podcastGetTranscript = tool(NAME, {
       cap: MAX_LIMIT,
     });
     const signal = withCallDeadline(ctx.signal);
-    const [entry] = await answerEpisodes([named], signal, (episodes) =>
-      Promise.all(
-        episodes.map((episode) =>
-          getFeedService().readTranscript(
-            {
-              episode,
-              limit,
-              offset,
-              ...(fromS !== undefined && { fromS }),
-              ...(language !== undefined && { language }),
-            },
-            { context: ctx, signal },
-          ),
-        ),
+    const entry = await answerEpisode(named, signal, (episode) =>
+      getFeedService().readTranscript(
+        {
+          episode,
+          limit,
+          offset,
+          ...(fromS !== undefined && { fromS }),
+          ...(language !== undefined && { language }),
+        },
+        { context: ctx, signal },
       ),
     );
-    const { episode } = named;
+    const identity = {
+      episode: entry.episode,
+      ...(entry.input !== undefined && { input: entry.input }),
+    };
     if (!('answer' in entry)) {
       return {
-        episode,
+        ...identity,
         found: false,
         available_languages: [],
         passages: [],
@@ -211,7 +218,7 @@ export const podcastGetTranscript = tool(NAME, {
     }
     if (answer.status === 'not_listed') {
       return {
-        episode,
+        ...identity,
         found: false,
         ...(feed.title !== undefined && { show_title: feed.title }),
         available_languages: [],
@@ -241,7 +248,7 @@ export const podcastGetTranscript = tool(NAME, {
     ]);
     if (notice) ctx.enrich.notice(notice);
     const heading = {
-      episode,
+      ...identity,
       found: isRead,
       ...(answer.title !== undefined && { title: answer.title }),
       ...(answer.showTitle !== undefined && { show_title: answer.showTitle }),
@@ -275,7 +282,7 @@ export const podcastGetTranscript = tool(NAME, {
     const sections = [
       [
         `# ${nameText(result.title)}`,
-        `Episode ${code(result.episode)} | Show: ${nameText(result.show_title)}`,
+        `Episode ${code(result.episode)}${result.input === undefined ? '' : ` | Input: ${code(result.input)}`} | Show: ${nameText(result.show_title)}`,
         [
           `Transcript found: ${result.found ? 'yes' : 'no'}`,
           ...(total === undefined ? [] : [plural(total, 'passage')]),

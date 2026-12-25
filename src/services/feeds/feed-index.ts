@@ -12,6 +12,7 @@ import { parseChapters } from './chapters.js';
 import { decodeBody } from './decode.js';
 import {
   detailsOf,
+  type EpisodesQuestion,
   type FeedEpisodes,
   type FeedList,
   findEpisodes,
@@ -75,7 +76,7 @@ export interface FileOperations {
   /** Of a feed. */
   details: { request: object; result: FeedDetails };
   /** Of a feed. */
-  episodes: { request: { ids: readonly string[] }; result: FeedEpisodes };
+  episodes: { request: EpisodesQuestion; result: FeedEpisodes };
   /** Of a feed: matches `skip` to `skip + count`. */
   list: { request: ListQuestion; result: FeedList };
   /** Of a transcript. */
@@ -95,7 +96,7 @@ export type FileQuestion = {
 
 /** An answer from a cached copy, or what is known of a copy too old to answer from. */
 export type CachedAnswer =
-  | { answer: FileAnswer; hit: true; readAtMs: number }
+  | { answer: FileAnswer; bodyBytes: number; finalUrl: string; hit: true; readAtMs: number }
   | { hit: false; readAtMs?: number; validators?: Validators };
 
 /** A file that has just arrived, with the questions waiting on it. */
@@ -103,13 +104,15 @@ export interface LoadRequest {
   body: ArrayBuffer;
   contentType?: string;
   file: PublisherFile;
+  /** Final URL after redirects, used to resolve relative `rel="next"` links. Defaults to `file.url`. */
+  finalUrl?: string;
   questions: readonly FileQuestion[];
   readAtMs: number;
   validators: Validators;
 }
 
 export type LoadResult =
-  | { answers: FileAnswer[]; ok: true }
+  | { answers: FileAnswer[]; bodyBytes: number; finalUrl: string; ok: true }
   | {
       /** Set when the parser broke, which is this server's fault. It quotes nothing from the file. */
       fault?: string;
@@ -129,7 +132,9 @@ type Content =
   | { format: TranscriptFormat; kind: 'transcript'; passages: Passage[] };
 
 interface Entry {
+  bodyBytes: number;
   content: Content;
+  finalUrl: string;
   readAtMs: number;
   sizeBytes: number;
   validators: Validators;
@@ -159,19 +164,34 @@ export class FeedIndex {
   ): CachedAnswer {
     const entry = this.#caches[file.kind].get(fileKey(file));
     if (!entry) return { hit: false };
-    const { content, readAtMs, validators } = entry;
+    const { bodyBytes, content, finalUrl, readAtMs, validators } = entry;
     if (readAtMs < sinceMs) return { hit: false, readAtMs, validators };
-    return { answer: answer(content, question, checkpoint), hit: true, readAtMs };
+    return {
+      answer: answer(content, question, checkpoint),
+      bodyBytes,
+      finalUrl,
+      hit: true,
+      readAtMs,
+    };
   }
 
   /** Parses a body, keeps the result if it is one, and answers the questions waiting on it. */
   load(request: LoadRequest, checkpoint: Checkpoint): LoadResult {
-    const { file, questions, readAtMs, validators } = request;
-    const parsed = parse(request);
+    const { body, file, questions, readAtMs, validators } = request;
+    const bodyBytes = body.byteLength;
+    const finalUrl = request.finalUrl ?? file.url;
+    const parsed = parse(request, finalUrl);
     if (!parsed.ok) return parsed;
     const { content, sizeBytes } = parsed;
-    this.#caches[file.kind].set(fileKey(file), { content, readAtMs, sizeBytes, validators });
-    return answerAll(content, questions, checkpoint);
+    this.#caches[file.kind].set(fileKey(file), {
+      bodyBytes,
+      content,
+      finalUrl,
+      readAtMs,
+      sizeBytes,
+      validators,
+    });
+    return answerAll(content, questions, checkpoint, bodyBytes, finalUrl);
   }
 
   /** Marks a cached copy as read just now. `undefined` when it has been dropped meanwhile. */
@@ -183,7 +203,7 @@ export class FeedIndex {
     if (!entry) return;
     entry.readAtMs = readAtMs;
     entry.validators = { ...entry.validators, ...validators };
-    return answerAll(entry.content, questions, checkpoint);
+    return answerAll(entry.content, questions, checkpoint, entry.bodyBytes, entry.finalUrl);
   }
 }
 
@@ -237,7 +257,7 @@ const BROKEN = {
   transcript: 'unreadable',
 } as const satisfies Record<FileKind, FileFailureReason>;
 
-function parse({ body, contentType, file }: LoadRequest): Parsed {
+function parse({ body, contentType, file }: LoadRequest, finalUrl: string): Parsed {
   try {
     const text = decodeBody(new Uint8Array(body), contentType);
     switch (file.kind) {
@@ -252,7 +272,7 @@ function parse({ body, contentType, file }: LoadRequest): Parsed {
         };
       }
       case 'feed': {
-        const result = parseFeed(text);
+        const result = parseFeed(text, finalUrl);
         if (!result.ok) return result;
         const { feed } = result;
         return { content: { feed, kind: 'feed' }, ok: true, sizeBytes: feedBytes(text, feed) };
@@ -307,8 +327,15 @@ function answerAll(
   content: Content,
   questions: readonly FileQuestion[],
   checkpoint: Checkpoint,
+  bodyBytes: number,
+  finalUrl: string,
 ): LoadResult {
-  return { answers: questions.map((question) => answer(content, question, checkpoint)), ok: true };
+  return {
+    answers: questions.map((question) => answer(content, question, checkpoint)),
+    bodyBytes,
+    finalUrl,
+    ok: true,
+  };
 }
 
 function answer(content: Content, question: FileQuestion, checkpoint: Checkpoint): FileAnswer {
@@ -321,7 +348,12 @@ function answer(content: Content, question: FileQuestion, checkpoint: Checkpoint
       if (content.kind === 'feed') return detailsOf(content.feed);
       break;
     case 'episodes':
-      if (content.kind === 'feed') return findEpisodes(content.feed, question.ids);
+      if (content.kind === 'feed') {
+        return findEpisodes(content.feed, question.ids, {
+          ...(question.excludeIds && { excludeIds: question.excludeIds }),
+          ...(question.showPeople && { showPeople: question.showPeople }),
+        });
+      }
       break;
     case 'list':
       if (content.kind === 'feed') return listEpisodes(content.feed, question, checkpoint);

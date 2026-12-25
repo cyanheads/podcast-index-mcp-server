@@ -37,11 +37,13 @@ export interface FeedReference {
   title?: string;
 }
 
-/** An episode to read. `id` is what follows `{feed_id}/`; its runs of whitespace are collapsed on lookup. */
-export interface EpisodeReference {
-  feed: FeedReference;
-  id: string;
-}
+/**
+ * An episode to read: exact GUID (`id`, whose whitespace is collapsed on lookup), or lowercase
+ * hex MD5 of the GUID (`md5`, with an optional base64-decoded `fallbackId` tried only if MD5
+ * misses across all read pages).
+ */
+export type EpisodeReference =
+  { feed: FeedReference; id: string } | { fallbackId?: string; feed: FeedReference; md5: string };
 
 // How a feed was read
 
@@ -141,6 +143,8 @@ export interface FeedCounts {
   episodesInFeed: number;
   episodesWithChapters: number;
   episodesWithTranscript: number;
+  /** Set when the feed links older pages that were not read in this call. */
+  hasMorePages?: true;
   /** Episodes that pass every filter. */
   matches: number;
   /** The newest date in the feed. Absent when no episode has one, like the oldest. */
@@ -160,6 +164,8 @@ export interface EpisodeListing {
   episodes: ListedEpisode[];
   /** One per feed asked for, in that order. */
   feeds: FeedReport[];
+  /** Set when an episode title contains capital `NOT`, so all feeds were searched with `query.asTitle`. */
+  notAsWord?: true;
   /** Matches in all feeds: the sum of their `matches`. */
   total: number;
 }
@@ -168,7 +174,14 @@ export interface EpisodeListing {
 
 /** An episode there is nothing to say about: its feed no longer lists it, or could not be read. */
 export type EpisodeMiss =
-  | { episodesInFeed: number; feed: FeedCopy; oldestMs?: number; status: 'not_listed' }
+  | {
+      episodesInFeed: number;
+      feed: FeedCopy;
+      /** Set when the feed links older pages that were not read in this call. */
+      hasMorePages?: true;
+      oldestMs?: number;
+      status: 'not_listed';
+    }
   | { feed: FeedFailure; status: 'feed_unavailable' };
 
 export interface EpisodesRequest {
@@ -208,6 +221,8 @@ export type EpisodeLookup =
 export interface FeedDetails {
   episodesInFeed: number;
   funding: Funding[];
+  /** Set when page 1 links older pages with `rel="next"`, which `feed_details` does not read. */
+  hasMorePages?: true;
   license?: License;
   location?: Location;
   medium?: string;
@@ -242,6 +257,8 @@ export interface FailedTranscript {
 interface TranscriptHeading {
   /** The languages its transcripts are in, each once, as lowercase tags. One that declares none is in the show's. */
   availableLanguages: string[];
+  /** The episode's canonical GUID as listed in the feed. */
+  episodeId: string;
   feed: FeedCopy;
   showTitle?: string;
   title?: string;

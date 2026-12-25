@@ -4,6 +4,7 @@
  * @module services/feeds/feed-episodes
  */
 
+import { createHash } from 'node:crypto';
 import { normalizeLanguage } from '@/services/text/language-names.js';
 import {
   collapseWhitespace,
@@ -11,7 +12,13 @@ import {
   foldText,
   nameSpellings,
 } from '@/services/text/normalize.js';
-import { firstTerm, holds, matchesText, type ParsedQuery } from '@/services/text/query-parser.js';
+import {
+  firstTerm,
+  hasCapitalNotInTitle,
+  holds,
+  matchesText,
+  type ParsedQuery,
+} from '@/services/text/query-parser.js';
 import type { Checkpoint } from '@/services/worker-client.js';
 import {
   byPublished,
@@ -39,7 +46,19 @@ export type FeedRow = Omit<ListedEpisode, 'feedId' | 'showTitle'>;
 /** The matches of one feed, in the order asked for. */
 export interface FeedList {
   counts: FeedCounts;
+  /** Unique episode IDs on this page (excluding `excludeIds`). Present only for paged feeds. */
+  episodeIds?: string[];
+  /** Set when an episode title contains capital `NOT` matching `query.asTitle`. */
+  hasNotTitle?: true;
+  /** Resolved `rel="next"` URL of this page, when present. */
+  nextPageUrl?: string;
+  /** Total `<item>`/`<entry>` count on this page before deduplication. Present only for paged feeds. */
+  rawEpisodeCount?: number;
   rows: FeedRow[];
+  /** Page-1 channel language, carried forward for extra pages of a paged feed. */
+  showLanguage?: string;
+  /** Page-1 channel credits, carried forward for extra pages of a paged feed. */
+  showPeople?: Credit[];
   title?: string;
 }
 
@@ -50,14 +69,45 @@ export type FeedEpisode = Omit<EpisodeRecord, 'chapters' | 'feedId' | 'feedUrl' 
 
 /** Episodes by ID, with what a miss is explained by. */
 export interface FeedEpisodes extends Pick<FeedCounts, 'episodesInFeed' | 'oldestMs'> {
+  /** Unique episode IDs on this page (excluding `excludeIds`). Present only for paged feeds. */
+  episodeIds?: string[];
   /** One per ID, in that order. `undefined` when the feed does not list it. */
   episodes: (FeedEpisode | undefined)[];
+  /** Fallback GUID matches for MD5 queries on paged feeds, promoted only if MD5 misses all read pages. */
+  fallbackEpisodes?: (FeedEpisode | undefined)[];
   language?: string;
+  /** Resolved `rel="next"` URL of this page, when present. */
+  nextPageUrl?: string;
+  /** Total `<item>`/`<entry>` count on this page before deduplication. Present only for paged feeds. */
+  rawEpisodeCount?: number;
+  /** Page-1 channel credits, carried forward for extra pages of a paged feed. */
+  showPeople?: Credit[];
   title?: string;
 }
 
 /** A list or search of one feed: matches `skip` to `skip + count`. */
-export type ListQuestion = EpisodeFilter & { count: number; order: EpisodeOrder; skip: number };
+export type ListQuestion = EpisodeFilter & {
+  count: number;
+  /** Episode IDs already seen on earlier pages of this feed. */
+  excludeIds?: readonly string[];
+  order: EpisodeOrder;
+  /** The catalog show's language, or on extra pages page 1's effective language. */
+  showLanguage?: string;
+  /** Present on extra pages: page 1's channel credits, overriding this page's channel metadata. */
+  showPeople?: readonly Credit[];
+  skip: number;
+};
+
+/** One episode lookup target: exact GUID, or MD5 hex digest with optional base64 fallback GUID. */
+export type EpisodeQuery = string | { fallbackId?: string; md5: string };
+
+export interface EpisodesQuestion {
+  /** Episode IDs already seen on earlier pages of this feed. */
+  excludeIds?: readonly string[];
+  ids: readonly EpisodeQuery[];
+  /** Present on extra pages: page 1's channel credits, overriding this page's channel metadata. */
+  showPeople?: readonly Credit[];
+}
 
 export function detailsOf({
   episodes,
@@ -65,6 +115,7 @@ export function detailsOf({
   license,
   location,
   medium,
+  nextPageUrl,
   people,
   trailers,
 }: ParsedFeed): FeedDetails {
@@ -74,6 +125,7 @@ export function detailsOf({
     funding,
     people,
     trailers,
+    ...(nextPageUrl && { hasMorePages: true }),
     ...(license && { license }),
     ...(location && { location }),
     ...(medium && { medium }),
@@ -88,8 +140,8 @@ const hasChapters = ({ chapters, chaptersUrl }: ParsedEpisode) =>
   chapters !== undefined || chaptersUrl !== undefined;
 
 /** An episode's own credits, else the show's, which then hold for it. */
-const creditsOf = (feed: ParsedFeed, { people }: ParsedEpisode): readonly Credit[] =>
-  people.length > 0 ? people : feed.people;
+const creditsOf = (showPeople: readonly Credit[], { people }: ParsedEpisode): readonly Credit[] =>
+  people.length > 0 ? people : showPeople;
 
 /** The first and the last date in a feed. Neither when no episode has one. */
 function dateRangeOf(
@@ -104,29 +156,86 @@ function dateRangeOf(
   return range;
 }
 
-export function findEpisodes(feed: ParsedFeed, ids: readonly string[]): FeedEpisodes {
+export function findEpisodes(
+  feed: ParsedFeed,
+  ids: readonly EpisodeQuery[],
+  { excludeIds, showPeople }: Pick<EpisodesQuestion, 'excludeIds' | 'showPeople'> = {},
+): FeedEpisodes {
+  const isContinuation = showPeople !== undefined;
+  const excluded = excludeIds && excludeIds.length > 0 ? new Set(excludeIds) : undefined;
+  const episodes = excluded ? feed.episodes.filter(({ id }) => !excluded.has(id)) : feed.episodes;
+  const effectivePeople = showPeople ?? feed.people;
   /** The parser collapses whitespace in an ID and decodes nothing, so neither does this. */
-  const wanted = ids.map(collapseWhitespace);
-  const found = new Map<string, ParsedEpisode | undefined>(wanted.map((id) => [id, undefined]));
-  for (const episode of feed.episodes) {
-    if (found.has(episode.id)) found.set(episode.id, episode);
+  const wanted = ids.map((query) =>
+    typeof query === 'string'
+      ? { id: collapseWhitespace(query) }
+      : {
+          ...(query.fallbackId !== undefined && {
+            fallbackId: collapseWhitespace(query.fallbackId),
+          }),
+          md5: query.md5.toLowerCase(),
+        },
+  );
+  const exactFound = new Map<string, ParsedEpisode | undefined>();
+  const md5Found = new Map<string, ParsedEpisode | undefined>();
+  for (const target of wanted) {
+    if ('id' in target) exactFound.set(target.id, undefined);
+    else {
+      md5Found.set(target.md5, undefined);
+      if (target.fallbackId !== undefined) exactFound.set(target.fallbackId, undefined);
+    }
   }
-  const { oldestMs } = dateRangeOf(feed.episodes);
+  const needMd5 = md5Found.size > 0;
+  for (const episode of episodes) {
+    if (exactFound.has(episode.id)) exactFound.set(episode.id, episode);
+    if (needMd5) {
+      const digest = createHash('md5').update(episode.id).digest('hex');
+      if (md5Found.has(digest) && md5Found.get(digest) === undefined) {
+        md5Found.set(digest, episode);
+      }
+    }
+  }
+  const { oldestMs } = dateRangeOf(episodes);
+  const isPaged = feed.nextPageUrl !== undefined || isContinuation;
+  let hasFallback = false;
+  const fallbackEpisodes = isPaged
+    ? wanted.map((target) => {
+        const fallback =
+          'id' in target || target.fallbackId === undefined || md5Found.get(target.md5)
+            ? undefined
+            : exactFound.get(target.fallbackId);
+        if (fallback) hasFallback = true;
+        return fallback && toFeedEpisode(effectivePeople, fallback);
+      })
+    : undefined;
   return {
-    episodes: wanted.map((id) => {
-      const episode = found.get(id);
-      return episode && toFeedEpisode(feed, episode);
+    episodes: wanted.map((target) => {
+      const episode =
+        'id' in target
+          ? exactFound.get(target.id)
+          : (md5Found.get(target.md5) ??
+            (!isPaged && target.fallbackId !== undefined
+              ? exactFound.get(target.fallbackId)
+              : undefined));
+      return episode && toFeedEpisode(effectivePeople, episode);
     }),
-    episodesInFeed: feed.episodes.length,
+    ...(hasFallback && fallbackEpisodes ? { fallbackEpisodes } : {}),
+    episodesInFeed: episodes.length,
     ...(feed.language && { language: feed.language }),
     ...(oldestMs !== undefined && { oldestMs }),
     ...(feed.title && { title: feed.title }),
+    ...(isPaged && {
+      episodeIds: episodes.map(({ id }) => id),
+      rawEpisodeCount: feed.episodes.length,
+      ...(feed.nextPageUrl && { nextPageUrl: feed.nextPageUrl }),
+      ...(!isContinuation && { showPeople: feed.people }),
+    }),
   };
 }
 
-function toFeedEpisode(feed: ParsedFeed, episode: ParsedEpisode): FeedEpisode {
+function toFeedEpisode(showPeople: readonly Credit[], episode: ParsedEpisode): FeedEpisode {
   const { audio, chapters, chaptersUrl, imageUrl, license, location, notes } = episode;
-  const people = [...creditsOf(feed, episode)];
+  const people = [...creditsOf(showPeople, episode)];
   return {
     ...toSummary(episode),
     people,
@@ -194,15 +303,19 @@ interface EpisodeText {
 }
 
 /** A title or name in every spelling the catalog's index has for one. */
-const spellingsOf = (name: string): SearchedText[] =>
-  nameSpellings(name).map((spelling) => ({ text: ` ${spelling} ` }));
+const spellingsOf = (name: string, language?: string): SearchedText[] =>
+  nameSpellings(name, language).map((spelling) => ({ text: ` ${spelling} ` }));
 
-const namesOf = (people: readonly Credit[]) => people.flatMap(({ name }) => spellingsOf(name));
+const namesOf = (people: readonly Credit[], language?: string) =>
+  people.flatMap(({ name }) => spellingsOf(name, language));
 
-const textOf = ({ notes = '', people, title = '' }: ParsedEpisode): EpisodeText => ({
-  names: namesOf(people),
+const textOf = (
+  { notes = '', people, title = '' }: ParsedEpisode,
+  language?: string,
+): EpisodeText => ({
+  names: namesOf(people, language),
   notes: foldText(notes),
-  titles: spellingsOf(title),
+  titles: spellingsOf(title, language),
 });
 
 /** What the show's credits settle of a query, for every episode that has none of its own. */
@@ -214,8 +327,12 @@ interface ShowMatch {
 }
 
 /** Matches the show's credits, which is done once for a query and never for each episode. */
-function matchShow({ excluded, groups }: ParsedQuery, people: readonly Credit[]): ShowMatch {
-  const names = namesOf(people);
+function matchShow(
+  { excluded, groups }: ParsedQuery,
+  people: readonly Credit[],
+  language?: string,
+): ShowMatch {
+  const names = namesOf(people, language);
   const isHeld = (term: string) => names.some((name) => holds(name, term));
   const left = groups.filter((group) => !group.some(isHeld));
   return {
@@ -225,32 +342,67 @@ function matchShow({ excluded, groups }: ParsedQuery, people: readonly Credit[])
 }
 
 /** Whether an episode matches a query, by its own text and, without credits of its own, the show's. */
-function isMatch(query: ParsedQuery, episode: ParsedEpisode, show: ShowMatch): boolean {
+function isMatch(
+  query: ParsedQuery,
+  episode: ParsedEpisode,
+  show: ShowMatch,
+  language?: string,
+): boolean {
   const asked = episode.people.length > 0 ? query : show.left;
   if (!asked) return false;
-  const { names, notes, titles } = textOf(episode);
+  const { names, notes, titles } = textOf(episode, language);
   return matchesText(asked, [...titles, notes, ...names]);
+}
+
+function hasMatchingNotEpisodeTitle(
+  episodes: readonly ParsedEpisode[],
+  asTitle: ParsedQuery,
+  notTargets: readonly string[],
+  language: string | undefined,
+  checkpoint: Checkpoint,
+): boolean {
+  for (const [index, { title }] of episodes.entries()) {
+    if (index % CHECKPOINT_EVERY === 0) checkpoint();
+    if (!title) continue;
+    if (!hasCapitalNotInTitle(title, notTargets, language)) continue;
+    if (matchesText(asTitle, spellingsOf(title, language))) return true;
+  }
+  return false;
 }
 
 export function listEpisodes(
   feed: ParsedFeed,
-  { count, order, query, skip, ...filter }: ListQuestion,
+  { count, excludeIds, order, query, showLanguage, showPeople, skip, ...filter }: ListQuestion,
   checkpoint: Checkpoint,
 ): FeedList {
-  const { episodes } = feed;
+  const isContinuation = showPeople !== undefined;
+  const excluded = excludeIds && excludeIds.length > 0 ? new Set(excludeIds) : undefined;
+  const episodes = excluded ? feed.episodes.filter(({ id }) => !excluded.has(id)) : feed.episodes;
+  const effectivePeople = showPeople ?? feed.people;
   const isBounded = filter.sinceMs !== undefined || filter.untilMs !== undefined;
-  const search = query && { query, show: matchShow(query, feed.people) };
+  const effectiveLanguage = isContinuation ? showLanguage : (feed.language ?? showLanguage);
+  const language = (effectiveLanguage && normalizeLanguage(effectiveLanguage)) || undefined;
+  const hasNotTitle =
+    query?.asTitle !== undefined &&
+    query.notTargets !== undefined &&
+    hasMatchingNotEpisodeTitle(episodes, query.asTitle, query.notTargets, language, checkpoint);
+  const activeQuery = hasNotTitle ? query.asTitle : query;
+  const search = activeQuery && {
+    query: activeQuery,
+    show: matchShow(activeQuery, effectivePeople, language),
+  };
 
   const matches: ParsedEpisode[] = [];
   let undatedLeftOut = 0;
   for (const [index, episode] of episodes.entries()) {
     if (index % CHECKPOINT_EVERY === 0) checkpoint();
     if (!passesFilter(episode, filter)) continue;
-    if (search && !isMatch(search.query, episode, search.show)) continue;
+    if (search && !isMatch(search.query, episode, search.show, language)) continue;
     if (isBounded && episode.publishedMs === undefined) undatedLeftOut++;
     else matches.push(episode);
   }
   matches.sort(byPublished(order));
+  const isPaged = feed.nextPageUrl !== undefined || isContinuation;
 
   return {
     counts: {
@@ -261,14 +413,24 @@ export function listEpisodes(
       undatedLeftOut,
       ...dateRangeOf(episodes),
     },
+    ...(hasNotTitle && { hasNotTitle: true }),
     rows: matches.slice(skip, skip + count).map((episode, index) => {
       if (index % CHECKPOINT_EVERY === 0) checkpoint();
       return {
         ...toSummary(episode),
-        ...(search ? explain(search.query, episode, search.show) : opening(episode)),
+        ...(search ? explain(search.query, episode, search.show, language) : opening(episode)),
       };
     }),
     ...(feed.title && { title: feed.title }),
+    ...(isPaged && {
+      episodeIds: episodes.map(({ id }) => id),
+      rawEpisodeCount: feed.episodes.length,
+      ...(feed.nextPageUrl && { nextPageUrl: feed.nextPageUrl }),
+      ...(!isContinuation && {
+        showPeople: feed.people,
+        ...(feed.language && { showLanguage: feed.language }),
+      }),
+    }),
   };
 }
 
@@ -294,10 +456,11 @@ function explain(
   { groups }: ParsedQuery,
   episode: ParsedEpisode,
   show: ShowMatch,
+  language?: string,
 ): Pick<ListedEpisode, 'excerpt' | 'matchedIn'> {
   const terms = groups.flat();
   const { notes } = episode;
-  const text = textOf(episode);
+  const text = textOf(episode, language);
   const isIn = (fields: readonly SearchedText[]) =>
     fields.some((field) => terms.some((term) => holds(field, term)));
   const found = {

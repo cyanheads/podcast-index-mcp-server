@@ -249,7 +249,7 @@ export function missGuidance(reference: ShowReference, snapshotDate: string): st
         : `This link is not a feed URL in ${snapshot}, which holds no ${reference.platform} IDs. ${SEARCH_BY_TITLE}`;
     case 'unrecognized':
       return reference.platform === undefined
-        ? `This is not a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link, so nothing was looked up in ${snapshot}. ${SEARCH_BY_TITLE}`
+        ? `This is not a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, podcastindex.org link, or share link that holds the Apple ID, so nothing was looked up in ${snapshot}. ${SEARCH_BY_TITLE}`
         : `The catalog holds no ${reference.platform} IDs, so nothing was looked up in ${snapshot}. ${SEARCH_BY_TITLE}`;
   }
 }

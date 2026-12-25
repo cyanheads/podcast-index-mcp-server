@@ -717,6 +717,75 @@ describe('a word of the query', () => {
       expect(text).toContain('Mała Straße Q&A');
     },
   );
+
+  it('reads capital NOT as a word across all feeds when any read feed has a matching episode title', async () => {
+    const epTitle =
+      "Moment 177: You're NOT Lazy! This Is The REAL Reason You Procrastinate: The Performance Doctor";
+    serveShows({
+      7001: rss(
+        item('lazy', { day: '2024-03-02', title: epTitle }) +
+          item('other1', { day: '2024-03-01', title: "You're Busy Today" }),
+      ),
+      7002: rss(
+        item('lower', { day: '2024-03-03', title: "You're not lazy, just tired" }) +
+          item('other2', { day: '2024-02-28', title: "You're Still Going" }),
+      ),
+      7003: { status: 503 },
+    });
+
+    const single = await ask(podcastListEpisodes, {
+      query: "You're NOT Lazy",
+      shows: ['7001'],
+    });
+    expect(single.structured.episodes.map(({ episode }) => episode)).toEqual(['7001/lazy']);
+    expect(single.notice).toBe(
+      'A matching episode title contains NOT, so NOT was searched for as a word. To leave a word out, put - before it.',
+    );
+
+    // Multi-feed: feed 7001 triggers asTitle, so feed 7002 also uses asTitle and feed 7003 stays unread.
+    const multi = await ask(podcastListEpisodes, {
+      query: "You're NOT Lazy",
+      shows: ['7001', '7002', '7003'],
+    });
+    expect(multi.structured.episodes.map(({ episode }) => episode)).toEqual([
+      '7002/lower',
+      '7001/lazy',
+    ]);
+    expect(multi.structured.feeds.map(({ status }) => status)).toEqual(['ok', 'ok', 'unreachable']);
+    expect(multi.notice).toMatch(
+      /^A matching episode title contains NOT, so NOT was searched for as a word\. To leave a word out, put - before it\./,
+    );
+    expect(multi.notice).toMatch(/1 feed could not be read/);
+
+    // Genuine exclusion when no episode title has capital NOT before the negated word.
+    const genuine = await ask(podcastListEpisodes, {
+      query: "You're NOT Lazy",
+      shows: ['7002'],
+    });
+    expect(genuine.structured.episodes.map(({ episode }) => episode)).toEqual(['7002/other2']);
+    expect(genuine.notice).toMatch(/^NOT was read as a minus on the term after it\./);
+
+    // All-caps NOT, Unicode dash, and lowercase or notices all surface on podcast_list_episodes.
+    const allCaps = await ask(podcastListEpisodes, { query: 'NBA NOT WNBA', shows: ['7001'] });
+    expect(allCaps.notice).toMatch(
+      /^NOT was searched for as a word because the query is all capitals\. To leave a word out, put - before it\./,
+    );
+    const unicodeDash = await ask(podcastListEpisodes, {
+      query: "You're −Lazy",
+      shows: ['7001'],
+    });
+    expect(unicodeDash.structured.episodes.map(({ episode }) => episode)).toEqual(['7001/other1']);
+    expect(unicodeDash.notice).toBe(
+      'A dash before a term was read as - to exclude it. To search for the term instead, put a space after the dash or quote it.',
+    );
+    const lowerOr = await ask(podcastListEpisodes, {
+      query: 'busy or lazy',
+      shows: ['7001'],
+    });
+    expect(lowerOr.notice).toMatch(
+      /^Lowercase "or" was searched for as a word; uppercase OR joins alternatives\./,
+    );
+  });
 });
 
 describe('both surfaces', () => {
@@ -862,5 +931,99 @@ it('publishes whole numbers as plain integers', () => {
       'feeds.matches',
     ),
     ...plainNumbers('episodes.duration_s', 'episodes.number', 'episodes.season'),
+  });
+});
+
+describe('paged feeds (rel="next")', () => {
+  it('omits has_more_pages and the More pages column for single-page feeds', async () => {
+    serveShows({ 7001: smallFeed('Single') });
+    const { blocks, notice, structured } = await ask(podcastListEpisodes, { shows: ['7001'] });
+    expect(structured.feeds[0]).not.toHaveProperty('has_more_pages');
+    expect(notice).toBeUndefined();
+    expect(tableRows(blocks)[0]).not.toHaveProperty('More pages');
+  });
+
+  it('follows rel="next" across pages, stops on an empty last page, and searches older episodes', async () => {
+    const p1 = feedUrl(7001);
+    const p2 = `${p1}?before=727824955`;
+    const p3 = `${p1}?before=200448185`;
+    const { host } = serveShows({
+      7001: rss(
+        `<title>Auf ein Bier</title><language>de</language><atom:link href="${p1}" rel="self" type="application/rss+xml"/><atom:link href="${p2}" rel="next" type="application/rss+xml"/>${item('ep-2', { day: '2024-12-14', title: 'Neu' })}`,
+      ),
+    });
+    host.serve(
+      p2,
+      rss(
+        `<title>Auf ein Bier</title><atom:link href="${p3}" rel="next" type="application/rss+xml"/>${item('ep-1', { day: '2017-04-12', title: 'Alt' })}`,
+      ),
+    );
+    host.serve(p3, rss('<title>Auf ein Bier</title>'));
+
+    const { blocks, notice, structured } = await ask(podcastListEpisodes, {
+      shows: ['7001'],
+      until: '2018',
+    });
+    expect(host.count).toBe(3);
+    expect(structured.episodes.map(({ episode }) => episode)).toEqual(['7001/ep-1']);
+    expect(structured.total).toBe(1);
+    expect(structured.feeds[0]).toMatchObject({
+      episodes_in_feed: 2,
+      matches: 1,
+      newest_in_feed: '2024-12-14',
+      oldest_in_feed: '2017-04-12',
+      status: 'ok',
+    });
+    expect(structured.feeds[0]).not.toHaveProperty('has_more_pages');
+    expect(notice).toBeUndefined();
+    expect(tableRows(blocks)[0]).not.toHaveProperty('More pages');
+  });
+
+  it('discloses unread older pages in feeds[], content[], notice, and zero-match notice', async () => {
+    const p2 = `${feedUrl(7001)}?page=2`;
+    const { host } = serveShows({
+      7001: rss(
+        `<title>Paged</title><atom:link href="${p2}" rel="next"/>${item('ep-2', { day: '2024-04-02', title: 'Recent' })}`,
+      ),
+      7002: smallFeed('Single'),
+    });
+    host.serve(p2, { status: 404 });
+
+    const matched = await ask(podcastListEpisodes, { shows: ['7001', '7002'] });
+    expect(host.count).toBe(3);
+    expect(matched.structured.feeds[0]).toMatchObject({
+      episodes_in_feed: 1,
+      has_more_pages: true,
+      oldest_in_feed: '2024-04-02',
+      status: 'ok',
+    });
+    expect(matched.structured.feeds[1]).not.toHaveProperty('has_more_pages');
+    expect(matched.notice).toMatch(/feed 7001 \(reached 2024-04-02\)/);
+    expect(matched.notice).toMatch(/total and offset pages/i);
+    expect(tableRows(matched.blocks).map((row) => row['More pages']?.text)).toEqual(['yes', 'no']);
+
+    const empty = await ask(podcastListEpisodes, { shows: ['7001'], until: '2020' });
+    expect(empty.structured.total).toBe(0);
+    expect(empty.notice).toMatch(/older pages were not read/i);
+    expect(empty.notice).not.toMatch(/older ones may no longer be listed/i);
+  });
+
+  it('cancels instead of returning partial pages when the caller aborts during page 2', async () => {
+    const p2 = `${feedUrl(7001)}?page=2`;
+    const { host } = serveShows({
+      7001: rss(`<atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`),
+    });
+    host.serve(p2, rss(item('ep-2', { day: '2024-04-01' })));
+    host.hold(p2);
+    const caller = new AbortController();
+    const calling = askInVain(
+      podcastListEpisodes,
+      { shows: ['7001'] },
+      { context: { signal: caller.signal } },
+    );
+    await host.arrived(1, p2);
+    caller.abort();
+    const failure = await calling;
+    expect(failure.code).toBe(-32_011);
   });
 });

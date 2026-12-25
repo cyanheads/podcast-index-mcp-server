@@ -14,7 +14,7 @@ import {
   type AnsweredEpisode,
   answerEpisodes,
   episodesSchema,
-  NO_EPISODE_REFERENCE,
+  invalidEpisodeInputsFailure,
   readEpisodeInputs,
 } from '../episode-input.js';
 import {
@@ -52,7 +52,15 @@ const MAX_MATCHES = 20;
 
 const resultSchema = z
   .object({
-    episode: z.string().describe('The {feed_id}/{guid} reference.'),
+    episode: z
+      .string()
+      .describe(
+        'Canonical {feed_id}/{guid} reference, or the input as sent when it could not be resolved to one.',
+      ),
+    input: z
+      .string()
+      .optional()
+      .describe('The episode link as sent, when it differs from episode.'),
     title: z.string().optional().describe('Episode title, as published.'),
     show_title: z.string().optional().describe('Show title, from the feed, else from the catalog.'),
     status: z
@@ -66,7 +74,7 @@ const resultSchema = z
         'invalid_reference',
       ])
       .describe(
-        'Only searched means the words were looked for. no_transcript: the feed links none, or none in language. unavailable: it links some, but no file could be read. not_listed: the feed was read and does not have the episode. not_in_catalog: no show has that feed ID. feed_unavailable: the feed could not be read. invalid_reference: not of the form {feed_id}/{guid}.',
+        'Only searched means the words were looked for. no_transcript: the feed links none, or none in language. unavailable: it links some, but no file could be read. not_listed: the feed pages read do not have the episode. not_in_catalog: no show has that feed ID or Apple ID. feed_unavailable: the feed could not be read. invalid_reference: not a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
       ),
     ...transcriptSchema.shape,
     available_languages: z
@@ -124,14 +132,15 @@ const resultSchema = z
 type Result = z.infer<typeof resultSchema>;
 
 function toResult(entry: AnsweredEpisode<TranscriptSearch>, language: string | undefined): Result {
-  const { episode } = entry;
+  const { episode, input } = entry;
+  const identity = { episode, ...(input !== undefined && { input }) };
   if (!('answer' in entry)) {
-    return { episode, status: entry.miss, matches: [], guidance: entry.guidance };
+    return { ...identity, status: entry.miss, matches: [], guidance: entry.guidance };
   }
   const { answer, feed } = entry;
   if (answer.status === 'not_listed' || answer.status === 'feed_unavailable') {
     return {
-      episode,
+      ...identity,
       ...(feed.title !== undefined && { show_title: feed.title }),
       status: answer.status,
       matches: [],
@@ -139,7 +148,7 @@ function toResult(entry: AnsweredEpisode<TranscriptSearch>, language: string | u
     };
   }
   const heading = {
-    episode,
+    ...identity,
     ...(answer.title !== undefined && { title: answer.title }),
     ...(answer.showTitle !== undefined && { show_title: answer.showTitle }),
     status: answer.status,
@@ -247,7 +256,7 @@ function zeroNotice(results: readonly Result[], hasExclusion: boolean): string |
 export const podcastSearchTranscripts = tool(NAME, {
   title: 'Search Podcast Transcripts',
   description:
-    'Find where something was said in up to 25 episodes that publish a transcript. Takes episode values from podcast_list_episodes, whose has_transcript filter lists the episodes that can be searched. Returns the first matching passages (up to a minute each), with speaker label, the times of the match and of its passage, and the transcript’s URL to cite. Zero matches means no single passage holds all the words, not that they were never said; no_match counts each alone. no_transcript and unavailable mean nothing was searched. To read on from a match, call podcast_get_transcript with its start_s as from_s; for what came before it, set offset to its passage number less one or two.',
+    'Find where something was said in up to 25 episodes that publish a transcript. Takes episode values from podcast_list_episodes (whose has_transcript filter lists the episodes that can be searched) or pod.link and episodes.fm episode links. Returns the first matching passages (up to a minute each), with speaker label, the times of the match and of its passage, and the transcript’s URL to cite. Zero matches means no single passage holds all the words, not that they were never said; no_match counts each alone. no_transcript and unavailable mean nothing was searched. To read on from a match, call podcast_get_transcript with its start_s as from_s; for what came before it, set offset to its passage number less one or two.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -307,8 +316,9 @@ export const podcastSearchTranscripts = tool(NAME, {
     {
       reason: 'invalid_episode_reference',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'No entry in episodes has the form {feed_id}/{guid}.',
-      recovery: 'Copy the episode value from a podcast_list_episodes row.',
+      when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
+      recovery:
+        'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.',
     },
     {
       reason: 'feed_unavailable',
@@ -321,9 +331,10 @@ export const podcastSearchTranscripts = tool(NAME, {
   ],
 
   async handler(input, ctx) {
-    const { taken, deferred, hasReference } = readEpisodeInputs(input.episodes, MAX_EPISODES);
+    const parsed = readEpisodeInputs(input.episodes, MAX_EPISODES);
+    const { taken, deferred, hasReference } = parsed;
     if (!hasReference) {
-      throw ctx.fail('invalid_episode_reference', NO_EPISODE_REFERENCE);
+      throw ctx.fail('invalid_episode_reference', ...invalidEpisodeInputsFailure(parsed));
     }
     const query = parseQuery(input.query);
     const language = input.language?.trim() || undefined;
@@ -394,7 +405,7 @@ export const podcastSearchTranscripts = tool(NAME, {
       ...results.flatMap((result) => [
         [
           `## ${nameText(result.title)}`,
-          `Episode ${code(result.episode)} | Show: ${nameText(result.show_title)} | Status: ${result.status}${result.total_matches === undefined ? '' : ` | ${plural(result.total_matches, 'matching passage')}`}`,
+          `Episode ${code(result.episode)}${result.input === undefined ? '' : ` | Input: ${code(result.input)}`} | Show: ${nameText(result.show_title)} | Status: ${result.status}${result.total_matches === undefined ? '' : ` | ${plural(result.total_matches, 'matching passage')}`}`,
           ...transcriptSourceLine(result),
           ...(result.available_languages
             ? [

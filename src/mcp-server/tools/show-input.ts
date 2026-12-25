@@ -5,8 +5,13 @@
  */
 
 import { z } from '@cyanheads/mcp-ts-core';
-import { parseShowReference, type ShowReference } from '@/services/catalog/show-reference.js';
+import {
+  parseEpisodeLink,
+  parseShowReference,
+  type ShowReference,
+} from '@/services/catalog/show-reference.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
+import { joinNotices } from './show-output.js';
 
 /** The most entries an array input takes. What a call reads of them is up to each tool. */
 export const MAX_ENTRIES = 1_000;
@@ -24,7 +29,7 @@ export function showsSchema(handled: string) {
 
 /** The message of the error for a call none of whose entries has an accepted form. */
 export const NO_SHOW_REFERENCE =
-  'None of the entries in shows is a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, or podcastindex.org link.';
+  'None of the entries in shows is a feed ID, podcast GUID, feed URL, Apple Podcasts ID or link, podcastindex.org link, or share link that holds the Apple ID.';
 
 /** One show a caller named. */
 export interface ShowInput {
@@ -51,4 +56,28 @@ export function readShowInputs(shows: readonly string[], maximum: number): ShowI
     deferred: inputs.slice(maximum).map(({ input }) => input),
     hasReference: inputs.some(({ reference }) => reference.kind !== 'unrecognized'),
   };
+}
+
+/** Notes when any link sent to a show tool actually names a single episode. */
+export function episodeLinkNotice(taken: readonly ShowInput[]): string | undefined {
+  let shareCount = 0;
+  let appleCount = 0;
+  for (const { input } of taken) {
+    const link = parseEpisodeLink(input);
+    if (!link) continue;
+    if (link.kind === 'apple_episode') appleCount++;
+    else shareCount++;
+  }
+  return joinNotices([
+    shareCount > 0
+      ? shareCount === 1
+        ? 'One link names a single episode; only its show was read here. Pass that link directly to podcast_get_episodes, podcast_search_transcripts or podcast_get_transcript for that episode.'
+        : `${shareCount} links name single episodes; only their shows were read here. Pass those links directly to podcast_get_episodes, podcast_search_transcripts or podcast_get_transcript for those episodes.`
+      : undefined,
+    appleCount > 0
+      ? appleCount === 1
+        ? 'One Apple Podcasts link names a single episode (?i=), but only the show can be read from it because podcast feeds do not carry Apple’s episode numbers. Find the episode by title with podcast_list_episodes (the link’s path often spells the title out).'
+        : `${appleCount} Apple Podcasts links name single episodes (?i=), but only their shows can be read from them because podcast feeds do not carry Apple’s episode numbers. Find those episodes by title with podcast_list_episodes (each link’s path often spells the title out).`
+      : undefined,
+  ]);
 }

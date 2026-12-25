@@ -359,3 +359,30 @@ it('takes no contact of an owner or author from a feed', async () => {
   // `zq` also begins what the catalog's source holds of an owner.
   expect(JSON.stringify([structured, blocks, notice, logged])).not.toMatch(/zq/);
 });
+
+describe('paged feeds', () => {
+  it('reads page 1 only and sets has_more_pages on both surfaces and in notice', async () => {
+    const page2 = 'https://show-7001.example/feed?page=2';
+    const { host } = serveShows({
+      7001: rss(
+        `<atom:link href="${page2}" rel="next"/><podcast:person>Mara Quill</podcast:person>${item('e1', { day: '2024-04-02' })}${item('e2', { day: '2024-04-01' })}`,
+      ),
+      7002: credited('Ilse'),
+    });
+    const { blocks, notice, structured } = await ask(podcastGetShows, details(7001, 7002));
+    expect(host.count).toBe(2);
+    expect(host.unexpected).toEqual([]);
+    expect(structured.results[0]?.feed).toMatchObject({
+      episodes_in_feed: 2,
+      has_more_pages: true,
+      newest_in_feed: '2024-04-02',
+      status: 'ok',
+    });
+    expect(structured.results[1]?.feed).not.toHaveProperty('has_more_pages');
+    expect(notice).toMatch(/feed 7001.*older pages.*page 1/i);
+    expect(notice).toContain('podcast_list_episodes');
+    const shown = sections(blocks, 2);
+    expect(textOf(shown[0] ?? [])).toContain('More pages: yes (page 1 only)');
+    expect(textOf(shown[1] ?? [])).not.toContain('More pages');
+  });
+});

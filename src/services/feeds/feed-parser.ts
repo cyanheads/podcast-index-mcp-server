@@ -10,7 +10,7 @@ import { hash } from 'node:crypto';
 import { decodeXML, escapeText } from 'entities';
 import { type Handler, Parser } from 'htmlparser2';
 import { HTML_ELEMENTS, oneLine } from '@/services/text/html.js';
-import { httpUrl } from '@/services/text/http-url.js';
+import { httpUrl, resolveHttpUrl } from '@/services/text/http-url.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 import { TooLargeError } from '@/services/text/too-large-error.js';
@@ -79,14 +79,15 @@ const ITEM_FIELDS: FieldKinds = new Map([
 ]);
 
 /** Everything read from the channel, or from the root of an Atom feed. */
-const FEED_FIELDS: FieldKinds = new Map(
-  fieldsOf(
+const FEED_FIELDS: FieldKinds = new Map([
+  ...fieldsOf(
     'line',
     'dc:language itunes:title language podcast:funding podcast:license podcast:location podcast:medium podcast:person podcast:trailer title'.split(
       ' ',
     ),
   ),
-);
+  ...fieldsOf('attributes', ['atom:link', 'link']),
+]);
 
 const NO_FIELDS: FieldKinds = new Map();
 
@@ -157,9 +158,10 @@ interface Container {
  * ended inside its root element, `not_a_feed` when the root is not that of a
  * feed, and `too_large` past any of the limits above. A malformed feed is read as far
  * as its structure allows.
+ * @param baseUrl The fetched page's final URL, used to resolve relative `rel="next"` links.
  */
-export function parseFeed(xml: string): FeedParseResult {
-  const reader = new FeedReader();
+export function parseFeed(xml: string, baseUrl?: string): FeedParseResult {
+  const reader = new FeedReader(baseUrl);
   try {
     // The root's end tag has to turn up in `write`: `end()` would only imply the missing ones.
     new Parser(reader, {
@@ -180,6 +182,7 @@ export function parseFeed(xml: string): FeedParseResult {
  * episode as it ends.
  */
 class FeedReader implements Partial<Handler> {
+  readonly #baseUrl: string | undefined;
   readonly #episodes: ParsedEpisode[] = [];
   readonly #feedFields: Fields = new Map();
   #container: Container = {
@@ -206,6 +209,10 @@ class FeedReader implements Partial<Handler> {
   /** What each declaration in scope replaced, undone as its element ends. */
   readonly #replaced: { depth: number; meaning: string | undefined; prefix: string }[] = [];
 
+  constructor(baseUrl?: string) {
+    this.#baseUrl = baseUrl;
+  }
+
   onparserinit(parser: Parser): void {
     this.#parser = parser;
   }
@@ -213,7 +220,7 @@ class FeedReader implements Partial<Handler> {
   finish(): FeedParseResult {
     if (this.#outcome === 'complete') {
       numberRepeats(this.#episodes);
-      const show = toShow(this.#feedFields);
+      const show = toShow(this.#feedFields, this.#baseUrl);
       checkSize(show);
       return { feed: { ...show, episodes: this.#episodes }, ok: true };
     }
@@ -485,12 +492,15 @@ function checkSize({
 
 // Fields to values. One that is missing or unreadable is left out.
 
-function toShow(fields: Fields): ParsedShow {
+function toShow(fields: Fields, baseUrl?: string): ParsedShow {
   const title = lineOf(fields, ['title', 'itunes:title']);
   const language = firstOf(fields, ['language', 'dc:language'], ({ text }) => toLanguage(text));
   const license = firstOf(fields, ['podcast:license'], toLicense);
   const location = locationOf(fields);
   const medium = lineOf(fields, ['podcast:medium']);
+  const nextPageUrl = firstOf(fields, ['atom:link', 'link'], (field) =>
+    toNextPageUrl(field, baseUrl),
+  );
   return {
     funding: allOf(fields, 'podcast:funding', toFunding),
     people: allOf(fields, 'podcast:person', toCredit),
@@ -500,7 +510,15 @@ function toShow(fields: Fields): ParsedShow {
     ...(license && { license }),
     ...(location && { location }),
     ...(medium && { medium }),
+    ...(nextPageUrl && { nextPageUrl }),
   };
+}
+
+/** Channel-level `rel="next"` link, per RFC 5005 / RFC 5988 (space-separated, case-insensitive). */
+function toNextPageUrl(field: Field, baseUrl?: string): string | undefined {
+  const rels = attribute(field, 'rel').trim().toLowerCase().split(/\s+/);
+  if (!rels.includes('next')) return;
+  return resolveHttpUrl(attribute(field, 'href'), baseUrl);
 }
 
 function toEpisode(fields: Fields): ParsedEpisode {

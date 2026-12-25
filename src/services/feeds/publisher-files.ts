@@ -35,7 +35,7 @@ import {
   type Validators,
 } from './feed-index.js';
 import type { FeedWorkerRequest } from './feed-worker.js';
-import { type RequestBudget, RequestSlots } from './request-slots.js';
+import { type RequestBudget, type RequestPriority, RequestSlots } from './request-slots.js';
 
 /** How long a host may send nothing, before its answer or in the middle of it. */
 const SILENCE_MS = 10_000;
@@ -70,6 +70,8 @@ export interface FileCall {
   budget: RequestBudget;
   /** Correlates the log records of the requests made for it. */
   context?: RequestContext;
+  /** Shared slot priority: primary reads use `'normal'`, optional extra pages use `'low'`. */
+  priority?: RequestPriority;
   /** The caller's cancel and the call's deadline. */
   signal: AbortSignal;
 }
@@ -77,12 +79,22 @@ export interface FileCall {
 export type FileReading<Operation extends FileOperation> =
   | {
       answer: FileOperations[Operation]['result'];
+      /** Decoded byte length of the file body. */
+      bodyBytes: number;
+      /** Final URL of the fetched page (after redirects), or the requested URL. */
+      finalUrl: string;
+      /** Whether this answer came from a fresh cache hit without a network fetch. */
+      fromCache: boolean;
       /** Whether an old copy stands in for one that could not be read just now. */
       isStale: boolean;
       ok: true;
       readAtMs: number;
     }
   | FileFailure;
+
+/** Result of an optional extra-page read that may stop before fetching when a call's fetch cap is full. */
+export type OptionalFileReading<Operation extends FileOperation> =
+  FileReading<Operation> | { capped: true; ok: false };
 
 /** Why there is no copy of a file. */
 export interface FileFailure {
@@ -101,12 +113,15 @@ interface AttemptFailure extends FileFailure {
 interface Download {
   body?: ArrayBuffer;
   contentType?: string;
+  finalUrl: string;
   ok: true;
   validators: Validators;
 }
 
 /** Each answer with the waiter it is for, who may have left while the worker had the body. */
 interface Answered {
+  bodyBytes: number;
+  finalUrl: string;
   ok: true;
   readAtMs: number;
   replies: { answer: FileAnswer; waiter: Waiter }[];
@@ -163,15 +178,25 @@ export class PublisherFiles {
     question: { operation: Operation } & FileOperations[Operation]['request'],
     call: FileCall,
   ): Promise<FileReading<Operation>> {
-    try {
-      const reading = await this.#read(file, question as FileQuestion, call);
-      return reading as FileReading<Operation>;
-    } catch (error) {
-      if (isTimeout(call.signal.reason)) return { ok: false, reason: 'timed_out' };
-      /** The call has time left, so the question held the worker for its whole limit, and would again. */
-      if (error instanceof WorkerDeadlineError) return { ok: false, reason: 'too_large' };
-      throw error;
-    }
+    return (await this.#read(file, question as FileQuestion, call)) as FileReading<Operation>;
+  }
+
+  /**
+   * Like {@link read}, but checks the fresh cache first and calls `tryClaimFetch` before
+   * starting a network read. When `tryClaimFetch` returns `false`, stops with `{ ok: false, capped: true }`.
+   */
+  async readOptional<Operation extends FileOperation>(
+    file: PublisherFile,
+    question: { operation: Operation } & FileOperations[Operation]['request'],
+    call: FileCall,
+    tryClaimFetch: () => boolean,
+  ): Promise<OptionalFileReading<Operation>> {
+    return (await this.#read(
+      file,
+      question as FileQuestion,
+      call,
+      tryClaimFetch,
+    )) as OptionalFileReading<Operation>;
   }
 
   /** Aborts every read, stops the worker, and refuses further questions. */
@@ -185,22 +210,32 @@ export class PublisherFiles {
     file: PublisherFile,
     question: FileQuestion,
     call: FileCall,
-  ): Promise<FileReading<FileOperation>> {
+    tryClaimFetch?: () => boolean,
+  ): Promise<OptionalFileReading<FileOperation>> {
     const { freshMs, staleMs } = POLICIES[file.kind];
-    for (;;) {
-      const cached = await this.#ask(file, question, freshMs, call);
-      if (cached.hit) return toReading(cached, false);
-      /** From here to the join is one turn, so a read never starts for a caller who has gone. */
-      call.signal.throwIfAborted();
-      if (this.#isSetAside(file)) return { ok: false, reason: 'too_large' };
-      const read = this.#reads.get(fileKey(file)) ?? this.#start(file, cached.validators, call);
-      /** The next question reaches the worker after the body, and finds the file in the cache. */
-      if (read.isParsing) continue;
+    try {
+      for (;;) {
+        const cached = await this.#ask(file, question, freshMs, call);
+        if (cached.hit) return toReading(cached, false, true);
+        /** From here to the join is one turn, so a read never starts for a caller who has gone. */
+        call.signal.throwIfAborted();
+        if (this.#isSetAside(file)) return { ok: false, reason: 'too_large' };
+        const existing = this.#reads.get(fileKey(file));
+        /** The next question reaches the worker after the body, and finds the file in the cache. */
+        if (existing?.isParsing) continue;
+        if (tryClaimFetch && !tryClaimFetch()) return { capped: true, ok: false };
+        const read = existing ?? this.#start(file, cached.validators, call);
 
-      const reading = await this.#join(read, question, call);
-      if (reading.ok || cached.readAtMs === undefined) return reading;
-      const old = await this.#ask(file, question, staleMs, call);
-      return old.hit ? toReading(old, true) : reading;
+        const reading = await this.#join(read, question, call);
+        if (reading.ok || cached.readAtMs === undefined) return reading;
+        const old = await this.#ask(file, question, staleMs, call);
+        return old.hit ? toReading(old, true, false) : reading;
+      }
+    } catch (error) {
+      if (isTimeout(call.signal.reason)) return { ok: false, reason: 'timed_out' };
+      /** The call has time left, so the question held the worker for its whole limit, and would again. */
+      if (error instanceof WorkerDeadlineError) return { ok: false, reason: 'too_large' };
+      throw error;
     }
   }
 
@@ -311,7 +346,11 @@ export class PublisherFiles {
     try {
       const host = URL.parse(file.url)?.hostname ?? '';
       const budgets = () => [...waiters].map(({ call }) => call.budget);
-      const release = await this.#slots.take(host, budgets, cancel.signal);
+      const priority = (): RequestPriority =>
+        [...waiters].some(({ call }) => (call.priority ?? 'normal') === 'normal')
+          ? 'normal'
+          : 'low';
+      const release = await this.#slots.take(host, budgets, cancel.signal, priority);
       let outcome: Answered | AttemptFailure;
       try {
         outcome = await this.#attempt(read);
@@ -325,9 +364,17 @@ export class PublisherFiles {
       }
       this.#forget(read);
       if (outcome.ok) {
-        const { readAtMs, replies } = outcome;
+        const { bodyBytes, finalUrl, readAtMs, replies } = outcome;
         for (const { answer, waiter } of replies) {
-          waiter.resolve({ answer, isStale: false, ok: true, readAtMs });
+          waiter.resolve({
+            answer,
+            bodyBytes,
+            finalUrl,
+            fromCache: false,
+            isStale: false,
+            ok: true,
+            readAtMs,
+          });
         }
         return;
       }
@@ -364,7 +411,7 @@ export class PublisherFiles {
       download = await this.#download(read);
     }
     if (!download.ok) return download;
-    const { body, contentType, validators } = download;
+    const { body, contentType, finalUrl, validators } = download;
     /** A 304 to a request that named no version. */
     if (!body) return { httpStatus: 304, isTransient: false, ok: false, reason: 'unreachable' };
     const readAtMs = this.#now();
@@ -375,6 +422,7 @@ export class PublisherFiles {
         action: 'load',
         body,
         file,
+        finalUrl,
         questions,
         readAtMs,
         validators,
@@ -417,6 +465,7 @@ export class PublisherFiles {
       const etag = response.headers.get('etag');
       const lastModified = response.headers.get('last-modified');
       const received: Download = {
+        finalUrl: response.url || file.url,
         ok: true,
         validators: { ...(etag && { etag }), ...(lastModified && { lastModified }) },
         ...(contentType && { contentType }),
@@ -475,7 +524,13 @@ export class PublisherFiles {
         const waiter = waiters[index];
         return waiter ? [{ answer, waiter }] : [];
       });
-      return { ok: true, readAtMs, replies };
+      return {
+        bodyBytes: result.bodyBytes,
+        finalUrl: result.finalUrl,
+        ok: true,
+        readAtMs,
+        replies,
+      };
     }
     read.isParsing = false;
     if (!result) return;
@@ -500,10 +555,11 @@ function logWorkerDeath(
 }
 
 function toReading(
-  { answer, readAtMs }: Extract<CachedAnswer, { hit: true }>,
+  { answer, bodyBytes, finalUrl, readAtMs }: Extract<CachedAnswer, { hit: true }>,
   isStale: boolean,
+  fromCache: boolean,
 ): FileReading<FileOperation> {
-  return { answer, isStale, ok: true, readAtMs };
+  return { answer, bodyBytes, finalUrl, fromCache, isStale, ok: true, readAtMs };
 }
 
 /** A request that failed on its own account, while its read was still wanted. */

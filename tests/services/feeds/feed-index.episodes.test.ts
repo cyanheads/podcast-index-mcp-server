@@ -3,6 +3,7 @@
  * @module tests/services/feeds/feed-index.episodes.test
  */
 
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { listEpisodes } from '@/services/feeds/feed-episodes.js';
 import { parseQuery } from '@/services/text/query-parser.js';
@@ -265,6 +266,100 @@ describe('a query', () => {
     }
     expect(where('"soren bjornsson"')).toEqual([['person', ['people']]]);
   });
+
+  it('reads localized & using feed language or catalog showLanguage fallback, with notes literal', () => {
+    const germanFeed = rss(`<language>de-DE</language>
+<podcast:person>Hans &amp; Gretel</podcast:person>
+<item><guid>ep</guid><title>Retrogames &amp; Technik</title><description>Film &amp; Spiel.</description></item>
+<item><guid>guest</guid><title>Folge 2</title><podcast:person>Max &amp; Moritz</podcast:person></item>`);
+    const whereDe = (query: string) =>
+      list(germanFeed, { query }).rows.map(({ id, matchedIn }) => [id, matchedIn]);
+    expect(whereDe('"retrogames und technik"')).toEqual([['ep', ['title']]]);
+    expect(whereDe('"retrogames and technik"')).toEqual([['ep', ['title']]]);
+    expect(whereDe('"hans und gretel"')).toEqual([['ep', ['people']]]);
+    expect(whereDe('"max und moritz"')).toEqual([['guest', ['people']]]);
+    // Notes match as written: & in notes does not expand to und.
+    expect(whereDe('"film und spiel"')).toEqual([]);
+    expect(whereDe('retrogames -und')).toEqual([]);
+
+    // Feed declares no <language>: falls back to catalog showLanguage via ListQuestion.
+    const noLangFeed = rss(`<podcast:person>Ana &amp; Luis</podcast:person>
+<item><guid>es</guid><title>Café &amp; Té</title></item>`);
+    expect(
+      list(noLangFeed, { query: '"cafe y te"', showLanguage: 'es-mx' }).rows.map(
+        ({ id, matchedIn }) => [id, matchedIn],
+      ),
+    ).toEqual([['es', ['title']]]);
+    expect(
+      list(noLangFeed, { query: '"cafe e te"', showLanguage: 'es-mx' }).rows.map(
+        ({ id, matchedIn }) => [id, matchedIn],
+      ),
+    ).toEqual([['es', ['title']]]);
+    expect(
+      list(noLangFeed, { query: '"ana y luis"', showLanguage: 'es-mx' }).rows.map(
+        ({ id, matchedIn }) => [id, matchedIn],
+      ),
+    ).toEqual([['es', ['people']]]);
+    expect(list(noLangFeed, { query: '"cafe y te"' }).rows).toEqual([]);
+
+    // Feed language name (unnormalized) is normalized too.
+    const namedLangFeed = rss(`<language>German</language>
+<item><guid>named</guid><title>Retrogames &amp; Technik</title></item>`);
+    expect(
+      list(namedLangFeed, { query: '"retrogames und technik"' }).rows.map(({ id }) => id),
+    ).toEqual(['named']);
+  });
+
+  it('folds Greek accents and Russian yo, and expands % in titles and credits while keeping notes literal', () => {
+    const xml =
+      rss(`<item><guid>gr</guid><title>Ελλάδα και Μαΐου</title><description>Ιστορία για τῇ ᾼ ῥυθμός.</description></item>
+<item><guid>ru</guid><title>Чёрный кофе</title><description>Свежий мёд и йод.</description></item>
+<item><guid>pct</guid><title>99% Invisible</title><podcast:person>100 % Studio</podcast:person><description>50% off today.</description></item>`);
+    const where = (query: string) =>
+      list(xml, { query }).rows.map(({ id, matchedIn }) => [id, matchedIn]);
+    expect(where('ΕΛΛΑΔΑ μαιου')).toEqual([['gr', ['title']]]);
+    expect(where('τη α ρυθμος')).toEqual([['gr', ['notes']]]);
+    expect(where('Черный мед')).toEqual([['ru', ['title', 'notes']]]);
+    expect(where('иод')).toEqual([]);
+    expect(where('"99 percent invisible"')).toEqual([['pct', ['title']]]);
+    expect(where('"99 per cent invisible"')).toEqual([['pct', ['title']]]);
+    expect(where('"100 percent studio"')).toEqual([['pct', ['people']]]);
+    expect(where('"50 percent off"')).toEqual([]);
+    expect(where('invisible -percent')).toEqual([]);
+  });
+
+  it('reads capital NOT as a word when an episode title contains NOT before the negated word', () => {
+    const xml =
+      rss(`<item><guid>lazy</guid><title>Moment 177: You're NOT Lazy! This Is The REAL Reason You Procrastinate: The Performance Doctor</title></item>
+<item><guid>other</guid><title>You're Ready for Today</title></item>
+<item><guid>lower</guid><title>Why you are not lazy at all</title></item>`);
+    const full = list(xml, {
+      query:
+        "Moment 177: You're NOT Lazy! This Is The REAL Reason You Procrastinate: The Performance Doctor",
+    });
+    expect(full.hasNotTitle).toBe(true);
+    expect(full.rows.map(({ id }) => id)).toEqual(['lazy']);
+
+    const short = list(xml, { query: "You're NOT Lazy" });
+    expect(short.hasNotTitle).toBe(true);
+    expect(short.rows.map(({ id }) => id)).toEqual(['lazy']);
+
+    // Lowercase "not" does not trigger the override, and explicit ASCII minus still excludes.
+    const explicit = list(xml, { query: "You're NOT -Lazy" });
+    expect(explicit.hasNotTitle).toBeUndefined();
+    expect(explicit.rows.map(({ id }) => id)).toEqual(['other']);
+
+    const genuine = list(xml, { query: "You're NOT Ready" });
+    expect(genuine.hasNotTitle).toBeUndefined();
+    expect(genuine.rows.map(({ id }) => id)).toEqual(['lazy']);
+
+    const lowerOnly = rss(
+      '<item><guid>a</guid><title>You are not lazy</title></item><item><guid>b</guid><title>You are ready</title></item>',
+    );
+    const lowerRes = list(lowerOnly, { query: 'you NOT lazy' });
+    expect(lowerRes.hasNotTitle).toBeUndefined();
+    expect(lowerRes.rows.map(({ id }) => id)).toEqual(['b']);
+  });
 });
 
 describe('episodes looked up by ID', () => {
@@ -339,6 +434,31 @@ describe('episodes looked up by ID', () => {
       undefined,
     ]);
   });
+
+  it('finds episodes by MD5 of their GUID and uses fallbackId only when MD5 misses', () => {
+    const md5Of = (guid: string) => createHash('md5').update(guid).digest('hex');
+    const xml = rss(
+      '<item><guid>560776fc-e337-11ef-93dc-638793d73d19</guid><title>By MD5</title></item>' +
+        `<item><guid>${'kG4'.repeat(8)}</guid><title>Fallback GUID</title></item>`,
+    );
+    const { episodes } = ask(xml, {
+      ids: [
+        { md5: md5Of('560776fc-e337-11ef-93dc-638793d73d19') },
+        { md5: md5Of('missing-guid') },
+        // MD5 misses, fallbackId matches
+        { md5: 'a0c0'.repeat(8), fallbackId: 'kG4'.repeat(8) },
+        // MD5 matches first episode even though fallbackId points at second episode
+        { md5: md5Of('560776fc-e337-11ef-93dc-638793d73d19'), fallbackId: 'kG4'.repeat(8) },
+      ],
+      operation: 'episodes',
+    });
+    expect(episodes.map((episode) => episode?.title)).toEqual([
+      'By MD5',
+      undefined,
+      'Fallback GUID',
+      'By MD5',
+    ]);
+  });
 });
 
 describe('the details of a show', () => {
@@ -364,6 +484,17 @@ describe('the details of a show', () => {
       people: [],
       trailers: [{ publishedMs: MONDAY, title: 'Soon', url: 'https://example.com/t.mp3' }],
     });
+  });
+
+  it('sets hasMorePages when page 1 links rel="next", and omits it otherwise', () => {
+    const paged = rss(
+      '<atom:link rel="next" href="https://example.com/feed?page=2"/><item><guid>a</guid></item>',
+    );
+    expect(ask(paged, { operation: 'details' })).toMatchObject({
+      episodesInFeed: 1,
+      hasMorePages: true,
+    });
+    expect(ask(HIVE_HOUR, { operation: 'details' })).not.toHaveProperty('hasMorePages');
   });
 });
 

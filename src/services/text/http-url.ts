@@ -26,3 +26,16 @@ export function httpUrl(value: string | undefined): string | undefined {
   if (!parsed) return;
   return /^https?:\/\/[^/]/i.test(url) ? url : parsed.href;
 }
+
+/**
+ * Resolves a possibly relative link against `baseUrl` and returns it only when the result is a
+ * valid `http(s)` URL (fragment stripped). Without `baseUrl`, only absolute `http(s)` URLs pass.
+ */
+export function resolveHttpUrl(value: string | undefined, baseUrl?: string): string | undefined {
+  const raw = value?.replace(/\p{Cc}+/gu, '').trim();
+  if (!raw) return;
+  const parsed = baseUrl ? URL.parse(raw, baseUrl) : URL.parse(raw);
+  if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return;
+  parsed.hash = '';
+  return httpUrl(parsed.href);
+}

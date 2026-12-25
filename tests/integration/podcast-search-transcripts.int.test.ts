@@ -11,6 +11,7 @@ import { rss } from '../helpers/feeds.js';
 import {
   ask,
   askInVain,
+  feedUrl,
   HOSTILE,
   INVALID_PARAMS,
   item,
@@ -704,6 +705,31 @@ describe('a search without a match', () => {
     });
     expect(notice).toMatch(/\bOR\b/);
     expect(notice).not.toMatch(/No passage/);
+
+    const allCaps = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'SMOKE NOT HONEY',
+    });
+    expect(allCaps.notice).toMatch(
+      /^NOT was searched for as a word because the query is all capitals\. To leave a word out, put - before it\./,
+    );
+
+    const unicodeDash = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'smoke −honey',
+    });
+    expect(unicodeDash.structured.results[0]?.total_matches).toBe(3);
+    expect(unicodeDash.notice).toBe(
+      'A dash before a term was read as - to exclude it. To search for the term instead, put a space after the dash or quote it.',
+    );
+
+    const lowerOr = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: 'smoke or honey',
+    });
+    expect(lowerOr.notice).toMatch(
+      /^Lowercase "or" was searched for as a word; uppercase OR joins alternatives\./,
+    );
   });
 });
 
@@ -873,5 +899,56 @@ it('publishes whole numbers as plain integers', () => {
       'results.matches.passage_start_s',
       'results.matches.start_s',
     ),
+  });
+});
+
+describe('paged feeds (rel="next")', () => {
+  it('searches a transcript for an episode on page 2 and stops before page 3', async () => {
+    const p2 = `${feedUrl(7001)}?page=2`;
+    const p3 = `${feedUrl(7001)}?page=3`;
+    const { host } = serveShows({
+      7001: rss(
+        `<title>Paged</title><language>en</language><atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`,
+      ),
+    });
+    host.serve(
+      p2,
+      rss(
+        `<atom:link href="${p3}" rel="next"/>${item('ep-2', { day: '2024-03-01', rest: transcriptLink(FILE, 'text/vtt'), title: 'Older' })}`,
+      ),
+    );
+    host.serve(p3, rss(item('ep-3', { day: '2024-02-01' })));
+    host.serve(FILE, vtt(['Mara', 'Golden honey on page two']));
+
+    const { notice, structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/ep-2'],
+      query: 'honey',
+    });
+    expect(notice).toBeUndefined();
+    expect(host.count).toBe(3);
+    expect(host.requests(p3)).toHaveLength(0);
+    expect(structured.results[0]).toMatchObject({
+      episode: '7001/ep-2',
+      show_title: 'Paged',
+      status: 'searched',
+      title: 'Older',
+      total_matches: 1,
+    });
+  });
+
+  it('says older pages were not read on not_listed when a later page fails', async () => {
+    const p2 = `${feedUrl(7001)}?page=2`;
+    const { host } = serveShows({
+      7001: rss(`<atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`),
+    });
+    host.serve(p2, { status: 503 });
+
+    const { structured } = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/older'],
+      query: 'honey',
+    });
+    expect(structured.results[0]).toMatchObject({ status: 'not_listed' });
+    expect(structured.results[0]?.guidance).toMatch(/older pages were not read/i);
+    expect(structured.results[0]?.guidance).not.toMatch(/publishers drop old episodes/i);
   });
 });

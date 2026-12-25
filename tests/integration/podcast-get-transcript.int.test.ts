@@ -542,3 +542,48 @@ it('publishes whole numbers as plain integers', () => {
     ...plainNumbers('passages.end_s', 'passages.start_s'),
   });
 });
+
+describe('paged feeds (rel="next")', () => {
+  it('reads a transcript for an episode on page 2 and stops before page 3', async () => {
+    const p2 = `${feedUrl(7001)}?page=2`;
+    const p3 = `${feedUrl(7001)}?page=3`;
+    const { host } = serveShows({
+      7001: rss(
+        `<title>Paged</title><language>en</language><atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`,
+      ),
+    });
+    host.serve(
+      p2,
+      rss(
+        `<atom:link href="${p3}" rel="next"/>${item('ep-2', { day: '2024-03-01', rest: transcriptLink(FILE, 'text/vtt'), title: 'Older' })}`,
+      ),
+    );
+    host.serve(p3, rss(item('ep-3', { day: '2024-02-01' })));
+    host.serve(FILE, passagesOf(2));
+
+    const { notice, structured } = await ask(podcastGetTranscript, { episode: '7001/ep-2' });
+    expect(notice).toBeUndefined();
+    expect(host.count).toBe(3);
+    expect(host.requests(p3)).toHaveLength(0);
+    expect(structured).toMatchObject({
+      episode: '7001/ep-2',
+      found: true,
+      show_title: 'Paged',
+      title: 'Older',
+      total_passages: 2,
+    });
+  });
+
+  it('says older pages were not read on not_listed when a later page fails', async () => {
+    const p2 = `${feedUrl(7001)}?page=2`;
+    const { host } = serveShows({
+      7001: rss(`<atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`),
+    });
+    host.serve(p2, { status: 404 });
+
+    const { structured } = await ask(podcastGetTranscript, { episode: '7001/older' });
+    expect(structured.found).toBe(false);
+    expect(structured.guidance).toMatch(/older pages were not read/i);
+    expect(structured.guidance).not.toMatch(/publishers drop old episodes/i);
+  });
+});

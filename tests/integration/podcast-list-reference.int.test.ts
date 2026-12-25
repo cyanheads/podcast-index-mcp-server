@@ -118,8 +118,11 @@ describe('without a catalog', () => {
     const episode = identifiers.find(({ form }) => form === 'Episode');
     expect(episode?.example).toMatch(/^\d+\/\S+$/);
     expect(episode?.notes).toContain('podcast_list_episodes');
+    expect(episode?.notes).toMatch(/pod\.link.*episodes\.fm/);
+    expect(episode?.notes).toMatch(/\?i=/);
 
     const notesOf = (name: string) => identifiers.find(({ form }) => form === name)?.notes;
+    expect(notesOf('Apple Podcasts ID or link')).toMatch(/\?i=.*podcast_list_episodes/);
     expect(notesOf('Podcast GUID')).toMatch(/\bOnly a GUID in the form of a UUID\b.*\bfeed_id\b/);
     expect(parseShowReference('hive-text-guid').kind).toBe('unrecognized');
     expect(notesOf('Feed URL')).toMatch(/\bhost, path and query string must match\b/);
