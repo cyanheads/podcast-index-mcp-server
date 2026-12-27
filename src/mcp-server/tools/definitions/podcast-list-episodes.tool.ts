@@ -160,6 +160,10 @@ function toFeedRow(show: Show, report: FeedReport): Omit<z.infer<typeof feedSche
 
 const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
 
+/** Treats blank or whitespace-only optional form strings as omitted before validation. */
+const blankAsUndefined = (value: unknown) =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
 /** Says which feeds still have unread older pages, what date was reached, and that paging can shift. */
 function pagedNotice(
   feeds: readonly Extract<FeedReport, { matches: number }>[],
@@ -284,17 +288,23 @@ export const podcastListEpisodes = tool(NAME, {
         'Published on or before this UTC date, in the same forms; a month or year means its last day. With since or until, episodes without a date are left out.',
       ),
     season: wholeNumberSchema(0).optional().describe('Only this season.'),
-    type: z
-      .enum(EPISODE_TYPES)
-      .optional()
-      .describe('Only this kind. "full" includes episodes that declare none.'),
+    type: z.preprocess(
+      blankAsUndefined,
+      z
+        .enum(EPISODE_TYPES)
+        .optional()
+        .describe('Only this kind. "full" includes episodes that declare none.'),
+    ),
     has_transcript: z
       .boolean()
       .optional()
       .describe(
         'true: only episodes with a transcript to search or read. false: only those without.',
       ),
-    order: z.enum(EPISODE_ORDERS).default('newest').describe('By publication date.'),
+    order: z.preprocess(
+      blankAsUndefined,
+      z.enum(EPISODE_ORDERS).default('newest').describe('By publication date.'),
+    ),
     limit: limitSchema({
       default: 25,
       cap: MAX_LIMIT,

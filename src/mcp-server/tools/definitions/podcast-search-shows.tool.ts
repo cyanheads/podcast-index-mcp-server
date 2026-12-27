@@ -39,6 +39,10 @@ const FIELD_NAMES = {
 const present = (values: readonly string[] | undefined) =>
   (values ?? []).filter((value) => value.trim());
 
+/** Treats blank or whitespace-only optional form strings as omitted before validation. */
+const blankAsUndefined = (value: unknown) =>
+  typeof value === 'string' && value.trim() === '' ? undefined : value;
+
 const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).join(' and ');
 
 /** Whether a start date is later than the day of the snapshot. */
@@ -123,10 +127,13 @@ export const podcastSearchShows = tool(NAME, {
       .describe(
         'Words that must all match, ignoring case and accents. Each matches only in the form typed: beekeeper does not find beekeepers, so join the forms with OR, and leave out words like "podcast". "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: beekeeping OR "urban farming" -politics. Omit to browse.',
       ),
-    search_in: z
-      .enum(['all', 'title', 'author'])
-      .default('all')
-      .describe('Fields the query searches. "all" is title, author and description.'),
+    search_in: z.preprocess(
+      blankAsUndefined,
+      z
+        .enum(['all', 'title', 'author'])
+        .default('all')
+        .describe('Fields the query searches. "all" is title, author and description.'),
+    ),
     categories: z
       .array(z.string())
       .optional()
@@ -162,12 +169,15 @@ export const podcastSearchShows = tool(NAME, {
       .boolean()
       .default(false)
       .describe('Leave out shows the catalog marks explicit.'),
-    sort: z
-      .enum(['best', 'newest_episode', 'recently_added', 'most_recommended'])
-      .default('best')
-      .describe(
-        'Order. "best" is the default order described above. For the others, ties go to the more popular show. "newest_episode" goes by that field, which can be months old.',
-      ),
+    sort: z.preprocess(
+      blankAsUndefined,
+      z
+        .enum(['best', 'newest_episode', 'recently_added', 'most_recommended'])
+        .default('best')
+        .describe(
+          'Order. "best" is the default order described above. For the others, ties go to the more popular show. "newest_episode" goes by that field, which can be months old.',
+        ),
+    ),
     limit: limitSchema({ default: 25, cap: MAX_LIMIT, noun: 'Shows per page' }),
     offset: offsetSchema('Shows to skip. Pass next_offset with the same query, filters and sort.'),
   }),
