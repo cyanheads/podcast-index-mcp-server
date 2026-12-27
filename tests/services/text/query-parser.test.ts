@@ -47,6 +47,14 @@ function rejection(query: string): McpError {
 }
 
 describe('parseQuery', () => {
+  it('counts the requested Catalan word once at the term limit', () => {
+    const rest = Array.from({ length: 31 }, (_, i) => `term${i}`).join(' ');
+    const parsed = parseQuery(`PARAŀLEL ${rest}`);
+    expect(parsed.groups).toHaveLength(32);
+    expect(parsed.joined?.get('paral lel')).toBe('parallel');
+    expect(rejection(`PARAŀLEL ${rest} more`).data?.reason).toBe('invalid_query');
+    expect(parseQuery('col.legi L.L. ball llibre a·b').joined).toBeUndefined();
+  });
   it.each([
     ['words must all match', 'Bee  honey', [['bee'], ['honey']]],
     ['a phrase is one term', '"bee keeping" tips', [['bee keeping'], ['tips']]],

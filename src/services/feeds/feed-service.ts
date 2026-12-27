@@ -6,8 +6,8 @@
  */
 
 import type { RequestContext } from '@cyanheads/mcp-ts-core/utils';
+import { urlKey } from '@/services/catalog/schema.js';
 import { createPublicFetch, type PublicFetch } from '@/services/public-fetch.js';
-import type { ParsedQuery } from '@/services/text/query-parser.js';
 import { isTimeout } from '@/services/worker-client.js';
 import type { EpisodeQuery, FeedEpisode } from './feed-episodes.js';
 import type { FileFailureReason, FileOperations, PublisherFile } from './feed-index.js';
@@ -28,6 +28,7 @@ import {
   type FeedReference,
   type FeedReport,
   type ListedEpisode,
+  type PageStop,
   type TranscriptOutcome,
   type TranscriptPageRequest,
   type TranscriptReading,
@@ -43,7 +44,7 @@ import {
 } from './publisher-files.js';
 import { RequestBudget } from './request-slots.js';
 import { chooseTranscripts } from './transcript-choice.js';
-import { type Credit, FEED_FAILURE_REASONS, TRANSCRIPT_FAILURE_REASONS } from './types.js';
+import { FEED_FAILURE_REASONS, TRANSCRIPT_FAILURE_REASONS } from './types.js';
 
 /** An episode has a few formats at most, and a feed that lists thousands must not aim them at a host. */
 const MAX_TRANSCRIPT_FILES = 5;
@@ -66,6 +67,8 @@ export function withCallDeadline(signal: AbortSignal): AbortSignal {
 export interface FeedCall {
   /** Correlates the log records of its requests. A tool passes its `ctx`. */
   context?: RequestContext;
+  /** The same instant for every page and its rendered dates, even across UTC midnight. */
+  nowMs?: number;
   /** From {@link withCallDeadline}. */
   signal: AbortSignal;
 }
@@ -100,195 +103,102 @@ export class FeedService {
 
   /** Lists or searches the episodes of all these feeds together, one page at a time. */
   async listEpisodes(
-    { feeds, limit, offset, order, ...filter }: EpisodeListRequest,
+    { feeds, limit, offset, order, fullCount, ...filter }: EpisodeListRequest,
     call: FeedCall,
   ): Promise<EpisodeListing> {
     const fileCall = toFileCall(call);
     const extraCall: FileCall = { ...fileCall, priority: 'low' };
     const tryClaimFetch = createExtraFetchCap();
-    const { query: initialQuery, ...baseFilter } = filter;
-    /** Where a row falls among several feeds is known only once all have answered. */
-    const initialSkip = feeds.length === 1 ? offset : 0;
-    const initialCount = offset - initialSkip + limit;
-    const fullCount = offset + limit;
-
-    interface ReadListPage {
-      count: number;
-      excludeIds?: readonly string[];
-      file: PublisherFile;
-      reading: Extract<FileReading<'list'>, { ok: true }>;
-      showLanguage?: string;
-      showPeople?: readonly Credit[];
-      skip: number;
-    }
-
-    const askListPage = (
-      file: PublisherFile,
-      options: {
-        count: number;
-        excludeIds?: readonly string[];
-        query?: ParsedQuery;
-        showLanguage?: string;
-        showPeople?: readonly Credit[];
-        skip: number;
-      },
-    ) =>
-      this.#files.read(
-        file,
-        {
-          ...baseFilter,
-          ...(options.query && { query: options.query }),
-          count: options.count,
-          ...(options.excludeIds && { excludeIds: options.excludeIds }),
-          operation: 'list',
-          order,
-          ...(options.showLanguage && { showLanguage: options.showLanguage }),
-          ...(options.showPeople && { showPeople: options.showPeople }),
-          skip: options.skip,
-        },
-        fileCall,
-      );
-
-    // Phase 1: complete page 1 of every named show before any page 2+ request draws a slot.
-    const page1Readings = await Promise.all(
-      feeds.map((feed) =>
-        askListPage(feedFile(feed), {
-          count: initialCount,
-          ...(initialQuery && { query: initialQuery }),
-          ...(feed.language && { showLanguage: feed.language }),
-          skip: initialSkip,
-        }),
-      ),
+    const nowMs = call.nowMs ?? Date.now();
+    const end = offset + limit;
+    const quick =
+      !fullCount && order === 'newest' && filter.untilMs === undefined && !filter.query?.asTitle;
+    const question = { ...filter, nowMs, order, operation: 'list' } as const;
+    const skip = feeds.length === 1 ? offset : 0;
+    // Finish page 1 for every show before drawing a slot for a continuation.
+    const first = await Promise.all(
+      feeds.map(async (feed) => ({
+        feed,
+        page: await this.#files.read(
+          feedFile(feed),
+          {
+            ...question,
+            skip,
+            count: end - skip,
+            mergePages: true,
+            ...(feed.language && { showLanguage: feed.language }),
+          },
+          fileCall,
+        ),
+      })),
     );
 
-    // Phase 2: follow rel="next" for paged feeds under low priority and per-feed/per-call caps.
-    type CollectedFeed =
-      | { failure: FileFailure; ok: false }
-      | { hasMorePages: boolean; ok: true; pages: ReadListPage[] };
-
-    const collected: CollectedFeed[] = await Promise.all(
-      feeds.map(async (feed, index): Promise<CollectedFeed> => {
-        const p1 = page1Readings[index] as FileReading<'list'>;
-        if (!p1.ok) return { failure: p1, ok: false };
-        const pages: ReadListPage[] = [
-          {
-            count: initialCount,
-            file: feedFile(feed),
-            reading: p1,
-            ...(feed.language && { showLanguage: feed.language }),
-            skip: initialSkip,
-          },
-        ];
-        if (!p1.answer.nextPageUrl) return { hasMorePages: false, ok: true, pages };
-
-        const showPeople = p1.answer.showPeople ?? [];
-        const showLanguage = p1.answer.showLanguage ?? feed.language;
-        const hasMorePages = await this.#followPages<'list'>(
-          feed.feedUrl,
-          p1,
-          extraCall,
-          tryClaimFetch,
-          {
-            onPage: (reading, pageFile, excludeIds) => {
-              pages.push({
-                count: fullCount,
+    type Page = Extract<FileReading<'list'>, { ok: true }>;
+    const collected = await Promise.all(
+      first.map(async ({ feed, page }) => {
+        if (!page.ok) return { feed, ...page };
+        const pages: [Page, ...Page[]] = [page];
+        let matches = page.answer.counts.matches;
+        const showLanguage = page.answer.showLanguage ?? feed.language;
+        const pageStop = page.answer.nextPageUrl
+          ? await this.#followPages<'list'>(feed.feedUrl, page, extraCall, tryClaimFetch, {
+              hasMoreWork: () => !quick || matches < end,
+              onPage: (reading) => {
+                pages.push(reading);
+                matches += reading.answer.counts.matches;
+              },
+              question: (excludeIds) => ({
+                ...question,
                 excludeIds,
-                file: pageFile,
-                reading,
-                ...(showLanguage && { showLanguage }),
-                showPeople,
                 skip: 0,
-              });
-            },
-            question: (excludeIds) => ({
-              ...baseFilter,
-              ...(initialQuery && { query: initialQuery }),
-              count: fullCount,
-              excludeIds,
-              operation: 'list',
-              order,
-              ...(showLanguage && { showLanguage }),
-              showPeople,
-              skip: 0,
-            }),
-          },
-        );
-        return { hasMorePages, ok: true, pages };
+                count: end,
+                ...(showLanguage && { showLanguage }),
+                showPeople: page.answer.showPeople ?? [],
+              }),
+            })
+          : undefined;
+        return { ok: true as const, feed, pages, pageStop };
       }),
     );
 
-    // Phase 3: re-query cached pages when capital NOT switches to asTitle or single-feed offset needs full page 1.
-    const asTitle = initialQuery?.asTitle;
-    const notAsWord =
-      asTitle !== undefined &&
-      collected.some(
-        (entry) => entry.ok && entry.pages.some(({ reading }) => reading.answer.hasNotTitle),
-      );
-    const firstCollected = collected[0];
-    const isMultiPageSingleFeed =
-      feeds.length === 1 && firstCollected?.ok === true && firstCollected.pages.length > 1;
-    if (notAsWord || (isMultiPageSingleFeed && initialSkip > 0)) {
-      await Promise.all(
-        collected.flatMap((entry) =>
-          entry.ok
-            ? entry.pages.map(async (page) => {
-                const needsFullSlice = isMultiPageSingleFeed && page.skip > 0;
-                const needsAsTitle = notAsWord && !page.reading.answer.hasNotTitle;
-                if (!needsFullSlice && !needsAsTitle) return;
-                const reRead = await askListPage(page.file, {
-                  count: needsFullSlice ? fullCount : page.count,
-                  ...(page.excludeIds && { excludeIds: page.excludeIds }),
-                  ...(notAsWord ? { query: asTitle } : initialQuery ? { query: initialQuery } : {}),
-                  ...(page.showLanguage && { showLanguage: page.showLanguage }),
-                  ...(page.showPeople && { showPeople: page.showPeople }),
-                  skip: needsFullSlice ? 0 : page.skip,
-                });
-                if (reRead.ok) {
-                  page.reading = reRead;
-                  if (needsFullSlice) {
-                    page.skip = 0;
-                    page.count = fullCount;
-                  }
-                }
-              })
-            : [],
-        ),
-      );
-    }
-
+    // A later title can change the reading on every page, even when the deadline has passed.
+    const notAsWord = collected.some(
+      (entry) => entry.ok && entry.pages.some((page) => page.answer.hasNotTitle),
+    );
     const rows: ListedEpisode[] = [];
-    const reports = feeds.map(({ feedId, title: catalogTitle }, index): FeedReport => {
-      const entry = collected[index];
-      if (!entry?.ok) {
-        const whose = { feedId, ...(catalogTitle && { title: catalogTitle }) };
+    const reports = collected.map((entry): FeedReport => {
+      const { feedId, title: catalogTitle } = entry.feed;
+      if (!entry.ok) {
         return {
-          ...whose,
-          ...toFeedFailure(entry ? entry.failure : { ok: false, reason: 'unreachable' }),
+          feedId,
+          ...(catalogTitle && { title: catalogTitle }),
+          ...toFeedFailure(entry),
         };
       }
-      const [firstPage] = entry.pages;
-      const title = firstPage?.reading.answer.title || catalogTitle;
-      const whose = { feedId, ...(title && { title }) };
-      const counts = mergeCounts(
-        entry.pages.map(({ reading }) => reading.answer.counts),
-        entry.hasMorePages,
+      const title = entry.pages[0].answer.title || catalogTitle;
+      const answers = entry.pages.map(({ answer }) =>
+        notAsWord && answer.literal ? answer.literal : answer,
       );
-      for (const { reading } of entry.pages) {
-        for (const row of reading.answer.rows) {
+      for (const answer of answers) {
+        for (const row of answer.rows)
           rows.push({ ...row, feedId, ...(title && { showTitle: title }) });
-        }
       }
       return {
-        ...whose,
-        ...mergeCopies(entry.pages.map(({ reading }) => reading)),
-        ...counts,
+        feedId,
+        ...(title && { title }),
+        ...mergeCopies(entry.pages),
+        ...mergeCounts(
+          answers.map((answer) => answer.counts),
+          entry.pageStop,
+          nowMs,
+        ),
       };
     });
-    /** Each feed's rows are in order already, and equal dates stay in the order of the feeds. */
     rows.sort(byPublished(order));
-    const alreadySliced = feeds.length === 1 && !isMultiPageSingleFeed;
+    const onlyPage = first.length === 1 ? first[0]?.page : undefined;
+    const start = onlyPage?.ok && !onlyPage.answer.nextPageUrl ? 0 : offset;
     return {
-      episodes: alreadySliced ? rows.slice(0, limit) : rows.slice(offset, offset + limit),
+      episodes: rows.slice(start, start + limit),
       feeds: reports,
       ...(notAsWord && { notAsWord: true }),
       total: reports.reduce((sum, report) => sum + ('matches' in report ? report.matches : 0), 0),
@@ -325,24 +235,34 @@ export class FeedService {
   /** What each show's feed says about the show, in the order of the references. */
   getDetails(feeds: readonly FeedReference[], call: FeedCall): Promise<FeedDetailsResult[]> {
     const fileCall = toFileCall(call);
+    const nowMs = call.nowMs ?? Date.now();
     return Promise.all(
       feeds.map(async (feed): Promise<FeedDetailsResult> => {
         const { feedId } = feed;
-        const reading = await this.#files.read(feedFile(feed), { operation: 'details' }, fileCall);
-        return reading.ok
-          ? { feedId, ...copyOf(reading), ...reading.answer }
-          : { feedId, ...toFeedFailure(reading) };
+        const reading = await this.#files.read(
+          feedFile(feed),
+          { operation: 'details', nowMs },
+          fileCall,
+        );
+        if (!reading.ok) return { feedId, ...toFeedFailure(reading) };
+        const { newFeedUrl, ...details } = reading.answer;
+        return {
+          feedId,
+          ...copyOf(reading),
+          ...details,
+          ...(newFeedUrl && urlKey(newFeedUrl) !== urlKey(feed.feedUrl) && { newFeedUrl }),
+        };
       }),
     );
   }
 
   /** The passages of each episode's transcript that match, in the order of the references. */
   searchTranscripts(
-    { episodes, language, matchesPerEpisode, query }: TranscriptSearchRequest,
+    { episodes, language, matchOffset = 0, matchesPerEpisode, query }: TranscriptSearchRequest,
     call: FeedCall,
   ): Promise<TranscriptSearch[]> {
     const fileCall = toFileCall(call);
-    const question = { count: matchesPerEpisode, operation: 'search', query } as const;
+    const question = { count: matchesPerEpisode, matchOffset, operation: 'search', query } as const;
     return this.#eachEpisode(episodes, fileCall, (lookup) =>
       this.#readTranscript(lookup, language, question, 'searched', fileCall),
     );
@@ -420,14 +340,14 @@ export class FeedService {
 
         let episodesInFeed = page1.answer.episodesInFeed;
         let oldestMs = page1.answer.oldestMs;
-        const usedCopies: { isStale: boolean; readAtMs: number }[] = [page1];
-        let hasMorePages = false;
+        const usedCopies: [CopyInfo, ...CopyInfo[]] = [page1];
+        let pageStop: PageStop | undefined;
 
         if (missing.length > 0 && page1.answer.nextPageUrl) {
           // Wait for every named show's page 1 before drawing a slot for page 2+.
           await allPage1s;
           const showPeople = page1.answer.showPeople ?? [];
-          hasMorePages = await this.#followPages<'episodes'>(
+          pageStop = await this.#followPages<'episodes'>(
             feed.feedUrl,
             page1,
             extraCall,
@@ -499,7 +419,7 @@ export class FeedService {
                   episodesInFeed,
                   feed: mergedCopy,
                   status: 'not_listed',
-                  ...(hasMorePages && { hasMorePages: true }),
+                  ...(pageStop && { hasMorePages: true, pageStop }),
                   ...(oldestMs !== undefined && { oldestMs }),
                 };
             results[position] = await proceed(lookup);
@@ -512,7 +432,7 @@ export class FeedService {
 
   /**
    * Follows `rel="next"` links from page 1 under the per-feed page/byte caps and per-call extra
-   * fetch cap. Returns `true` when unread older pages remain (cap, deadline, or later-page error).
+   * fetch cap. Returns the reason a linked page was left unread.
    */
   async #followPages<Operation extends 'episodes' | 'list'>(
     feedUrl: string,
@@ -520,31 +440,28 @@ export class FeedService {
     extraCall: FileCall,
     tryClaimFetch: () => boolean,
     options: {
-      hasMoreWork?: () => boolean;
-      onPage: (
-        reading: Extract<FileReading<Operation>, { ok: true }>,
-        file: PublisherFile,
-        excludeIds: string[],
-      ) => void;
+      hasMoreWork: () => boolean;
+      onPage: (reading: Extract<FileReading<Operation>, { ok: true }>) => void;
       question: (
         excludeIds: string[],
       ) => { operation: Operation } & FileOperations[Operation]['request'];
     },
-  ): Promise<boolean> {
+  ): Promise<PageStop | undefined> {
     const visited = new Set([normalizePageUrl(feedUrl), normalizePageUrl(page1.finalUrl)]);
     const seenIds = new Set(page1.answer.episodeIds ?? []);
     let bytesUsed = page1.bodyBytes;
     let pagesRead = 1;
     let nextUrl: string | undefined = page1.answer.nextPageUrl;
 
-    while (nextUrl && (options.hasMoreWork?.() ?? true)) {
+    while (nextUrl) {
       if (extraCall.signal.aborted) {
         if (!isTimeout(extraCall.signal.reason)) throw extraCall.signal.reason;
-        return true;
+        return 'retry';
       }
       const normalizedNext = normalizePageUrl(nextUrl);
-      if (visited.has(normalizedNext)) return false;
-      if (pagesRead >= MAX_PAGES_PER_FEED || bytesUsed >= MAX_FEED_BYTES) return true;
+      if (visited.has(normalizedNext)) return;
+      if (pagesRead >= MAX_PAGES_PER_FEED || bytesUsed >= MAX_FEED_BYTES) return 'limit';
+      if (!options.hasMoreWork()) return 'enough';
 
       const excludeIds = [...seenIds];
       const pageFile: PublisherFile = { kind: 'feed', url: nextUrl };
@@ -554,20 +471,22 @@ export class FeedService {
         extraCall,
         tryClaimFetch,
       );
-      if (!reading.ok || bytesUsed + reading.bodyBytes > MAX_FEED_BYTES) return true;
+      if (!reading.ok)
+        return 'reason' in reading && reading.reason === 'too_large' ? 'limit' : 'retry';
+      if (bytesUsed + reading.bodyBytes > MAX_FEED_BYTES) return 'limit';
 
       visited.add(normalizedNext);
       visited.add(normalizePageUrl(reading.finalUrl));
       const pageIds = reading.answer.episodeIds ?? [];
-      if (reading.answer.rawEpisodeCount === 0 || pageIds.length === 0) return false;
+      if (reading.answer.rawEpisodeCount === 0 || pageIds.length === 0) return;
 
       pagesRead++;
       bytesUsed += reading.bodyBytes;
       for (const id of pageIds) seenIds.add(id);
-      options.onPage(reading, pageFile, excludeIds);
+      options.onPage(reading);
       nextUrl = reading.answer.nextPageUrl;
     }
-    return false;
+    return undefined;
   }
 
   /** The chapters file wins over the chapters in the feed, which stand in when it cannot be read. */
@@ -644,11 +563,16 @@ function toEpisodeQuery(reference: EpisodeReference): EpisodeQuery {
       };
 }
 
-function copyOf({ isStale, readAtMs }: { isStale: boolean; readAtMs: number }): FeedCopy {
+interface CopyInfo {
+  isStale: boolean;
+  readAtMs: number;
+}
+
+function copyOf({ isStale, readAtMs }: CopyInfo): FeedCopy {
   return { readAtMs, status: isStale ? 'stale' : 'ok' };
 }
 
-function mergeCopies(copies: readonly { isStale: boolean; readAtMs: number }[]): FeedCopy {
+function mergeCopies(copies: readonly [CopyInfo, ...CopyInfo[]]): FeedCopy {
   let staleReadAtMs: number | undefined;
   for (const copy of copies) {
     if (!copy.isStale) continue;
@@ -656,11 +580,15 @@ function mergeCopies(copies: readonly { isStale: boolean; readAtMs: number }[]):
       staleReadAtMs === undefined ? copy.readAtMs : Math.min(staleReadAtMs, copy.readAtMs);
   }
   if (staleReadAtMs !== undefined) return { readAtMs: staleReadAtMs, status: 'stale' };
-  const [first] = copies;
-  return { readAtMs: first?.readAtMs ?? 0, status: 'ok' };
+  return { readAtMs: copies[0].readAtMs, status: 'ok' };
 }
 
-function mergeCounts(countsList: readonly FeedCounts[], hasMorePages: boolean): FeedCounts {
+function mergeCounts(
+  countsList: readonly FeedCounts[],
+  pageStop: PageStop | undefined,
+  nowMs: number,
+): FeedCounts {
+  let newestToDateMs: number | undefined;
   let episodesInFeed = 0;
   let episodesWithChapters = 0;
   let episodesWithTranscript = 0;
@@ -675,6 +603,8 @@ function mergeCounts(countsList: readonly FeedCounts[], hasMorePages: boolean): 
     matches += counts.matches;
     undatedLeftOut += counts.undatedLeftOut;
     if (counts.newestMs !== undefined) {
+      const elapsed = counts.newestMs <= nowMs ? counts.newestMs : counts.newestToDateMs;
+      if (elapsed !== undefined) newestToDateMs = Math.max(newestToDateMs ?? elapsed, elapsed);
       newestMs = newestMs === undefined ? counts.newestMs : Math.max(newestMs, counts.newestMs);
     }
     if (counts.oldestMs !== undefined) {
@@ -687,7 +617,10 @@ function mergeCounts(countsList: readonly FeedCounts[], hasMorePages: boolean): 
     episodesWithTranscript,
     matches,
     undatedLeftOut,
-    ...(hasMorePages && { hasMorePages: true }),
+    ...(pageStop && { hasMorePages: true, pageStop }),
+    ...(newestMs !== undefined &&
+      newestMs > nowMs &&
+      newestToDateMs !== undefined && { newestToDateMs }),
     ...(newestMs !== undefined && { newestMs }),
     ...(oldestMs !== undefined && { oldestMs }),
   };

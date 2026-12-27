@@ -12,7 +12,7 @@ import { parseEpisodeLink, type ShowReference } from '@/services/catalog/show-re
 import type { EpisodeReference, FeedReference } from '@/services/feeds/feed-operations.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { MAX_ENTRIES } from './show-input.js';
-import { missGuidance } from './show-output.js';
+import { missGuidance, type SharedIdentifier, sharedIdentifierNotice } from './show-output.js';
 
 /** Split at the first slash, since about a quarter of GUIDs hold one themselves. */
 const EPISODE_REFERENCE = /^(\d{1,15})\/(.+)$/;
@@ -160,13 +160,13 @@ function resolvedEpisodeId(answer: object): string | undefined {
  * Finds the feed of every entry in the catalog, asks about those that have one, and collapses
  * duplicates across `{feed_id}/{guid}`, base64, and MD5 links after resolution.
  * @param ask Answers for each reference it is given, in that order.
- * @returns Deduplicated entries, in first-seen input order.
+ * @returns Deduplicated entries in first-seen order and a notice for shared Apple IDs before deduplication.
  */
 export async function answerEpisodes<Answer extends object>(
   inputs: readonly EpisodeInput[],
   signal: AbortSignal,
   ask: (episodes: EpisodeReference[]) => Promise<Answer[]>,
-): Promise<AnsweredEpisode<Answer>[]> {
+): Promise<{ entries: AnsweredEpisode<Answer>[]; sharedNotice: string | undefined }> {
   const feedIds = [
     ...new Set(
       inputs.flatMap(({ reference }) =>
@@ -192,10 +192,14 @@ export async function answerEpisodes<Answer extends object>(
     const lookup = lookups[index];
     if (lookup?.found) feedsByFeedId.set(feedId, toFeedReference(lookup.show));
   }
-  const feedsByAppleId = new Map<number, FeedReference>();
+  const feedsByAppleId = new Map<number, { feed: FeedReference; count: number | undefined }>();
   for (const [index, appleId] of appleIds.entries()) {
     const lookup = lookups[feedIds.length + index];
-    if (lookup?.found) feedsByAppleId.set(appleId, toFeedReference(lookup.show));
+    if (lookup?.found)
+      feedsByAppleId.set(appleId, {
+        feed: toFeedReference(lookup.show),
+        count: lookup.other_match_count,
+      });
   }
 
   type Planned =
@@ -210,6 +214,7 @@ export async function answerEpisodes<Answer extends object>(
   const planned: Planned[] = [];
   const asked: EpisodeReference[] = [];
   const seenBeforeFeed = new Set<string>();
+  const shared: SharedIdentifier[] = [];
 
   for (const { appleEpisode, episode: sent, reference } of inputs) {
     if (!reference) {
@@ -221,10 +226,10 @@ export async function answerEpisodes<Answer extends object>(
       });
       continue;
     }
-    const feed =
-      reference.kind === 'feed_guid'
-        ? feedsByFeedId.get(reference.feedId)
-        : feedsByAppleId.get(reference.appleId);
+    const apple =
+      reference.kind === 'feed_guid' ? undefined : feedsByAppleId.get(reference.appleId);
+    if (apple?.count) shared.push({ input: sent, feedId: apple.feed.feedId, count: apple.count });
+    const feed = reference.kind === 'feed_guid' ? feedsByFeedId.get(reference.feedId) : apple?.feed;
     if (!feed) {
       const missingRef: ShowReference =
         reference.kind === 'feed_guid'
@@ -282,7 +287,7 @@ export async function answerEpisodes<Answer extends object>(
       ...(episode !== item.sent && { input: item.sent }),
     });
   }
-  return entries;
+  return { entries, sharedNotice: sharedIdentifierNotice(shared) };
 }
 
 /** Single-episode wrapper around {@link answerEpisodes} for tools that read one episode. */
@@ -290,12 +295,13 @@ export async function answerEpisode<Answer extends object>(
   input: EpisodeInput,
   signal: AbortSignal,
   ask: (episode: EpisodeReference) => Promise<Answer>,
-): Promise<AnsweredEpisode<Answer>> {
-  const [entry] = await answerEpisodes([input], signal, (episodes) =>
-    Promise.all(episodes.map(ask)),
-  );
+): Promise<{ entry: AnsweredEpisode<Answer>; sharedNotice: string | undefined }> {
+  const {
+    entries: [entry],
+    sharedNotice,
+  } = await answerEpisodes([input], signal, (episodes) => Promise.all(episodes.map(ask)));
   if (!entry) throw new Error('The feed service left the episode without an answer.');
-  return entry;
+  return { entry, sharedNotice };
 }
 
 /** What the feed service needs to know of a show. */

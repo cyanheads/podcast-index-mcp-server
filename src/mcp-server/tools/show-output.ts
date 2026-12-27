@@ -233,6 +233,23 @@ export function deferredLine(deferred: readonly string[]): string {
 
 const SEARCH_BY_TITLE = 'Find the show by its title with podcast_search_shows.';
 
+/** A caller's reference, the chosen feed and the number of alternatives. */
+export interface SharedIdentifier {
+  count: number;
+  feedId: number;
+  input: string;
+}
+
+/** Report every ambiguous reference, including aliases collapsed into one feed or episode. */
+export function sharedIdentifierNotice(matches: readonly SharedIdentifier[]): string | undefined {
+  if (!matches.length) return;
+  const choices = matches.map(
+    ({ input, feedId, count }) =>
+      `For “${input}” the catalog selected feed ${feedId} (${plural(count, 'other feed')} with the same identifier).`,
+  );
+  return `${choices.join(' ')} Use podcast_get_shows with ${matches.length === 1 ? 'that reference' : 'those references'} to list the alternatives.`;
+}
+
 /** What to tell a caller whose reference matched no show. */
 export function missGuidance(reference: ShowReference, snapshotDate: string): string {
   const snapshot = `the catalog snapshot of ${snapshotDate}`;

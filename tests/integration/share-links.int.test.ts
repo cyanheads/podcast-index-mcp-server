@@ -56,6 +56,38 @@ const LINKS = [
 ];
 
 describe('a share link that holds the Apple ID', () => {
+  it('explains a shared ID before alias deduplication, only once per distinct reference', async () => {
+    const { host } = serveShows({ 7004: smallFeed('Best Ranked') });
+    const link = 'pod.link/1600000001';
+    const shows = ['7004', link, link];
+    const listed = await ask(podcastListEpisodes, { shows });
+    expect(listed.structured.feeds).toHaveLength(1);
+    const related = await ask(podcastGetRelatedShows, { shows });
+    for (const { notice } of [listed, related]) {
+      expect(notice).toContain(link);
+      expect(notice?.split(link)).toHaveLength(2);
+      expect(notice).toMatch(/feed 7004.*1 other feed.*podcast_get_shows/);
+    }
+    expect(host.count).toBe(1);
+  });
+
+  it('reads only the best-ranked feed for details, even under multiple aliases', async () => {
+    const { host } = serveShows({
+      7003: smallFeed('Lower Ranked'),
+      7004: smallFeed('Best Ranked'),
+    });
+    const { structured } = await ask(podcastGetShows, {
+      shows: ['1600000001', 'pod.link/1600000001', '1600000001'],
+      feed_details: true,
+    });
+    expect(structured.results.map(({ show, feed }) => [show?.feed_id, feed?.status])).toEqual([
+      [7004, 'ok'],
+      [7004, 'ok'],
+    ]);
+    expect(host.count).toBe(1);
+    expect(host.requests(feedUrl(7003))).toHaveLength(0);
+  });
+
   it('finds the show, each link with an answer of its own, and notes an episode link', async () => {
     serveShows({});
     const shows = await ask(podcastGetShows, { shows: LINKS });
@@ -141,6 +173,30 @@ describe('a share link that holds the Apple ID', () => {
 });
 
 describe('episode share links on episode tools', () => {
+  it('explains each shared Apple ID link even after deduplication or a missing episode', async () => {
+    serveShows({ 7004: smallFeed('Best Ranked') });
+    const first = `episodes.fm/1600000001/episode/${b64('g1')}`;
+    const second = `pod.link/1600000001/episode/${md5('g1')}`;
+    const episodes = ['7004/g1', first, first, second];
+    for (const call of [
+      () => ask(podcastGetEpisodes, { episodes }),
+      () => ask(podcastSearchTranscripts, { episodes, query: 'honey' }),
+    ]) {
+      const { notice, structured } = await call();
+      expect(structured.results).toHaveLength(1);
+      expect(notice?.split(first)).toHaveLength(2);
+      expect(notice).toContain(second);
+      expect(notice).toMatch(/feed 7004.*1 other feed.*podcast_get_shows/);
+    }
+    for (const episode of [second, `pod.link/1600000001/episode/${b64('absent')}`]) {
+      const { notice } = await ask(podcastGetTranscript, { episode });
+      expect(notice).toContain(episode);
+      expect(notice).toMatch(/feed 7004.*1 other feed.*podcast_get_shows/);
+    }
+    const plain = await ask(podcastGetEpisodes, { episodes: ['7004/g1'] });
+    expect(plain.notice).toBeUndefined();
+  });
+
   const SLASH_GUID = 'gid://art19-episode-locator/V0/Nnbbnt3_8tsgdS3lcA-HfPgyQ3yfN0IV2HEtGqKtND8';
   const MD5_GUID = '560776fc-e337-11ef-93dc-638793d73d19';
   const FALLBACK_TOKEN = 'a0c0'.repeat(8);
@@ -365,7 +421,7 @@ describe('episode share links on episode tools', () => {
       miss: 'not_listed',
     });
     expect(miss.structured.results[0]).not.toHaveProperty('input');
-    expect(miss.structured.results[0]?.guidance).toMatch(/older pages were not read/i);
+    expect(miss.structured.results[0]?.guidance).toMatch(/linked pages were not read/i);
 
     // Paged 32-hex fallback: page 1 has fallbackId, page 2 has no MD5 match -> fallback promoted after page 2.
     const fbP2 = `${feedUrl(7001)}?fb-page=2`;

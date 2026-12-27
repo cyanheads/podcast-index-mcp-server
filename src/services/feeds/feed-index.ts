@@ -74,7 +74,7 @@ export interface FileOperations {
   /** Of a chapters file. */
   chapters: { request: object; result: Chapter[] };
   /** Of a feed. */
-  details: { request: object; result: FeedDetails };
+  details: { request: { nowMs?: number }; result: FeedDetails };
   /** Of a feed. */
   episodes: { request: EpisodesQuestion; result: FeedEpisodes };
   /** Of a feed: matches `skip` to `skip + count`. */
@@ -83,7 +83,7 @@ export interface FileOperations {
   passages: { request: PassageRange; result: TranscriptPage & { format: TranscriptFormat } };
   /** Of a transcript. */
   search: {
-    request: { count: number; query: ParsedQuery };
+    request: { count: number; matchOffset?: number; query: ParsedQuery };
     result: PassageSearch & { format: TranscriptFormat };
   };
 }
@@ -345,7 +345,7 @@ function answer(content: Content, question: FileQuestion, checkpoint: Checkpoint
       if (content.kind === 'chapters') return content.chapters;
       break;
     case 'details':
-      if (content.kind === 'feed') return detailsOf(content.feed);
+      if (content.kind === 'feed') return detailsOf(content.feed, question.nowMs);
       break;
     case 'episodes':
       if (content.kind === 'feed') {
@@ -367,7 +367,7 @@ function answer(content: Content, question: FileQuestion, checkpoint: Checkpoint
       if (content.kind === 'transcript') {
         return {
           format: content.format,
-          ...searchPassages(content.passages, question.query, question.count, checkpoint),
+          ...searchPassages(content.passages, question, checkpoint),
         };
       }
       break;

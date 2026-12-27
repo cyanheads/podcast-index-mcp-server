@@ -17,9 +17,11 @@ import {
   toFts5,
 } from '@/services/text/query-parser.js';
 import type { Checkpoint } from '@/services/worker-client.js';
+import { type AdditionalHits, additionalHits } from './catalan-search.js';
 import {
   type Constraint,
   fromWhere,
+  LISTED,
   type MatchSet,
   matchSet,
   type Range,
@@ -111,11 +113,7 @@ export class ShowSearch {
     this.#store = store;
   }
 
-  /**
-   * One page of the matching shows and their exact number.
-   * @throws {McpError} `unknown_filter_value` for a category or language no show has.
-   */
-  search(request: SearchRequest, controls: SearchControls): SearchResult {
+  #resolve(request: SearchRequest, controls: SearchControls) {
     let activeQuery = request.query;
     let isTitle: true | undefined;
     let unicodeDashTitle: true | undefined;
@@ -162,7 +160,16 @@ export class ShowSearch {
       ...(unicodeDashTitle && { unicodeDashTitle }),
     };
 
-    const constraints = this.#constraints(activeRequest);
+    return { activeRequest, flags };
+  }
+
+  /**
+   * One page of the matching shows and their exact number.
+   * @throws {McpError} `unknown_filter_value` for a category or language no show has.
+   */
+  search(request: SearchRequest, controls: SearchControls): SearchResult {
+    const { activeRequest, flags } = this.#resolve(request, controls);
+    const constraints = this.#constraints(activeRequest, controls);
     const total = this.#count(matchSet(constraints));
     if (total === 0) {
       const noMatch = this.#explain(activeRequest, constraints, controls);
@@ -178,21 +185,39 @@ export class ShowSearch {
     return { total, shows: this.#store.shows(positions), ...flags };
   }
 
-  #constraints(request: SearchRequest): Constraint[] {
+  #positive(query: ParsedQuery, columns: string, controls: SearchControls): Constraint {
+    const additional = additionalHits(this.#store, query, columns, controls.checkpoint);
+    return {
+      filter: 'query',
+      ...toFts5({ groups: query.groups, excluded: [] }, columns),
+      ...(additional?.positions.length && { additional }),
+      ...(additional?.rejected.length && {
+        where: { sql: `f.pos NOT IN (${LISTED})`, value: JSON.stringify(additional.rejected) },
+      }),
+    };
+  }
+
+  #constraints(request: SearchRequest, controls: SearchControls): Constraint[] {
     const { query, searchIn, publishedSince, addedSince, minEpisodes } = request;
     const columns = SEARCH_COLUMNS[searchIn];
     const constraints: Constraint[] = [];
     if (query && query.groups.length > 0) {
-      constraints.push({
-        filter: 'query',
-        ...toFts5({ groups: query.groups, excluded: [] }, columns),
-      });
+      constraints.push(this.#positive(query, columns, controls));
     }
     for (const term of query?.excluded ?? []) {
-      const word = displayTerm(term);
+      const word = query?.dotted?.get(term) ?? displayTerm(term);
+      const extra =
+        query &&
+        additionalHits(this.#store, { ...query, groups: [[term]] }, columns, controls.checkpoint);
       constraints.push({
+        ...(extra && {
+          where: {
+            sql: `f.pos NOT IN (${LISTED})`,
+            value: JSON.stringify([...extra.positions, ...extra.verified]),
+          },
+        }),
         filter: word.includes(' ') ? `-"${word}"` : `-${word}`,
-        ...toFts5({ groups: [], excluded: [term] }, columns),
+        ...(!query?.joined?.has(term) && toFts5({ groups: [], excluded: [term] }, columns)),
       });
     }
     if (request.categories.length > 0) {
@@ -331,9 +356,28 @@ export class ShowSearch {
     request: SearchRequest,
     constraints: readonly Constraint[],
     total: number,
-    { checkpoint }: SearchControls,
+    controls: SearchControls,
   ): number[] {
+    const { checkpoint } = controls;
     const { limit, offset, query, searchIn } = request;
+    const additional = constraints.find((c) => c.additional)?.additional;
+    if (additional) {
+      const literal = constraints.map(({ additional: _, ...rest }) => rest);
+      const literalTotal = this.#count(matchSet(literal));
+      const page =
+        offset < literalTotal ? this.#bestPage(request, literal, literalTotal, controls) : [];
+      if (page.length === limit || total === literalTotal) return page;
+      const filters = constraints.filter((c) => c.filter !== 'query');
+      return [
+        ...page,
+        ...this.#additionalPage(
+          filters,
+          additional,
+          { limit: limit - page.length, offset: Math.max(0, offset - literalTotal) },
+          checkpoint,
+        ),
+      ];
+    }
     const set = matchSet(constraints);
     const pinned = this.#pinnedTitles(request, set);
     const page = pinned.slice(offset, offset + limit);
@@ -351,6 +395,43 @@ export class ShowSearch {
         : this.#alternatingPage(constraints, inNames, rest, unpinned, pinned, checkpoint)),
     );
     return page;
+  }
+
+  /** Within the second tier, promote whole titles and alternate names with descriptions. */
+  #additionalPage(
+    filters: readonly Constraint[],
+    hits: AdditionalHits,
+    { limit, offset }: PageRequest,
+    checkpoint: Checkpoint,
+  ): number[] {
+    checkpoint();
+    const included = matchSet([
+      ...filters,
+      {
+        filter: 'query',
+        where: { sql: `f.pos IN (${LISTED})`, value: JSON.stringify(hits.positions) },
+      },
+    ]);
+    const positions = this.#positions(included, { limit: hits.positions.length, offset: 0 });
+    const available = new Set(positions);
+    const pinned =
+      hits.exact.length > MAX_SHARED_TITLES
+        ? []
+        : hits.exact.filter((pos) => available.has(pos)).slice(0, MAX_PINNED_TITLES);
+    const named = new Set(hits.named);
+    const names: number[] = [];
+    const others: number[] = [];
+    for (const pos of positions) {
+      if (!pinned.includes(pos)) (named.has(pos) ? names : others).push(pos);
+    }
+    const ordered = [...pinned];
+    for (let i = 0; i < Math.max(names.length, others.length); i++) {
+      const name = names[i],
+        other = others[i];
+      if (name !== undefined) ordered.push(name);
+      if (other !== undefined) ordered.push(other);
+    }
+    return ordered.slice(offset, offset + limit);
   }
 
   /**
@@ -440,7 +521,7 @@ export class ShowSearch {
     /** A show with every term in two of the columns has it in the three, so `inNames` replaces the query. */
     const named = matchSet(
       constraints.map((constraint) =>
-        constraint.filter === 'query' ? { filter: 'query', require: inNames } : constraint,
+        constraint.filter === 'query' ? { ...constraint, require: inNames } : constraint,
       ),
     );
     const others = matchSet([...constraints, { filter: 'query', exclude: inNames }]);
@@ -463,46 +544,46 @@ export class ShowSearch {
 
   /** Up to 40 more counts, so it is given up whole once the call has no time left for it. */
   #explain(
-    { query, searchIn }: SearchRequest,
+    request: SearchRequest,
     constraints: readonly Constraint[],
-    { checkpoint, hasTimeToExplain }: SearchControls,
+    controls: SearchControls,
   ): NoMatch | undefined {
+    const { query, searchIn } = request;
+    const { checkpoint, hasTimeToExplain } = controls;
     const columns = SEARCH_COLUMNS[searchIn];
-    const words = [...new Set(query?.groups.flat())].map((term) => ({
-      word: displayTerm(term),
-      constraints: [
-        { filter: 'query', ...toFts5({ groups: [[term]], excluded: [] }, columns) },
-      ] as Constraint[],
-    }));
     const filters = constraints
       .filter(({ filter }) => filter !== 'query')
       .map((dropped) => ({
         filter: dropped.filter,
         constraints: constraints.filter((constraint) => constraint !== dropped),
       }));
-    if (query && searchIn !== 'all') {
-      filters.push({
-        filter: 'search_in',
-        constraints: constraints.map((constraint) =>
-          constraint.filter === 'query'
-            ? {
-                filter: 'query',
-                ...toFts5({ groups: query.groups, excluded: [] }, SEARCH_COLUMNS.all),
-              }
-            : constraint,
-        ),
-      });
-    }
     const report: NoMatch = { words: [], without_filter: [] };
-    for (const { word, constraints: alone } of words) {
-      checkpoint();
-      if (!hasTimeToExplain()) return;
-      report.words.push({ word, matches: this.#count(matchSet(alone)) });
-    }
+    if (query)
+      for (const term of new Set(query.groups.flat())) {
+        checkpoint();
+        if (!hasTimeToExplain()) return;
+        const alone = this.#positive({ ...query, groups: [[term]] }, columns, controls);
+        report.words.push({
+          word: query.dotted?.get(term) ?? displayTerm(term),
+          matches: this.#count(matchSet([alone])),
+        });
+      }
     for (const { filter, constraints: remaining } of filters) {
       checkpoint();
       if (!hasTimeToExplain()) return;
       report.without_filter.push({ filter, matches: this.#count(matchSet(remaining)) });
+    }
+    if (query && searchIn !== 'all') {
+      checkpoint();
+      if (!hasTimeToExplain()) return;
+      const wider = { ...request, searchIn: 'all' as const };
+      const { activeRequest } =
+        searchIn === 'author' ? this.#resolve(wider, controls) : { activeRequest: wider };
+      if (!hasTimeToExplain()) return;
+      report.without_filter.push({
+        filter: 'search_in',
+        matches: this.#count(matchSet(this.#constraints(activeRequest, controls))),
+      });
     }
     return hasTimeToExplain() ? report : undefined;
   }

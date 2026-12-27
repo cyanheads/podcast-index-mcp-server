@@ -62,6 +62,41 @@ function expectPage(
   ).toEqual(expected.slice(offset, offset + limit));
 }
 
+it('pages through literal titles before Catalan variants, with one order for explicit sorts', async () => {
+  const db = await openCatalog(afterAll, {
+    shows: [
+      sourceShow({ id: 1, title: 'Collegi radio', popularityScore: 9 }),
+      sourceShow({ id: 2, title: 'Collegi' }),
+      sourceShow({ id: 3, title: 'Col·legi radio', popularityScore: 9 }),
+      sourceShow({ id: 4, title: 'Col.legi' }),
+      sourceShow({ id: 5, title: 'Col legi' }),
+      sourceShow({ id: 6, title: 'Audio', description: 'Col·legi' }),
+      sourceShow({ id: 7, title: 'Audio', itunesAuthor: 'Col·legi' }),
+    ],
+  });
+  for (const offset of [0, 1, 2, 3, 4, 5, 6, 7]) {
+    expectPage(db, { query: 'collegi', limit: 2, offset }, [2, 1, 4, 3, 6, 7]);
+    expectPage(
+      db,
+      { query: 'collegi', sort: 'newest_episode', limit: 2, offset },
+      [7, 6, 4, 3, 2, 1],
+    );
+  }
+  expect(db.searchIds({ query: '-collegi' })).toEqual([5]);
+  expect(db.searchIds({ query: '"collegi radio"', searchIn: 'title' })).toEqual([1, 3]);
+  expect(db.searchIds({ query: 'col.legi', searchIn: 'title' })).not.toContain(2);
+  expect(db.searchIds({ query: 'col·legi', searchIn: 'title' }).slice(-2)).toEqual([2, 1]);
+  expect(db.searchIds({ query: 'col·legi' })).toEqual([4, 3, 6, 7, 2, 1]);
+  expect(db.searchIds({ query: '-col·legi' })).toEqual([5]);
+  expect(db.searchIds({ query: '"col legi" -col·legi' })).toEqual([5]);
+  expect(db.searchIds({ query: 'col·legi OR "col legi"' })).toContain(5);
+  expect(db.searchIds({ query: 'col·legi', sort: 'newest_episode' })).toEqual([7, 6, 4, 3, 2, 1]);
+  expect(db.search({ query: 'collegi absent' }).no_match?.words).toEqual([
+    { word: 'collegi', matches: 6 },
+    { word: 'absent', matches: 0 },
+  ]);
+});
+
 describe('the made-up catalog', () => {
   let catalog: OpenCatalog;
   beforeAll(async () => {

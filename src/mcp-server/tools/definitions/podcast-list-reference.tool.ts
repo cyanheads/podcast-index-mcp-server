@@ -70,7 +70,7 @@ const NOT_AVAILABLE = [
   'Shows live right now',
   'Play or download counts',
   'A search of every episode in the index at once',
-  'A complete list of shows that still publish: newest_episode and episode_count hold as of episodes_as_of, which can be months before the snapshot. podcast_list_episodes with limit 1 has the live values for shows you name',
+  'A complete list of shows that still publish: newest_episode and episode_count hold as of episodes_as_of, which can be months before the snapshot. Use podcast_list_episodes with limit 1 for an activity check, newest_to_date_in_feed when the feed has future dates, and full_count for counts across linked pages',
 ];
 
 const HOW_TO_BUILD =
@@ -133,6 +133,12 @@ export const podcastListReference = tool(NAME, {
       .optional()
       .describe('Categories or languages, most shows first. Present for those two topics.'),
     total: wholeNumberSchema().optional().describe('Number of values across all pages.'),
+    snapshot_date: z
+      .string()
+      .optional()
+      .describe(
+        'Date of the catalog snapshot behind the category or language counts, YYYY-MM-DD. Present for those two topics.',
+      ),
     next_offset: wholeNumberSchema()
       .optional()
       .describe('Offset of the next page. Absent on the last one.'),
@@ -221,7 +227,7 @@ export const podcastListReference = tool(NAME, {
       requested,
       cap: MAX_LIMIT,
     });
-    const { result } = await getCatalogService().facets(
+    const { result, snapshotDate } = await getCatalogService().facets(
       topic === 'categories' ? 'category' : 'language',
       { limit, offset },
       ctx.signal,
@@ -233,14 +239,29 @@ export const podcastListReference = tool(NAME, {
       rows.length === 0 && total > 0 ? pastEndNotice(offset, total, limit, 'value') : undefined,
     ]);
     if (notice) ctx.enrich.notice(notice);
-    return { topic, rows, total, ...(rows.length > 0 && next < total && { next_offset: next }) };
+    return {
+      topic,
+      rows,
+      total,
+      snapshot_date: snapshotDate,
+      ...(rows.length > 0 && next < total && { next_offset: next }),
+    };
   },
 
-  format: ({ topic, rows, total, next_offset: nextOffset, identifiers, coverage }) => {
+  format: ({
+    topic,
+    rows,
+    total,
+    snapshot_date: snapshotDate,
+    next_offset: nextOffset,
+    identifiers,
+    coverage,
+  }) => {
     const sections = [
       [
         `**${topic}**`,
         ...(total === undefined ? [] : [plural(total, 'value')]),
+        ...(snapshotDate === undefined ? [] : [`catalog snapshot ${snapshotDate}`]),
         ...(nextOffset === undefined ? [] : [`next offset ${nextOffset}`]),
       ].join(' · '),
     ];

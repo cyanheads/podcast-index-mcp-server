@@ -379,7 +379,7 @@ describe('paged feeds', () => {
       status: 'ok',
     });
     expect(structured.results[1]?.feed).not.toHaveProperty('has_more_pages');
-    expect(notice).toMatch(/feed 7001.*older pages.*page 1/i);
+    expect(notice).toMatch(/feed 7001.*linked pages.*page 1/i);
     expect(notice).toContain('podcast_list_episodes');
     const shown = sections(blocks, 2);
     expect(textOf(shown[0] ?? [])).toContain('More pages: yes (page 1 only)');

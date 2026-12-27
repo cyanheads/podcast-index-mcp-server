@@ -57,6 +57,7 @@ describe('a call that fails', () => {
       'catalog_not_ready',
       'feed_unavailable',
       'invalid_episode_reference',
+      'invalid_language',
       'invalid_query',
       'search_timed_out',
     ]);
@@ -733,6 +734,75 @@ describe('a search without a match', () => {
   });
 });
 
+describe('paging by matched passage', () => {
+  it('skips matches independently and distinguishes exhausted, missing and unsearched episodes', async () => {
+    const second = 'https://t.example/second.vtt';
+    const { host } = serveShows({
+      7001: rss(withFile + item('g2', { rest: transcriptLink(second, 'text/vtt') }) + item('g3')),
+    });
+    host.serve(FILE, passagesOf('bees', 45));
+    host.serve(second, passagesOf('bees', 20));
+    const episodes = ['7001/g1', '7001/g2', '7001/g3'];
+    const search = (match_offset: number, query = 'bees') =>
+      ask(podcastSearchTranscripts, { episodes, query, match_offset, matches_per_episode: 21 });
+    const { structured, notice, blocks } = await search(20);
+    const [a, b, c] = structured.results;
+    expect(a).toMatchObject({ status: 'searched', total_matches: 45, next_match_offset: 40 });
+    expect(a?.matches).toHaveLength(20);
+    expect(a?.matches[0]).toMatchObject({
+      passage: 20,
+      speaker: 'V0',
+      start_s: 200,
+      passage_start_s: 200,
+    });
+    expect(b).toMatchObject({ status: 'searched', total_matches: 20, matches: [] });
+    expect(c?.status).toBe('no_transcript');
+    for (const result of [b, c]) {
+      expect(result).not.toHaveProperty('next_match_offset');
+      expect(result).not.toHaveProperty('no_match');
+    }
+    expect(notice).toContain('match_offset 40');
+    expect(JSON.stringify(blocks)).toContain('next match offset 40');
+    const last = await search(40);
+    expect(last.structured.results[0]?.matches.map((match) => match.passage)).toEqual([
+      40, 41, 42, 43, 44,
+    ]);
+    expect(last.structured.results[0]).not.toHaveProperty('next_match_offset');
+    const past = await search(46);
+    expect(past.structured.results[0]?.matches).toEqual([]);
+    expect(past.notice).toMatch(/match_offset 46/);
+    expect(past.notice).not.toMatch(/No passage/);
+    expect((await search(46, 'wasps')).structured.results[0]?.no_match).toEqual([
+      { word: 'wasps', passages: 0 },
+    ]);
+  });
+
+  it('keeps a phrase spanning adjacent passages at its first passage on a match boundary', async () => {
+    const { host } = serveShows({ 7001: feed });
+    host.serve(
+      FILE,
+      vtt(
+        ['First', 'honey bee'],
+        ...Array.from({ length: 5 }, () => ['Lee', 'hive'] as const),
+        ['Lee', 'honey'],
+        ['Lee', 'bee'],
+        ['Last', 'honey bee'],
+      ),
+    );
+    const page = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: '"honey bee"',
+      match_offset: 1,
+      matches_per_episode: 1,
+    });
+    expect(page.structured.results[0]).toMatchObject({
+      total_matches: 3,
+      next_match_offset: 2,
+      matches: [{ passage: 1, start_s: 60, passage_start_s: 10, end_s: 80 }],
+    });
+  });
+});
+
 describe('the number of matches per episode', () => {
   /** The tool and the services under it as a server with this variable has them. */
   async function load(clamp: string, passages: number) {
@@ -891,6 +961,7 @@ it('publishes whole numbers as plain integers', () => {
     ...plainIntegers(
       'results.failed_formats.http_status',
       'results.total_matches',
+      'results.next_match_offset',
       'results.matches.passage',
       'results.no_match.passages',
     ),
@@ -936,7 +1007,7 @@ describe('paged feeds (rel="next")', () => {
     });
   });
 
-  it('says older pages were not read on not_listed when a later page fails', async () => {
+  it('says linked pages were not read on not_listed when a later page fails', async () => {
     const p2 = `${feedUrl(7001)}?page=2`;
     const { host } = serveShows({
       7001: rss(`<atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`),
@@ -948,7 +1019,7 @@ describe('paged feeds (rel="next")', () => {
       query: 'honey',
     });
     expect(structured.results[0]).toMatchObject({ status: 'not_listed' });
-    expect(structured.results[0]?.guidance).toMatch(/older pages were not read/i);
+    expect(structured.results[0]?.guidance).toMatch(/linked pages were not read/i);
     expect(structured.results[0]?.guidance).not.toMatch(/publishers drop old episodes/i);
   });
 });

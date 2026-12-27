@@ -58,6 +58,7 @@ describe('a call that fails', () => {
       'catalog_not_ready',
       'feed_unavailable',
       'invalid_episode_reference',
+      'invalid_language',
       'search_timed_out',
       'transcript_unavailable',
     ]);
@@ -574,7 +575,7 @@ describe('paged feeds (rel="next")', () => {
     });
   });
 
-  it('says older pages were not read on not_listed when a later page fails', async () => {
+  it('says linked pages were not read on not_listed when a later page fails', async () => {
     const p2 = `${feedUrl(7001)}?page=2`;
     const { host } = serveShows({
       7001: rss(`<atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`),
@@ -583,7 +584,7 @@ describe('paged feeds (rel="next")', () => {
 
     const { structured } = await ask(podcastGetTranscript, { episode: '7001/older' });
     expect(structured.found).toBe(false);
-    expect(structured.guidance).toMatch(/older pages were not read/i);
+    expect(structured.guidance).toMatch(/linked pages were not read/i);
     expect(structured.guidance).not.toMatch(/publishers drop old episodes/i);
   });
 });

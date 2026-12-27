@@ -133,6 +133,7 @@ export interface ParsedFeed {
   license?: License;
   location?: Location;
   medium?: string;
+  newFeedUrl?: string;
   /** Resolved `http(s)` URL from a channel-level `rel="next"` link, when the feed is paged. */
   nextPageUrl?: string;
   people: Credit[];

@@ -328,6 +328,30 @@ describe('more matches than asked for', () => {
 });
 
 describe('a phrase', () => {
+  it('keeps a Catalan split inside one passage, with the time of the matched cue', () => {
+    const file = vtt(
+      [0, 10, 'Ana: ni el la ni il la'],
+      [10, 40, 'Ana: El col·legi'],
+      [40, 70, 'Ana: nou de Barcelona'],
+    );
+    expect(at(file, 'ella OR illa')).toEqual([]);
+    expect(at(file, '"el la" -el·la')).toEqual([[0, 0]]);
+    expect(at(file, '"el la" OR el·la')).toEqual([[0, 0]]);
+    expect(at(file, 'collegi')).toEqual([[0, 10]]);
+    expect(at(file, '"collegi nou"')).toEqual([[0, 10]]);
+    expect(at(file, 'ni -collegi')).toEqual([]);
+    expect(at(vtt([0, 40, 'Ana: El col'], [40, 70, 'Ana: legi nou']), 'collegi')).toEqual([]);
+    expect(at(vtt([0, 40, 'Ana: El col'], [40, 70, 'Ana: legi nou']), 'col·legi')).toEqual([]);
+    expect(at(vtt([0, 5, 'El collegi']), 'col·legi')).toEqual([[0, 0]]);
+    expect(search(file, 'collegi absent').noMatch).toEqual([
+      { word: 'collegi', passages: 1 },
+      { word: 'absent', passages: 0 },
+    ]);
+    expect(search(file, 'col·legi absent').noMatch).toEqual([
+      { word: 'col·legi', passages: 1 },
+      { word: 'absent', passages: 0 },
+    ]);
+  });
   /** Two passages of one speaker, since together they pass a minute. */
   const cut = vtt(
     [0, 30, 'Ana: the sea is calm'],

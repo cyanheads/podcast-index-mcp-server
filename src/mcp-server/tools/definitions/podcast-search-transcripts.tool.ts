@@ -32,7 +32,7 @@ import {
   transcriptSourceLine,
   unreadTranscriptAdvice,
 } from '../episode-output.js';
-import { limitSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
+import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
 import {
   code,
   deferredLine,
@@ -44,6 +44,7 @@ import {
   noticeTrailer,
   plural,
 } from '../show-output.js';
+import { isTranscriptLanguage } from '../transcript-language.js';
 
 const NAME = 'podcast_search_transcripts';
 const MAX_EPISODES = 25;
@@ -84,6 +85,9 @@ const resultSchema = z
     total_matches: wholeNumberSchema()
       .optional()
       .describe('Passages that match, returned or not. Present when searched.'),
+    next_match_offset: wholeNumberSchema()
+      .optional()
+      .describe('Matches to skip for the next page of this search. Absent when none remain.'),
     matches: z
       .array(
         passageSchema
@@ -110,9 +114,9 @@ const resultSchema = z
               'Index of the passage, usable as offset in podcast_get_transcript. When a phrase runs into the next passage, this is the first of the two, and text and end_s cover both.',
             ),
           })
-          .describe('One matching passage.'),
+          .describe('One match, covering two passages when a phrase crosses their boundary.'),
       )
-      .describe('The first matching passages, in the order they are spoken.'),
+      .describe('This page of matches in spoken order. Empty after the last match.'),
     no_match: z
       .array(
         z
@@ -131,7 +135,11 @@ const resultSchema = z
   .describe('What one reference names.');
 type Result = z.infer<typeof resultSchema>;
 
-function toResult(entry: AnsweredEpisode<TranscriptSearch>, language: string | undefined): Result {
+function toResult(
+  entry: AnsweredEpisode<TranscriptSearch>,
+  language: string | undefined,
+  offset: number,
+): Result {
   const { episode, input } = entry;
   const identity = { episode, ...(input !== undefined && { input }) };
   if (!('answer' in entry)) {
@@ -175,6 +183,9 @@ function toResult(entry: AnsweredEpisode<TranscriptSearch>, language: string | u
         ...heading,
         ...toTranscript(answer.failed, answer.source),
         total_matches: answer.totalMatches,
+        ...(answer.nextPassage !== undefined && {
+          next_match_offset: offset + answer.matches.length,
+        }),
         matches: answer.matches.map(({ passage, passageStartS, ...match }) => ({
           ...toPassage(match),
           ...(passageStartS !== undefined && { passage_start_s: passageStartS }),
@@ -256,7 +267,7 @@ function zeroNotice(results: readonly Result[], hasExclusion: boolean): string |
 export const podcastSearchTranscripts = tool(NAME, {
   title: 'Search Podcast Transcripts',
   description:
-    'Find where something was said in up to 25 episodes that publish a transcript. Takes episode values from podcast_list_episodes (whose has_transcript filter lists the episodes that can be searched) or pod.link and episodes.fm episode links. Returns the first matching passages (up to a minute each), with speaker label, the times of the match and of its passage, and the transcript’s URL to cite. Zero matches means no single passage holds all the words, not that they were never said; no_match counts each alone. no_transcript and unavailable mean nothing was searched. To read on from a match, call podcast_get_transcript with its start_s as from_s; for what came before it, set offset to its passage number less one or two.',
+    'Find where something was said in up to 25 episodes. Use episode values from podcast_list_episodes (has_transcript finds transcript links) or pod.link and episodes.fm episode links. Matches give the speaker and times when known, and the transcript URL to cite. A quoted phrase can join two adjacent passages with the same speaker label or both unlabeled. Continue the search with match_offset. For context use podcast_get_transcript with start_s as from_s, or offset at the first passage or one or two earlier. Read both passages to check a crossing quote. Zero matches cannot establish that something was never said. no_match counts terms separately. no_transcript and unavailable mean nothing was searched.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -264,14 +275,17 @@ export const podcastSearchTranscripts = tool(NAME, {
     query: z
       .string()
       .describe(
-        'Words that must all be said within one passage, ignoring case and accents, so one to three distinctive words find the most. Each matches only in the form typed: mite does not find mites, so join the forms with OR. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: varroa OR "mite treatment".',
+        'Use one to three distinctive words, ignoring case and accents. All must match in one passage unless a quoted phrase crosses into the next with the same speaker label or both unlabeled. Catalan l·l also matches ll. There is no stemming, so use mite OR mites. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: varroa OR "mite treatment".',
       ),
     language: z
       .string()
       .optional()
       .describe(
-        'Search only transcripts in this language, as a code: "en" matches every region, "en-US" only itself. Omit to take the best file there is.',
+        'Search only transcripts in this language. "en" matches every region, "en-US" only itself. Include a letter or digit, or leave blank to take the best available file.',
       ),
+    match_offset: offsetSchema(
+      'Matches to skip per episode. Pass next_match_offset with the same query, language and page size. Start at zero for a new search.',
+    ),
     matches_per_episode: limitSchema({
       default: 5,
       cap: MAX_MATCHES,
@@ -314,6 +328,12 @@ export const podcastSearchTranscripts = tool(NAME, {
       thrownBy: 'service',
     },
     {
+      reason: 'invalid_language',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A nonblank language contains no letter or digit.',
+      recovery: 'Send a language such as "en" or omit language to let the server choose.',
+    },
+    {
       reason: 'invalid_episode_reference',
       code: JsonRpcErrorCode.ValidationError,
       when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
@@ -338,6 +358,11 @@ export const podcastSearchTranscripts = tool(NAME, {
     }
     const query = parseQuery(input.query);
     const language = input.language?.trim() || undefined;
+    if (language && !isTranscriptLanguage(language)) {
+      throw ctx.fail('invalid_language', 'language needs a letter or digit, for example "en".', {
+        field: 'language',
+      });
+    }
     const { applied: matchesPerEpisode, notice: limitNotice } = resolveLimit(ctx, {
       tool: NAME,
       field: 'matches_per_episode',
@@ -346,9 +371,15 @@ export const podcastSearchTranscripts = tool(NAME, {
       next: 'total_matches counts them all.',
     });
     const signal = withCallDeadline(ctx.signal);
-    const entries = await answerEpisodes(taken, signal, (episodes) =>
+    const { entries, sharedNotice } = await answerEpisodes(taken, signal, (episodes) =>
       getFeedService().searchTranscripts(
-        { episodes, query, matchesPerEpisode, ...(language !== undefined && { language }) },
+        {
+          episodes,
+          query,
+          matchesPerEpisode,
+          matchOffset: input.match_offset,
+          ...(language !== undefined && { language }),
+        },
         { context: ctx, signal },
       ),
     );
@@ -360,7 +391,14 @@ export const podcastSearchTranscripts = tool(NAME, {
       throw ctx.fail('feed_unavailable', ...noFeedRead(unread));
     }
 
-    const results = entries.map((entry) => toResult(entry, language));
+    const results = entries.map((entry) => toResult(entry, language, input.match_offset));
+    const next = results.find(
+      (result) => result.next_match_offset !== undefined,
+    )?.next_match_offset;
+    const exhausted = results.filter(
+      ({ total_matches: total, matches }) =>
+        total !== undefined && total > 0 && matches.length === 0,
+    );
     const searched = results.filter(({ status }) => status === 'searched').length;
     const unsearched = results.length - searched;
     /** Where to read on in each transcript with more matches than were returned. */
@@ -377,14 +415,18 @@ export const podcastSearchTranscripts = tool(NAME, {
     });
 
     const notice = joinNotices([
+      sharedNotice,
       ...query.rereadings,
       limitNotice,
       unsearched > 0
         ? `${searched === 0 ? 'Nothing was searched, so this says nothing about what was said' : `${unsearched} of ${plural(results.length, 'episode')} ${unsearched === 1 ? 'was' : 'were'} not searched`}: see guidance on ${unsearched === 1 ? 'that result' : 'those results'}.`
         : undefined,
       zeroNotice(results, query.excluded.length > 0),
-      more.length > 0
-        ? `There are more matches than were returned. ${matchesPerEpisode < MAX_MATCHES ? 'Raise matches_per_episode, or read' : 'Read'} on with podcast_get_transcript: ${more.join('; ')}.`
+      exhausted.length > 0
+        ? `match_offset ${input.match_offset} is past the last match for ${exhausted.map(({ episode }) => episode).join(', ')}. Use a smaller match_offset to see those matches.`
+        : undefined,
+      next !== undefined
+        ? `Continue this search with match_offset ${next} for episodes with more matches. ${matchesPerEpisode < MAX_MATCHES ? 'Raise matches_per_episode for a larger page. ' : ''}For context, read on with podcast_get_transcript: ${more.join('; ')}.`
         : undefined,
       staleNotice(
         answered.flatMap(({ answer, feed }) =>
@@ -406,6 +448,9 @@ export const podcastSearchTranscripts = tool(NAME, {
         [
           `## ${nameText(result.title)}`,
           `Episode ${code(result.episode)}${result.input === undefined ? '' : ` | Input: ${code(result.input)}`} | Show: ${nameText(result.show_title)} | Status: ${result.status}${result.total_matches === undefined ? '' : ` | ${plural(result.total_matches, 'matching passage')}`}`,
+          ...(result.next_match_offset === undefined
+            ? []
+            : [`next match offset ${result.next_match_offset}`]),
           ...transcriptSourceLine(result),
           ...(result.available_languages
             ? [

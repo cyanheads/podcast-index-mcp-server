@@ -82,7 +82,7 @@ const ITEM_FIELDS: FieldKinds = new Map([
 const FEED_FIELDS: FieldKinds = new Map([
   ...fieldsOf(
     'line',
-    'dc:language itunes:title language podcast:funding podcast:license podcast:location podcast:medium podcast:person podcast:trailer title'.split(
+    'dc:language itunes:new-feed-url itunes:title language podcast:funding podcast:license podcast:location podcast:medium podcast:person podcast:trailer title'.split(
       ' ',
     ),
   ),
@@ -498,6 +498,7 @@ function toShow(fields: Fields, baseUrl?: string): ParsedShow {
   const license = firstOf(fields, ['podcast:license'], toLicense);
   const location = locationOf(fields);
   const medium = lineOf(fields, ['podcast:medium']);
+  const newFeedUrl = firstOf(fields, ['itunes:new-feed-url'], ({ text }) => httpUrl(text));
   const nextPageUrl = firstOf(fields, ['atom:link', 'link'], (field) =>
     toNextPageUrl(field, baseUrl),
   );
@@ -510,6 +511,7 @@ function toShow(fields: Fields, baseUrl?: string): ParsedShow {
     ...(license && { license }),
     ...(location && { location }),
     ...(medium && { medium }),
+    ...(newFeedUrl && { newFeedUrl }),
     ...(nextPageUrl && { nextPageUrl }),
   };
 }

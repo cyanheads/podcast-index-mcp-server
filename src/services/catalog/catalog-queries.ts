@@ -44,6 +44,7 @@ export type ShowLookup =
   | {
       found: true;
       matched_by: 'apple_id' | 'feed_id' | 'feed_url' | 'podcast_guid';
+      next_other_offset?: number;
       other_match_count?: number;
       other_matches?: Pick<
         Show,
@@ -78,6 +79,7 @@ export type ShowConnections =
   | { found: false }
   | (Pick<Show, 'added' | 'categories' | 'feed_id' | 'language' | 'title'> & {
       found: true;
+      other_match_count?: number;
       other_feeds: ShowList<OtherFeed>;
       recommending_shows: ShowList<RelatedShow>;
       recommended_shows: ShowList<RelatedShow>;
@@ -112,23 +114,32 @@ export class CatalogQueries {
   }
 
   /** The shows each reference names. */
-  lookup(references: readonly ShowReference[]): ShowLookup[] {
-    const matches = references.map((reference) => this.#resolve(reference));
-    const best = [...new Set(matches.flatMap(({ positions }) => positions.slice(0, 1)))];
+  lookup(references: readonly ShowReference[], otherOffset = 0): ShowLookup[] {
+    const start = 1 + otherOffset;
+    const matches = references.map((reference) => {
+      const { matchedBy, positions } = this.#resolve(reference);
+      return {
+        matchedBy,
+        first: positions[0],
+        count: positions.length - 1,
+        page: positions.slice(start, start + MAX_OTHER_MATCHES),
+      };
+    });
+    const best = [...new Set(matches.map(({ first }) => first).filter((pos) => pos !== undefined))];
     const shows = new Map(this.#store.shows(best).map((show, index) => [best[index], show]));
-    const others = this.#store.related(
-      matches.flatMap(({ positions }) => positions.slice(1, MAX_OTHER_MATCHES + 1)),
-    );
-    return matches.map(({ matchedBy, positions: [first, ...rest] }) => {
+    const others = this.#store.related(matches.flatMap(({ page }) => page));
+    return matches.map(({ matchedBy, first, count, page }) => {
       const show = shows.get(first);
       if (!show || !matchedBy) return { found: false };
+      const next = otherOffset + page.length;
       return {
         found: true,
         matched_by: matchedBy,
         show,
-        ...(rest.length > 0 && {
-          other_match_count: rest.length,
-          other_matches: rest.slice(0, MAX_OTHER_MATCHES).flatMap((pos) => {
+        ...(count > 0 && {
+          other_match_count: count,
+          ...(next < count && { next_other_offset: next }),
+          other_matches: page.flatMap((pos) => {
             const row = others.get(pos);
             return row
               ? {
@@ -153,19 +164,25 @@ export class CatalogQueries {
     page: PageRequest,
     checkpoint: Checkpoint,
   ): RelatedShows {
-    const positions = references.map((reference) => this.#resolve(reference).positions[0]);
-    const rows = this.#store.related(positions.filter((pos) => pos !== undefined));
+    const matches = references.map((reference) => {
+      const { positions } = this.#resolve(reference);
+      return { pos: positions[0], count: positions.length - 1 };
+    });
+    const rows = this.#store.related(
+      matches.map(({ pos }) => pos).filter((pos) => pos !== undefined),
+    );
     const feedIds = [...new Set([...rows.values()].map((row) => row.feed_id))];
     const alsoRecommended = this.#alsoRecommended(feedIds, page);
     return {
       also_recommended: alsoRecommended,
-      inputs: positions.map((pos) => {
+      inputs: matches.map(({ pos, count }) => {
         const row = pos === undefined ? undefined : rows.get(pos);
         if (!row) return { found: false };
         checkpoint();
         return {
           found: true,
           feed_id: row.feed_id,
+          ...(count > 0 && { other_match_count: count }),
           ...present({ title: row.title, added: dayOrNull(row.added) }),
           categories: splitCategories(row.categories),
           ...present({ language: row.language }),

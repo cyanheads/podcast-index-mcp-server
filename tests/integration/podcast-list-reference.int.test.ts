@@ -259,7 +259,7 @@ describe('coverage', () => {
     await serve({ catalog: true });
     const { structured } = await list({ topic: 'coverage' });
     expect(structured.coverage?.not_available).toContain(
-      'A complete list of shows that still publish: newest_episode and episode_count hold as of episodes_as_of, which can be months before the snapshot. podcast_list_episodes with limit 1 has the live values for shows you name',
+      'A complete list of shows that still publish: newest_episode and episode_count hold as of episodes_as_of, which can be months before the snapshot. Use podcast_list_episodes with limit 1 for an activity check, newest_to_date_in_feed when the feed has future dates, and full_count for counts across linked pages',
     );
   });
 });
@@ -287,7 +287,12 @@ describe('over the made-up shows', () => {
   ] as const)('lists the %s with their number of shows, most first', async (topic, kind, first) => {
     const result = await list({ topic });
     const rows = model.facets(kind);
-    expect(result.structured).toEqual({ topic, rows, total: rows.length });
+    expect(result.structured).toEqual({
+      topic,
+      rows,
+      total: rows.length,
+      snapshot_date: '2026-12-19',
+    });
     expect(rows[0]?.value).toBe(first);
     expect(rows.length).toBeGreaterThan(9);
     expect(readReference(blocksOf(result))).toEqual(result.structured);
@@ -320,6 +325,7 @@ describe('over the made-up shows', () => {
       const { next_offset: next, rows = [], total } = result.structured;
       expect(readReference(blocksOf(result))).toEqual(result.structured);
       expect(total).toBe(expected.length);
+      expect(result.structured.snapshot_date).toBe('2026-12-19');
       expect(result.structured).not.toHaveProperty('notice');
       found.push(...rows);
       expect(next).toBe(found.length < expected.length ? found.length : undefined);
@@ -332,6 +338,7 @@ describe('over the made-up shows', () => {
     const total = model.facets('category').length;
     const result = await list({ topic: 'categories', limit: 5, offset: total });
     expect(result.structured).toMatchObject({ rows: [], total });
+    expect(result.structured.snapshot_date).toBe('2026-12-19');
     expect(result.structured).not.toHaveProperty('next_offset');
     const last = Math.ceil(total / 5) * 5 - 5;
     expect(result.structured.notice).toMatch(

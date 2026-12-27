@@ -51,6 +51,56 @@ type Input = Parameters<typeof runTool<typeof podcastSearchShows>>[1];
 const search = (input: Input) => runTool(podcastSearchShows, input);
 const idsOf = (found: { feed_id: number }[]) => found.map((show) => show.feed_id);
 
+it('widens the whole query with filters retained', async () => {
+  await serveCatalog({
+    shows: [
+      sourceShow({ id: 11, title: 'Doctorow', itunesAuthor: 'Cory Doctorow' }),
+      sourceShow({ id: 12, title: 'Doctorow' }),
+      sourceShow({ id: 13, title: 'Doctorow', language: 'fr' }),
+      sourceShow({ id: 14, title: 'Doctorow live' }),
+      sourceShow({ id: 15, title: 'Cory Doctorow' }),
+    ],
+  });
+  const input = { query: 'Doctorow -Cory', languages: ['en'] };
+  // The real worker reads its own clock. Keep the optional explanation enabled at cold start.
+  vi.useFakeTimers({ now: Date.UTC(2099, 0, 1), toFake: ['Date'] });
+  fakeDeadlines();
+  const result = await search({ ...input, search_in: 'author' });
+  const wider = await search({ ...input, search_in: 'all' });
+  expect(wider.structured.total).toBe(2);
+  expect(result.structured.no_match).toEqual({
+    words: [{ word: 'doctorow', matches: 1 }],
+    without_filter: expect.arrayContaining([
+      { filter: 'search_in', matches: 2 },
+      { filter: '-cory', matches: 1 },
+    ]),
+  });
+  expect(result.structured.notice).toContain('2 shows match in any field');
+  expect(readSearch(blocksOf(result))).toEqual(result.structured);
+});
+
+it('finds the Catalan spellings on both surfaces without splitting unrelated words', async () => {
+  fakeDeadlines();
+  await serveCatalog({
+    shows: [
+      sourceShow({ id: 1, title: 'Intel·ligència' }),
+      sourceShow({ id: 2, title: 'Que el la Sinapsis' }),
+      sourceShow({ id: 3, title: 'Dammi il la' }),
+      sourceShow({ id: 4, title: 'Col.legi' }),
+    ],
+  });
+  for (const query of ['ella', 'illa', 'col.legi', 'intel·ligència']) {
+    const found = await search({ query });
+    expect(idsOf(found.structured.shows)).toEqual(
+      query === 'col.legi' ? [4] : query === 'intel·ligència' ? [1] : [],
+    );
+    expect(readSearch(blocksOf(found))).toEqual(found.structured);
+  }
+  const result = await search({ query: 'intelligencia OR collegi -ella' });
+  expect(idsOf(result.structured.shows).sort()).toEqual([1, 4]);
+  expect(readSearch(blocksOf(result))).toEqual(result.structured);
+});
+
 it('finds a description written in HTML by its words, and not by its tags', async () => {
   const description = '<p style="color:red">Honey <strong>bees</strong></p>';
   await serveCatalog({ shows: [SHOWS.hiveHour, sourceShow({ id: 7_001, description })] });

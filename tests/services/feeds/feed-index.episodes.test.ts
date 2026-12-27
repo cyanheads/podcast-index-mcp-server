@@ -39,6 +39,20 @@ const found = (query: string) =>
   list(HIVE_HOUR, { query }).rows.map(({ id, matchedIn }) => [id, matchedIn]);
 
 describe('a list', () => {
+  it('finds Catalan spellings in names and credits, and centers excerpts on the notes hit', () => {
+    const xml = rss(`<podcast:person>Col·legi</podcast:person>
+      <item><guid>one</guid><title>Intel•ligència</title><description>${'pad '.repeat(100)}El Paral·lel</description></item>
+      <item><guid>two</guid><title>El la</title><podcast:person>Collegi</podcast:person></item>`);
+    const { rows } = list(xml, { query: 'intelligencia parallel collegi' });
+    expect(rows[0]?.matchedIn?.toSorted()).toEqual(['notes', 'people', 'title']);
+    expect(rows[0]?.excerpt).toContain('Paral·lel');
+    expect(ids({ query: 'col·legi -intelligencia' }, xml)).toEqual(['two']);
+    expect(ids({ query: 'ella' }, xml)).toEqual([]);
+    expect(ids({ query: 'el·la' }, xml)).toEqual([]);
+    expect(ids({ query: '"el la" -el·la' }, xml)).toEqual(['two']);
+    const rest = Array.from({ length: 31 }, (_, i) => `-term${i}`).join(' ');
+    expect(ids({ query: `"el la" -el·la ${rest}` }, xml)).toEqual(['two']);
+  });
   it('has a row for every episode, newest first, and counts the whole feed', () => {
     const { counts, rows, title } = list(HIVE_HOUR);
     expect(rows.map(({ id }) => id)).toEqual(['swarm', 'winter', 'first', 'no date']);

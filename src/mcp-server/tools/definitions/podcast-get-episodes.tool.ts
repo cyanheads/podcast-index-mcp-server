@@ -18,6 +18,7 @@ import {
   episodeLines,
   episodeMissGuidance,
   episodeSchema,
+  isoDay,
   licenseSchema,
   linkText,
   listSection,
@@ -300,7 +301,8 @@ export const podcastGetEpisodes = tool(NAME, {
       throw ctx.fail('invalid_episode_reference', ...invalidEpisodeInputsFailure(parsed));
     }
     const signal = withCallDeadline(ctx.signal);
-    const entries = await answerEpisodes(taken, signal, (episodes) =>
+    const today = isoDay(Date.now());
+    const { entries, sharedNotice } = await answerEpisodes(taken, signal, (episodes) =>
       getFeedService().getEpisodes(
         { episodes, includeChapters: input.include_chapters },
         { context: ctx, signal },
@@ -338,7 +340,16 @@ export const podcastGetEpisodes = tool(NAME, {
       unread: unread.length,
     });
 
+    const future = new Set(
+      results.flatMap(({ published, episode }) =>
+        published && published.slice(0, 10) > today
+          ? [`${episode} (${published.slice(0, 10)})`]
+          : [],
+      ),
+    );
     const notice = joinNotices([
+      sharedNotice,
+      future.size ? `Future publication dates: ${[...future].join(', ')}.` : undefined,
       missed > 0
         ? `${missed} of ${plural(results.length, 'episode')} ${missed === 1 ? 'was' : 'were'} not found: see guidance on ${missed === 1 ? 'that result' : 'those results'}.`
         : undefined,

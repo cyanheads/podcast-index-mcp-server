@@ -24,7 +24,10 @@ import type { PageRequest } from './store-reader.js';
 /** What each operation takes and answers. */
 export interface CatalogOperations {
   facets: { request: PageRequest & { kind: FacetKind }; result: FacetPage };
-  lookup: { request: { references: readonly ShowReference[] }; result: ShowLookup[] };
+  lookup: {
+    request: { references: readonly ShowReference[]; otherOffset: number };
+    result: ShowLookup[];
+  };
   related: {
     request: PageRequest & { references: readonly ShowReference[] };
     result: RelatedShows;
@@ -116,7 +119,7 @@ function query(
       });
     }
     case 'lookup':
-      return queries.lookup(message.request.references);
+      return queries.lookup(message.request.references, message.request.otherOffset);
     case 'related':
       return queries.related(message.request.references, message.request, checkpoint);
     case 'facets':

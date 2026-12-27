@@ -6,7 +6,7 @@
 
 /** Year, month, day, hour, minute, second and UTC offset, each part needing the ones before it. */
 const DATE_INPUT =
-  /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(Z|z|[+-]\d{2}:?\d{2})?)?)?)?$/;
+  /^(\d{4})(?:-(\d{2})(?:-(\d{2})(?:[Tt ](\d{2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(Z|z|[+-]\d{2}:?\d{2})?)?)?)?$/;
 
 /** Unix seconds, or `undefined` for a day or time that does not exist: `Date.UTC` would roll it over. */
 function utcSeconds(year: number, month: number, day: number, h = 0, m = 0, s = 0) {
@@ -29,13 +29,34 @@ function offsetSeconds(offset: string | undefined): number | undefined {
   return (offset.startsWith('-') ? -1 : 1) * (hours * 3600 + minutes * 60);
 }
 
+interface DateBound {
+  /** Decimal digits. Omitted on a calendar end, which includes the entire last second. */
+  fraction?: string;
+  /** Whole UTC second containing the bound. */
+  second: number;
+}
+
+/** The first whole-second record at or after the lower bound. */
+export function firstSecond({ second, fraction }: DateBound): number {
+  return fraction && /[1-9]/.test(fraction) ? second + 1 : second;
+}
+
+/** Decimal strings avoid losing a fractional difference smaller than one floating-point step. */
+export function isReversed(start: DateBound, end: DateBound): boolean {
+  if (start.second !== end.second) return start.second > end.second;
+  if (end.fraction === undefined) return false;
+  const left = start.fraction ?? '';
+  const width = Math.max(left.length, end.fraction.length);
+  return left.padEnd(width, '0') > end.fraction.padEnd(width, '0');
+}
+
 /**
- * Reads `YYYY-MM-DD`, `YYYY-MM`, `YYYY` or an ISO timestamp as Unix seconds. A timestamp
+ * Reads `YYYY-MM-DD`, `YYYY-MM`, `YYYY` or an ISO timestamp. A timestamp
  * without an offset is UTC.
  * @param edge Which moment a day, month or year stands for: its first or its last second.
  * @returns `undefined` for anything else, a date that does not exist included.
  */
-export function parseDateInput(value: string, edge: 'start' | 'end'): number | undefined {
+export function parseDateInput(value: string, edge: 'start' | 'end'): DateBound | undefined {
   const match = DATE_INPUT.exec(value.trim());
   if (!match) return;
   const [year, month, day] = [Number(match[1]), Number(match[2] ?? 1), Number(match[3] ?? 1)];
@@ -48,22 +69,24 @@ export function parseDateInput(value: string, edge: 'start' | 'end'): number | u
       Number(match[5]),
       Number(match[6] ?? 0),
     );
-    const offset = offsetSeconds(match[7]);
-    return local === undefined || offset === undefined ? undefined : local - offset;
+    const offset = offsetSeconds(match[8]);
+    if (local === undefined || offset === undefined) return;
+    return { second: local - offset, fraction: match[7] ?? '' };
   }
   const start = utcSeconds(year, month, day);
-  if (start === undefined || edge === 'start') return start;
+  if (start === undefined) return;
+  if (edge === 'start') return { second: start, fraction: '' };
   const next =
     match[3] !== undefined
       ? Date.UTC(year, month - 1, day + 1)
       : match[2] !== undefined
         ? Date.UTC(year, month, 1)
         : Date.UTC(year + 1, 0, 1);
-  return next / 1000 - 1;
+  return { second: next / 1000 - 1 };
 }
 
 /**
- * A date filter as Unix seconds, or `undefined` for one left out or blank.
+ * A date filter, or `undefined` for one left out or blank.
  * @param invalid Builds the error for text that is not a date, which the calling tool declares.
  */
 export function readDateInput(
@@ -71,12 +94,12 @@ export function readDateInput(
   input: string | undefined,
   edge: 'start' | 'end',
   invalid: (message: string, data: { field: string; value: string }) => Error,
-): number | undefined {
+): DateBound | undefined {
   const value = input?.trim();
   if (!value) return;
-  const seconds = parseDateInput(value, edge);
-  if (seconds === undefined) {
+  const bound = parseDateInput(value, edge);
+  if (!bound) {
     throw invalid(`${field} is not a date this tool can read: "${value}".`, { field, value });
   }
-  return seconds;
+  return bound;
 }

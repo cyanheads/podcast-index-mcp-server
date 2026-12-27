@@ -654,7 +654,7 @@ describe('paged feeds (rel="next")', () => {
     });
   });
 
-  it('says older pages were not read on not_listed when a later page fails', async () => {
+  it('says linked pages were not read on not_listed when a later page fails', async () => {
     const p2 = `${feedUrl(7001)}?page=2`;
     const { host } = serveShows({
       7001: rss(`<atom:link href="${p2}" rel="next"/>${item('ep-1', { day: '2024-04-02' })}`),
@@ -663,7 +663,7 @@ describe('paged feeds (rel="next")', () => {
 
     const { structured } = await ask(podcastGetEpisodes, { episodes: ['7001/older'] });
     expect(structured.results[0]).toMatchObject({ found: false, miss: 'not_listed' });
-    expect(structured.results[0]?.guidance).toMatch(/older pages were not read/i);
+    expect(structured.results[0]?.guidance).toMatch(/linked pages were not read/i);
     expect(structured.results[0]?.guidance).toContain('2024-04-02');
     expect(structured.results[0]?.guidance).not.toMatch(/publishers drop old episodes/i);
   });

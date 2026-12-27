@@ -4,8 +4,15 @@
  * @module services/feeds/passage-queries
  */
 
-import { displayTerm, type FoldedText, foldKey, foldText } from '@/services/text/normalize.js';
-import { firstTerm, holds, matchesText, type ParsedQuery } from '@/services/text/query-parser.js';
+import { type SearchText, searchText } from '@/services/text/catalan.js';
+import { displayTerm, foldKey } from '@/services/text/normalize.js';
+import {
+  firstTerm,
+  holds,
+  matchesText,
+  type ParsedQuery,
+  withJoinedTerms,
+} from '@/services/text/query-parser.js';
 import type { Checkpoint } from '@/services/worker-client.js';
 import {
   CHECKPOINT_EVERY,
@@ -57,21 +64,27 @@ function passageAt(passages: readonly Passage[], second: number): number {
 
 export function searchPassages(
   passages: readonly Passage[],
-  query: ParsedQuery,
-  count: number,
+  { query, count, matchOffset = 0 }: { query: ParsedQuery; count: number; matchOffset?: number },
   checkpoint: Checkpoint,
 ): PassageSearch {
-  const terms = [...new Set(query.groups.flat())];
+  /** A middle dot inside one word must never let it cross a passage boundary. */
+  const asked = withJoinedTerms(query);
+  const terms = [...new Set(asked.groups.flat())];
   /** Terms of several tokens, which can begin in one passage and end in the next. */
   const phrases = terms.filter((term) => term.includes(' '));
-  const folded = passages.map(({ text }) => foldText(text));
+  const folded = passages.map(({ text }) => searchText(text));
 
   /** This passage and the next as one text, when one speaker says both and one of these terms runs across them. */
   const joined = (index: number, running: readonly string[]): { text: string } | undefined => {
     const [here, next] = [folded[index], folded[index + 1]];
     if (running.length === 0 || !here || !next) return;
     if ((passages[index]?.speaker || '') !== (passages[index + 1]?.speaker || '')) return;
-    const text = { text: here.text + next.text.slice(1) };
+    const text = {
+      text: here.text + next.text.slice(1),
+      ...((here.joined || next.joined) && {
+        joined: { text: (here.joined ?? here).text + (next.joined ?? next).text.slice(1) },
+      }),
+    };
     const crosses = (term: string) => holds(text, term) && !holds(here, term) && !holds(next, term);
     return running.some(crosses) ? text : undefined;
   };
@@ -81,10 +94,11 @@ export function searchPassages(
   let totalMatches = 0;
   for (const [index, passage] of passages.entries()) {
     if (index % CHECKPOINT_EVERY === 0) checkpoint();
-    const isWhole = matchesText(query, [folded[index] as FoldedText]);
+    const isWhole = matchesText(asked, [folded[index] as SearchText]);
     const across = isWhole ? undefined : joined(index, phrases);
-    if (!isWhole && !(across && matchesText(query, [across]))) continue;
+    if (!isWhole && !(across && matchesText(asked, [across]))) continue;
     totalMatches++;
+    if (totalMatches <= matchOffset) continue;
     if (matches.length < count) {
       matches.push(
         toMatch(across ? joinPassages(passage, passages[index + 1]) : passage, index, terms),
@@ -97,7 +111,7 @@ export function searchPassages(
     const running = term.includes(' ') ? [term] : [];
     return folded.filter((field, index) => holds(field, term) || joined(index, running)).length;
   };
-  const noMatch = totalMatches > 0 ? [] : countTerms(terms, passagesWith);
+  const noMatch = totalMatches > 0 ? [] : countTerms(terms, passagesWith, query);
   return {
     matches,
     totalMatches,
@@ -111,6 +125,7 @@ export function searchPassages(
 function countTerms(
   terms: readonly string[],
   passagesWith: (term: string) => number,
+  query: ParsedQuery,
 ): NonNullable<PassageSearch['noMatch']> {
   const counts = new Map<string, number>();
   const count = (term: string): number => {
@@ -123,7 +138,13 @@ function countTerms(
     /** A word of an unspaced script is one word, although each of its characters is a token. */
     for (const word of displayTerm(term).split(' ')) count(foldKey(word));
   }
-  return Array.from(counts, ([term, passages]) => ({ passages, word: displayTerm(term) }));
+  const dotted = new Map(
+    Array.from(query.joined ?? [], ([term, plain]) => [plain, query.dotted?.get(term)]),
+  );
+  return Array.from(counts, ([term, passages]) => ({
+    passages,
+    word: dotted.get(term) ?? displayTerm(term),
+  }));
 }
 
 function joinPassages(first: Passage, second: Passage | undefined): Passage {
@@ -147,7 +168,7 @@ function toMatch(
   passage: number,
   terms: readonly string[],
 ): PassageMatch {
-  const at = timeAt(cues, firstTerm(foldText(text), terms) ?? 0) ?? startS;
+  const at = timeAt(cues, firstTerm(searchText(text), terms) ?? 0) ?? startS;
   return {
     passage,
     text,

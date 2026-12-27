@@ -10,7 +10,7 @@ import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import type { NoMatch } from '@/services/catalog/show-search.js';
 import { displayTerm } from '@/services/text/normalize.js';
 import { LOWERCASE_OR_NOTICE, type ParsedQuery, parseQuery } from '@/services/text/query-parser.js';
-import { parseDateInput, readDateInput } from '../date-input.js';
+import { firstSecond, parseDateInput, readDateInput } from '../date-input.js';
 import { limitSchema, offsetSchema, resolveLimit, wholeNumberSchema } from '../limits.js';
 import {
   joinNotices,
@@ -43,7 +43,7 @@ const quoted = (words: readonly string[]) => words.map((word) => `"${word}"`).jo
 
 /** Whether a start date is later than the day of the snapshot. */
 const isPast = (startDate: number | undefined, snapshotDate: string) =>
-  (startDate ?? 0) > (parseDateInput(snapshotDate, 'end') ?? Number.POSITIVE_INFINITY);
+  (startDate ?? 0) > (parseDateInput(snapshotDate, 'end')?.second ?? Number.POSITIVE_INFINITY);
 
 /**
  * Says so when a start date is past the snapshot. The catalog holds nothing that new, so an empty
@@ -96,7 +96,7 @@ function zeroNotice(
     noMatch.words.filter(({ matches }) => matches === 0).map(({ word }) => word),
   );
   const missing = (query?.groups ?? [])
-    .map((group) => group.map(displayTerm))
+    .map((group) => group.map((term) => query?.dotted?.get(term) ?? displayTerm(term)))
     .filter((group) => group.every((word) => unmatched.has(word)))
     .flat();
   if (missing.length > 0) {
@@ -121,7 +121,7 @@ export const podcastSearchShows = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Words that must all match, ignoring case and accents. Each matches only in the form typed: beekeeper does not find beekeepers, so join the forms with OR, and leave out words like "podcast". "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: beekeeping OR "urban farming" -politics. Omit to browse.',
+        'Words that must all match, ignoring case and accents. Catalan l·l and ll match each other. Other words match only in the form typed: beekeeper does not find beekeepers, so join the forms with OR, and leave out words like "podcast". "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: beekeeping OR "urban farming" -politics. Omit to browse.',
       ),
     search_in: z
       .enum(['all', 'title', 'author'])
@@ -147,12 +147,14 @@ export const podcastSearchShows = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'newest_episode on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. newest_episode can be months old, so some shows that still publish are left out.',
+        'newest_episode on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. A fractional second rounds up to the next whole second. newest_episode can be months old, so some shows that still publish are left out.',
       ),
     added_since: z
       .string()
       .optional()
-      .describe('Listed by Podcast Index on or after this UTC date, in the same forms.'),
+      .describe(
+        'Listed by Podcast Index on or after this UTC date, in the same forms. A fractional second rounds up to the next whole second.',
+      ),
     min_episodes: wholeNumberSchema(1)
       .optional()
       .describe(
@@ -261,10 +263,12 @@ export const podcastSearchShows = tool(NAME, {
 
   async handler(input, ctx) {
     const query = input.query?.trim() ? parseQuery(input.query) : undefined;
-    const readDate = (field: 'added_since' | 'published_since') =>
-      readDateInput(field, input[field], 'start', (message, data) =>
+    const readDate = (field: 'added_since' | 'published_since') => {
+      const bound = readDateInput(field, input[field], 'start', (message, data) =>
         ctx.fail('invalid_date', message, data),
       );
+      return bound && firstSecond(bound);
+    };
     const publishedSince = readDate('published_since');
     const addedSince = readDate('added_since');
     const { offset, sort, search_in: searchIn } = input;

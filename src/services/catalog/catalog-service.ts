@@ -89,8 +89,12 @@ export class CatalogService {
   }
 
   /** The shows each reference names, in the order of the references. */
-  lookup(references: readonly ShowReference[], signal: AbortSignal): Promise<Answer<'lookup'>> {
-    return this.#query('lookup', { references }, signal);
+  lookup(
+    references: readonly ShowReference[],
+    signal: AbortSignal,
+    otherOffset = 0,
+  ): Promise<Answer<'lookup'>> {
+    return this.#query('lookup', { references, otherOffset }, signal);
   }
 
   related(

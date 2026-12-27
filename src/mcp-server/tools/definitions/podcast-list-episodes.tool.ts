@@ -19,16 +19,19 @@ import {
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
 import { EPISODE_TYPES } from '@/services/feeds/types.js';
 import { parseQuery } from '@/services/text/query-parser.js';
-import { readDateInput } from '../date-input.js';
+import { firstSecond, isReversed, readDateInput } from '../date-input.js';
 import { toFeedReference } from '../episode-input.js';
 import {
   episodeLines,
   episodeSchema,
   FEED_STATUS_TEXT,
+  feedDates,
+  futureFeedNotice,
   httpStatusField,
   httpStatusSchema,
   isoDay,
   isoTime,
+  newestToDateSchema,
   noFeedRead,
   staleNotice,
   statusText,
@@ -51,11 +54,14 @@ import {
   deferredNotice,
   deferredSchema,
   joinNotices,
+  missGuidance,
   nameText,
   noticeSchema,
   noticeTrailer,
   pastEndNotice,
   plural,
+  type SharedIdentifier,
+  sharedIdentifierNotice,
 } from '../show-output.js';
 
 const NAME = 'podcast_list_episodes';
@@ -71,6 +77,12 @@ const listedEpisodeSchema = episodeSchema
       .optional()
       .describe(
         'Where words of the query were found. people are the episode’s own credits, or the show’s regular ones when it has none. Present with query.',
+      ),
+    people_from: z
+      .enum(['episode', 'show'])
+      .optional()
+      .describe(
+        'For a people match, whether the credit is on this episode or inherited from the show. A credit alone does not establish a guest appearance.',
       ),
     excerpt: z
       .string()
@@ -89,7 +101,13 @@ const feedSchema = z
     feed_url: z.string().optional().describe('RSS feed URL, to cite.'),
     status: z
       .enum([...FEED_STATUSES, 'not_in_catalog'])
-      .describe(`${FEED_STATUS_TEXT} not_in_catalog: the reference matched no show.`),
+      .describe(
+        `${FEED_STATUS_TEXT} not_in_catalog: the reference was unrecognized or matched no show. See guidance for the reason.`,
+      ),
+    guidance: z
+      .string()
+      .optional()
+      .describe('For not_in_catalog, what could be looked up and how to find the show.'),
     http_status: httpStatusSchema,
     episodes_in_feed: wholeNumberSchema()
       .optional()
@@ -100,7 +118,7 @@ const feedSchema = z
       .boolean()
       .optional()
       .describe(
-        'true when the feed links older pages that were not read in this call (a page, size, fetch, or time limit was reached, or a later page failed). Absent when every page was read.',
+        'true when linked pages remain unread because the requested page was filled, a limit was reached or a read failed. See notice for how to continue.',
       ),
     newest_in_feed: z
       .string()
@@ -108,6 +126,7 @@ const feedSchema = z
       .describe(
         'UTC date of the newest episode the feed lists, YYYY-MM-DD, whatever the filters. Absent when none has a date.',
       ),
+    newest_to_date_in_feed: newestToDateSchema,
     oldest_in_feed: z
       .string()
       .optional()
@@ -132,11 +151,16 @@ function toListedRow(episode: ListedEpisode): z.infer<typeof listedEpisodeSchema
   return {
     ...toEpisodeRow(episode),
     ...(matchedIn && { matched_in: matchedIn }),
+    ...(episode.peopleFrom && { people_from: episode.peopleFrom }),
     ...(excerpt !== undefined && { excerpt }),
   };
 }
 
-function toFeedRow(show: Show, report: FeedReport): Omit<z.infer<typeof feedSchema>, 'input'> {
+function toFeedRow(
+  show: Show,
+  report: FeedReport,
+  today: string,
+): Omit<z.infer<typeof feedSchema>, 'input'> {
   const title = report.title ?? show.title;
   const row = {
     feed_id: show.feed_id,
@@ -149,7 +173,7 @@ function toFeedRow(show: Show, report: FeedReport): Omit<z.infer<typeof feedSche
     ...row,
     episodes_in_feed: report.episodesInFeed,
     ...(report.hasMorePages && { has_more_pages: true }),
-    ...(report.newestMs !== undefined && { newest_in_feed: isoDay(report.newestMs) }),
+    ...feedDates(report, today),
     ...(report.oldestMs !== undefined && { oldest_in_feed: isoDay(report.oldestMs) }),
     episodes_with_transcript: report.episodesWithTranscript,
     episodes_with_chapters: report.episodesWithChapters,
@@ -160,17 +184,29 @@ function toFeedRow(show: Show, report: FeedReport): Omit<z.infer<typeof feedSche
 
 const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
 
-/** Says which feeds still have unread older pages, what date was reached, and that paging can shift. */
+/** Says which feeds still have unread pages, what date was reached, and that paging can shift. */
 function pagedNotice(
   feeds: readonly Extract<FeedReport, { matches: number }>[],
 ): string | undefined {
   const paged = feeds.filter(({ hasMorePages }) => hasMorePages);
   if (paged.length === 0) return;
-  const listed = paged.map(
-    ({ feedId, oldestMs }) =>
-      `feed ${feedId}${oldestMs === undefined ? '' : ` (reached ${isoDay(oldestMs)})`}`,
-  );
-  return `${paged.length === 1 ? 'One feed has' : `${paged.length} feeds have`} older pages that were not read in this call: ${listed.join(', ')}. Call again to read further from cache; total and offset pages can change as more pages are read.`;
+  const advice = {
+    enough:
+      'The requested page is filled. Set full_count to true to read further within the limits.',
+    limit:
+      'The page or size limit was reached. Check the publisher’s feed or website for earlier episodes.',
+    retry: 'Call again to try to read further from cache.',
+  };
+  const groups = Object.entries(advice).flatMap(([stop, text]) => {
+    const listed = paged
+      .filter((feed) => feed.pageStop === stop)
+      .map(
+        ({ feedId, oldestMs }) =>
+          `feed ${feedId}${oldestMs === undefined ? '' : ` (reached ${isoDay(oldestMs)})`}`,
+      );
+    return listed.length ? [`Linked pages were not read for ${listed.join(', ')}. ${text}`] : [];
+  });
+  return `${groups.join(' ')} Counts and ordering cover only the pages read. The total and offset pages can change as more pages are read.`;
 }
 
 /**
@@ -185,13 +221,13 @@ function zeroNotice(
   const hasMore = feeds.some(({ hasMorePages }) => hasMorePages);
   if (held === 0) {
     return hasMore
-      ? `${feeds.length === 1 ? 'The feed pages read list' : `The pages read of ${feeds.length} feeds list`} no episodes, and older pages were not read.`
+      ? `${feeds.length === 1 ? 'The feed pages read list' : `The pages read of ${feeds.length} feeds list`} no episodes, and linked pages were not read.`
       : `${feeds.length === 1 ? 'The feed lists' : `The ${feeds.length} feeds read list`} no episodes at all.`;
   }
   const oldest = feeds.flatMap(({ oldestMs }) => oldestMs ?? []);
   const withTranscript = sum(feeds.map(({ episodesWithTranscript }) => episodesWithTranscript));
   const olderTail = hasMore
-    ? 'older pages were not read, so matching episodes may be on unread older pages.'
+    ? 'linked pages were not read, so they may contain matching episodes.'
     : 'older ones may no longer be listed.';
   return [
     `No episode matches. ${plural(held, 'episode')} in ${plural(feeds.length, 'feed')} ${held === 1 ? 'was' : 'were'} searched${oldest.length > 0 ? `, the oldest from ${isoDay(Math.min(...oldest))}` : ''}; ${olderTail}`,
@@ -220,6 +256,8 @@ const cell = (text: string) =>
 function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
   const count = (value: number | undefined) => value?.toLocaleString('en-US') ?? 'Not given';
   const showMorePages = feeds.some(({ has_more_pages: more }) => more);
+  const showGuidance = feeds.some(({ guidance }) => guidance !== undefined);
+  const showElapsed = feeds.some((feed) => feed.newest_to_date_in_feed);
   return markdown()
     .table(
       [
@@ -233,9 +271,11 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
         'With chapters',
         'Matches',
         'Newest',
+        ...(showElapsed ? ['Newest to date'] : []),
         'Oldest',
         'Read at',
         ...(showMorePages ? ['More pages'] : []),
+        ...(showGuidance ? ['Guidance'] : []),
       ],
       feeds.map((feed) => [
         nameText(feed.title),
@@ -248,9 +288,11 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
         count(feed.episodes_with_chapters),
         count(feed.matches),
         feed.newest_in_feed ?? 'Not given',
+        ...(showElapsed ? [feed.newest_to_date_in_feed ?? 'Not given'] : []),
         feed.oldest_in_feed ?? 'Not given',
         feed.read_at ?? 'Not given',
         ...(showMorePages ? [feed.has_more_pages ? 'yes' : 'no'] : []),
+        ...(showGuidance ? [nameText(feed.guidance)] : []),
       ]),
     )
     .build()
@@ -260,7 +302,7 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
 export const podcastListEpisodes = tool(NAME, {
   title: 'List Podcast Episodes',
   description:
-    'List or search the episodes of up to 25 podcasts, read live from each show’s feed, following paged rel="next" links up to 20 pages and 50 MB per feed (40 extra network fetches per call). Searches titles, show notes and credited people in the shows given, not all podcasts and not what was said. To find where something was said, list episodes with has_transcript and pass their episode values to podcast_search_transcripts; podcast_get_transcript reads a transcript, and podcast_get_episodes the full notes. Results are merged across shows by date. A publisher may list only recent episodes; has_more_pages is true when older pages remain unread.',
+    'List or search the episodes of up to 25 podcasts, read live from their feeds and merged by date. A publisher may list only recent episodes. Newest-first calls can stop once the requested page is full. Set full_count to follow rel="next" links up to 20 pages and 50 MB per feed (40 extra network fetches per call). Counts and ordering cover pages read. See has_more_pages for unread pages. Searches titles, show notes and credited people in the shows given. For spoken words, list episodes with has_transcript and pass their episode values to podcast_search_transcripts. Use podcast_get_transcript for a transcript and podcast_get_episodes for full notes.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -269,19 +311,19 @@ export const podcastListEpisodes = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Words that must all match in the title, show notes or credited names, ignoring case and accents. Each matches only in the form typed: chimpanzee does not find chimpanzees, so join the forms with OR. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: "jane goodall" OR chimpanzees. Omit to list every episode.',
+        'Words that must all match in the title, show notes or credited names, ignoring case and accents. Catalan l·l also matches ll. There is no stemming, so use chimpanzee OR chimpanzees. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: "jane goodall" OR chimpanzees. Omit to list every episode.',
       ),
     since: z
       .string()
       .optional()
       .describe(
-        'Published on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC.',
+        'Published on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. A fractional second rounds up to the next whole second.',
       ),
     until: z
       .string()
       .optional()
       .describe(
-        'Published on or before this UTC date, in the same forms; a month or year means its last day. With since or until, episodes without a date are left out.',
+        'Published on or before this UTC date, in the same forms. A month or year includes its last day. A fractional second rounds down to the whole second. With since or until, episodes without a date are left out.',
       ),
     season: wholeNumberSchema(0).optional().describe('Only this season.'),
     type: z
@@ -295,14 +337,20 @@ export const podcastListEpisodes = tool(NAME, {
         'true: only episodes with a transcript to search or read. false: only those without.',
       ),
     order: z.enum(EPISODE_ORDERS).default('newest').describe('By publication date.'),
+    full_count: z
+      .boolean()
+      .default(false)
+      .describe(
+        'Read all linked pages within the limits for counts and ordering. By default newest-first calls without until stop each feed once offset + limit matches are found, unless a title could change how NOT is read.',
+      ),
     limit: limitSchema({
       default: 25,
       cap: MAX_LIMIT,
       noun: 'Episodes per page, across all shows',
-      note: 'The feeds list is complete at any limit, so 1 is enough when only its counts and dates are wanted.',
+      note: 'Use 1 for an activity check, with full_count for counts across all reachable pages.',
     }),
     offset: offsetSchema(
-      'Episodes to skip. Pass next_offset with the same shows, query, filters and order.',
+      'Episodes to skip. Pass next_offset with the same shows, query, filters, order and full_count.',
     ),
   }),
 
@@ -310,7 +358,9 @@ export const podcastListEpisodes = tool(NAME, {
     episodes: z
       .array(listedEpisodeSchema)
       .describe('Matching episodes of all shows together, by date. Undated ones come last.'),
-    total: wholeNumberSchema().describe('Matching episodes in all feeds read, across all pages.'),
+    total: wholeNumberSchema().describe(
+      'Matching episodes across pages read. Partial when has_more_pages is true.',
+    ),
     next_offset: wholeNumberSchema()
       .optional()
       .describe('Offset of the next page. Absent on the last one.'),
@@ -381,10 +431,14 @@ export const podcastListEpisodes = tool(NAME, {
       readDateInput(field, input[field], edge, (message, data) =>
         ctx.fail('invalid_date', message, data),
       );
-    const [since, until] = [readDate('since', 'start'), readDate('until', 'end')];
-    if (since !== undefined && until !== undefined && since > until) {
+    const [start, end] = [readDate('since', 'start'), readDate('until', 'end')];
+    if (start && end && isReversed(start, end)) {
       throw ctx.fail('invalid_date', `since (${input.since}) is after until (${input.until}).`);
     }
+    const since = start && firstSecond(start);
+    const until = end?.second;
+    const nowMs = Date.now();
+    const today = isoDay(nowMs);
     const { has_transcript: hasTranscript, offset, order, season, type } = input;
     const { applied: limit, notice: limitNotice } = resolveLimit(ctx, {
       tool: NAME,
@@ -400,12 +454,16 @@ export const podcastListEpisodes = tool(NAME, {
     );
     const seen = new Set<number>();
     /** Each show once, under the first reference to it. */
-    const named = taken.flatMap(({ input: sent }, index) => {
+    const shared: SharedIdentifier[] = [];
+    const named = taken.flatMap(({ input: sent, reference }, index) => {
       const lookup = lookups[index];
+      if (lookup?.found && lookup.other_match_count) {
+        shared.push({ input: sent, feedId: lookup.show.feed_id, count: lookup.other_match_count });
+      }
       const show = lookup?.found ? lookup.show : undefined;
       if (show && seen.has(show.feed_id)) return [];
       if (show) seen.add(show.feed_id);
-      return [{ input: sent, show }];
+      return [{ input: sent, show, reference }];
     });
     const {
       episodes,
@@ -415,6 +473,7 @@ export const podcastListEpisodes = tool(NAME, {
     } = await getFeedService().listEpisodes(
       {
         feeds: named.flatMap(({ show }) => (show ? [toFeedReference(show)] : [])),
+        fullCount: input.full_count,
         ...(query && { query }),
         ...(since !== undefined && { sinceMs: since * 1_000 }),
         /** To the end of its last second. */
@@ -426,7 +485,7 @@ export const podcastListEpisodes = tool(NAME, {
         limit,
         offset,
       },
-      { context: ctx, signal },
+      { context: ctx, signal, nowMs },
     );
 
     const read = reports.filter(wasRead);
@@ -443,11 +502,13 @@ export const podcastListEpisodes = tool(NAME, {
     });
 
     const reportOf = new Map(reports.map((report) => [report.feedId, report]));
-    const feeds = named.map(({ input: sent, show }) => {
+    const feeds = named.map(({ input: sent, show, reference }) => {
       const report = show && reportOf.get(show.feed_id);
       return {
         input: sent,
-        ...(report ? toFeedRow(show, report) : { status: 'not_in_catalog' as const }),
+        ...(report
+          ? toFeedRow(show, report, today)
+          : { status: 'not_in_catalog' as const, guidance: missGuidance(reference, snapshotDate) }),
       };
     });
     const missed = feeds.filter(({ status }) => status === 'not_in_catalog').length;
@@ -468,8 +529,9 @@ export const podcastListEpisodes = tool(NAME, {
       ...(readAs?.rereadings ?? []),
       limitNotice,
       episodeLinkNotice(taken),
+      sharedIdentifierNotice(shared),
       missed > 0
-        ? `${missed} of ${plural(taken.length, 'reference')} matched no show in the catalog snapshot of ${snapshotDate}. Find ${missed === 1 ? 'the show' : 'those shows'} by title with podcast_search_shows.`
+        ? `${missed} of ${plural(taken.length, 'reference')} matched no show or ${missed === 1 ? 'was' : 'were'} not recognized. See guidance in feeds for what was checked against the snapshot of ${snapshotDate}, or search by title with podcast_search_shows.`
         : undefined,
       repeated > 0
         ? `${plural(repeated, 'reference')} ${repeated === 1 ? 'names' : 'name'} a show that an earlier one names, which is listed once.`
@@ -479,6 +541,7 @@ export const podcastListEpisodes = tool(NAME, {
         : undefined,
       staleNotice(read),
       pagedNotice(read),
+      futureFeedNotice(read, today),
       total === 0 && read.length > 0
         ? zeroNotice(read, { filters, hasQuery: query !== undefined })
         : undefined,
@@ -494,7 +557,8 @@ export const podcastListEpisodes = tool(NAME, {
     return {
       episodes: episodes.map(toListedRow),
       total,
-      ...(episodes.length > 0 && next < total && { next_offset: next }),
+      ...(episodes.length > 0 &&
+        (next < total || read.some((feed) => feed.pageStop === 'enough')) && { next_offset: next }),
       feeds,
       deferred,
     };
@@ -512,6 +576,7 @@ export const podcastListEpisodes = tool(NAME, {
           `### ${nameText(episode.title)}`,
           ...episodeLines(episode),
           ...(episode.matched_in ? [`Matched in: ${episode.matched_in.join(', ')}`] : []),
+          ...(episode.people_from ? [`Credits from: ${episode.people_from}`] : []),
           episode.excerpt === undefined ? 'Notes: Not given' : block(episode.excerpt),
         ].join('\n'),
       ),

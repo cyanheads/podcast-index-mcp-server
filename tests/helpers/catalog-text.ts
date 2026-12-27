@@ -191,7 +191,8 @@ export function readLookups(blocks: readonly Block[]): Fields {
     const { found, by } = read(state, /^Found: (?<found>yes|no)(?:, by (?<by>\w+))?$/);
     const title = reader.heading(3);
     const show = title && readShow(title, reader);
-    const others = reader.paragraph('Other feeds with this ID: ')?.[0];
+    const line = reader.paragraph('Other feeds with this ID: ')?.[0];
+    const others = line && read(line, /: (?<count>[\d,]+)(?: · next_other_offset (?<next>\d+))?$/);
     results.push({
       input: input.codes[0],
       found: found === 'yes',
@@ -199,7 +200,8 @@ export function readLookups(blocks: readonly Block[]): Fields {
       guidance: guidance?.text,
       show,
       ...(others && {
-        other_match_count: number(read(others, /: (?<count>[\d,]+)$/).count),
+        other_match_count: number(others.count),
+        next_other_offset: number(others.next),
         other_matches: reader.items().map((line) => {
           const { author, newest, asOf } = read(
             line,
@@ -328,12 +330,13 @@ export function readReference(blocks: readonly Block[]): Fields {
   const reader = new Reader(blocks);
   const [top] = reader.lines();
   const topic = top?.bold[0];
-  const { total, next } = read(
+  const { total, next, snapshot } = read(
     top,
-    /^\w+(?: · (?<total>[\d,]+) values?)?(?: · next offset (?<next>\d+))?$/,
+    /^\w+(?: · (?<total>[\d,]+) values? · catalog snapshot (?<snapshot>\S+))?(?: · next offset (?<next>\d+))?$/,
   );
   const fields: Fields = { topic, total: number(total), next_offset: number(next) };
   if (topic === 'categories' || topic === 'languages') {
+    fields.snapshot_date = snapshot;
     fields.rows = reader.items().map((line) => {
       const [value = ''] = line.codes;
       const { shows } = read(

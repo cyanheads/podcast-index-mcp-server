@@ -102,6 +102,7 @@ export interface EpisodeFilter {
 export interface EpisodeListRequest extends EpisodeFilter {
   /** Each feed once: two references to one show would list its episodes twice. */
   feeds: readonly FeedReference[];
+  fullCount?: boolean;
   limit: number;
   offset: number;
   order: EpisodeOrder;
@@ -136,20 +137,27 @@ export interface ListedEpisode extends EpisodeSummary {
   excerpt?: string;
   /** Set when a term of the query, not only an exclusion, was found. */
   matchedIn?: MatchField[];
+  /** Present only for a credit match. */
+  peopleFrom?: 'episode' | 'show';
 }
+
+/** Why a linked page remains unread. */
+export type PageStop = 'enough' | 'limit' | 'retry';
 
 /** What one feed holds, and how much of it passed the filters. */
 export interface FeedCounts {
   episodesInFeed: number;
   episodesWithChapters: number;
   episodesWithTranscript: number;
-  /** Set when the feed links older pages that were not read in this call. */
+  /** Set when the feed links further pages that were not read in this call. */
   hasMorePages?: true;
   /** Episodes that pass every filter. */
   matches: number;
   /** The newest date in the feed. Absent when no episode has one, like the oldest. */
   newestMs?: number;
+  newestToDateMs?: number;
   oldestMs?: number;
+  pageStop?: PageStop;
   /** Undated episodes a date bound left out, though they pass every other filter. */
   undatedLeftOut: number;
 }
@@ -177,8 +185,9 @@ export type EpisodeMiss =
   | {
       episodesInFeed: number;
       feed: FeedCopy;
-      /** Set when the feed links older pages that were not read in this call. */
+      /** Set when the feed links further pages that were not read in this call. */
       hasMorePages?: true;
+      pageStop?: PageStop;
       oldestMs?: number;
       status: 'not_listed';
     }
@@ -221,13 +230,15 @@ export type EpisodeLookup =
 export interface FeedDetails {
   episodesInFeed: number;
   funding: Funding[];
-  /** Set when page 1 links older pages with `rel="next"`, which `feed_details` does not read. */
+  /** Set when page 1 links further pages with `rel="next"`, which `feed_details` does not read. */
   hasMorePages?: true;
   license?: License;
   location?: Location;
   medium?: string;
   /** The newest date in the feed. Absent when no episode has one. */
   newestMs?: number;
+  newestToDateMs?: number;
+  newFeedUrl?: string;
   people: Credit[];
   trailers: Trailer[];
 }
@@ -285,6 +296,8 @@ export interface TranscriptSearchRequest {
   /** As a caller writes it: `en` means every region of English, `en-US` only itself. */
   language?: string;
   matchesPerEpisode: number;
+  /** Matching passages to skip in each transcript, independent of passage indices. */
+  matchOffset?: number;
   query: ParsedQuery;
 }
 
@@ -304,7 +317,7 @@ export interface PassageMatch {
 }
 
 export interface PassageSearch {
-  /** The first matches, in the order of the transcript. */
+  /** One page of matches, in the order of the transcript. */
   matches: PassageMatch[];
   /** The passage of the first match left out, when there are more than were asked for. */
   nextPassage?: number;

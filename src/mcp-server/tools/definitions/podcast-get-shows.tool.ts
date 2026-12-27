@@ -13,6 +13,8 @@ import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.
 import { toFeedReference } from '../episode-input.js';
 import {
   FEED_STATUS_TEXT,
+  feedDates,
+  futureFeedNotice,
   httpStatusField,
   httpStatusSchema,
   isoDay,
@@ -20,6 +22,7 @@ import {
   licenseSchema,
   listSection,
   locationSchema,
+  newestToDateSchema,
   peopleSchema,
   personText,
   placeAndTermsLine,
@@ -29,7 +32,7 @@ import {
   unreadFeedsText,
   wasRead,
 } from '../episode-output.js';
-import { wholeNumberSchema } from '../limits.js';
+import { offsetSchema, wholeNumberSchema } from '../limits.js';
 import {
   episodeLinkNotice,
   NO_SHOW_REFERENCE,
@@ -68,13 +71,20 @@ const feedDetailsSchema = z.object({
     .boolean()
     .optional()
     .describe(
-      'true when page 1 links older pages with rel="next", which feed_details does not read. Absent on single-page feeds.',
+      'true when page 1 links more pages with rel="next", which feed_details does not read. Absent on single-page feeds.',
     ),
   newest_in_feed: z
     .string()
     .optional()
     .describe(
       'UTC date of the newest episode the feed lists, YYYY-MM-DD. Absent when none has a date.',
+    ),
+  newest_to_date_in_feed: newestToDateSchema,
+  new_feed_url: z
+    .string()
+    .optional()
+    .describe(
+      'A different feed address the publisher declares in itunes:new-feed-url. It is not fetched or verified.',
     ),
   people: peopleSchema
     .optional()
@@ -111,15 +121,16 @@ const feedDetailsSchema = z.object({
 });
 type FeedDetails = z.infer<typeof feedDetailsSchema>;
 
-function toFeedDetails(result: FeedDetailsResult): FeedDetails {
+function toFeedDetails(result: FeedDetailsResult, today: string): FeedDetails {
   if (!wasRead(result)) return { status: result.status, ...httpStatusField(result.httpStatus) };
-  const { funding, license, location, medium, newestMs, people, status } = result;
+  const { funding, license, location, medium, newFeedUrl, people, status } = result;
   return {
     status,
     read_at: isoTime(result.readAtMs),
     episodes_in_feed: result.episodesInFeed,
     ...(result.hasMorePages && { has_more_pages: true }),
-    ...(newestMs !== undefined && { newest_in_feed: isoDay(newestMs) }),
+    ...feedDates(result, today),
+    ...(newFeedUrl && { new_feed_url: newFeedUrl }),
     people,
     funding,
     ...(medium !== undefined && { medium }),
@@ -137,7 +148,7 @@ function pagedDetailsNotice(details: readonly FeedDetailsResult[]): string | und
   const paged = details.filter((result) => wasRead(result) && result.hasMorePages);
   if (paged.length === 0) return;
   const listed = paged.map(({ feedId }) => `feed ${feedId}`).join(', ');
-  return `${paged.length === 1 ? 'One feed' : `${paged.length} feeds`} (${listed}) ${paged.length === 1 ? 'links' : 'link'} older pages that feed_details did not read, so episodes_in_feed is page 1’s count only. Call podcast_list_episodes for older episodes.`;
+  return `${paged.length === 1 ? 'One feed' : `${paged.length} feeds`} (${listed}) ${paged.length === 1 ? 'links' : 'link'} to additional pages. Those linked pages were not read, so episodes_in_feed is page 1’s count only. Call podcast_list_episodes with full_count true to include linked pages within the limits.`;
 }
 
 function feedSection(feed: FeedDetails): string {
@@ -149,6 +160,10 @@ function feedSection(feed: FeedDetails): string {
         `Read at: ${feed.read_at ?? 'Not given'}`,
         `Episodes in feed: ${feed.episodes_in_feed?.toLocaleString('en-US') ?? 'Not given'}`,
         `Newest in feed: ${feed.newest_in_feed ?? 'Not given'}`,
+        ...(feed.newest_to_date_in_feed ? [`Newest to date: ${feed.newest_to_date_in_feed}`] : []),
+        ...(feed.new_feed_url
+          ? [markdownLink('Publisher’s declared new feed', feed.new_feed_url)]
+          : []),
         `Medium: ${nameText(feed.medium)}`,
         ...(feed.has_more_pages ? ['More pages: yes (page 1 only)'] : []),
       ].join(' | '),
@@ -187,11 +202,14 @@ export const podcastGetShows = tool('podcast_get_shows', {
     shows: showsSchema(
       'The first 100 are looked up; the rest come back in deferred. Example: ["920666", "https://podcasts.apple.com/podcast/id1584274529"].',
     ),
+    other_offset: offsetSchema(
+      'Other feeds to skip for each reference. Pass next_other_offset to see the next 25. The chosen show stays the same.',
+    ),
     feed_details: z
       .boolean()
       .default(false)
       .describe(
-        'Also read what each show’s own feed says about it, for the first 10 shows found. The rest come back in feed_details_deferred.',
+        'Also read what each show’s own feed says about it, including any declared new feed URL and the latest elapsed date when the newest day is in the future. Covers the first 10 shows found. The rest come back in feed_details_deferred.',
       ),
   }),
 
@@ -225,7 +243,14 @@ export const podcastGetShows = tool('podcast_get_shows', {
                   .describe('One further feed.'),
               )
               .optional()
-              .describe('The best-ranked 25 of those further feeds.'),
+              .describe(
+                'Up to 25 further feeds starting at other_offset. Current URLs precede former URLs, then catalog rank decides.',
+              ),
+            next_other_offset: wholeNumberSchema()
+              .optional()
+              .describe(
+                'Pass as other_offset for more feeds sharing this reference. Absent on the last page.',
+              ),
             guidance: z
               .string()
               .optional()
@@ -287,24 +312,37 @@ export const podcastGetShows = tool('podcast_get_shows', {
     const { result: lookups, snapshotDate } = await getCatalogService().lookup(
       taken.map(({ reference }) => reference),
       signal,
+      input.other_offset,
     );
     /** Each show once: two references can name the same one. */
     const shows = new Map(
       lookups.flatMap((lookup) => (lookup.found ? [[lookup.show.feed_id, lookup.show]] : [])),
     );
     const feeds = input.feed_details ? [...shows.values()] : [];
+    const nowMs = Date.now();
+    const today = isoDay(nowMs);
     const details =
       feeds.length > 0
         ? await getFeedService().getDetails(feeds.slice(0, MAX_FEEDS).map(toFeedReference), {
+            nowMs,
             context: ctx,
             signal,
           })
         : [];
-    const detailsOf = new Map(details.map((result) => [result.feedId, toFeedDetails(result)]));
+    const detailsOf = new Map(
+      details.map((result) => [result.feedId, toFeedDetails(result, today)]),
+    );
+    const pastEnd: string[] = [];
     const results = taken.map(({ input: sent, reference }, index) => {
       const lookup = lookups[index];
       if (!lookup?.found) {
         return { input: sent, found: false, guidance: missGuidance(reference, snapshotDate) };
+      }
+      const count = lookup.other_match_count ?? 0;
+      if (input.other_offset > 0 && input.other_offset >= count) {
+        pastEnd.push(
+          `“${sent}” has ${plural(count, 'other feed')}. No alternatives remain at other_offset ${input.other_offset}.`,
+        );
       }
       const feed = detailsOf.get(lookup.show.feed_id);
       return { input: sent, ...lookup, ...(feed && { feed }) };
@@ -321,6 +359,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
 
     const notice = joinNotices([
       episodeLinkNotice(taken),
+      ...pastEnd,
       missed > 0
         ? `${missed} of ${plural(taken.length, 'reference')} matched no show: see guidance on ${missed === 1 ? 'that result' : 'those results'}.`
         : undefined,
@@ -329,6 +368,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
         : undefined,
       staleNotice(details.filter(wasRead)),
       pagedDetailsNotice(details),
+      futureFeedNotice(details.filter(wasRead), today),
       feedsDeferred.length > 0
         ? `Only the first ${MAX_FEEDS} shows’ feeds were read. Call again with feed_details and shows set to the ${feedsDeferred.length} in feed_details_deferred.`
         : undefined,
@@ -363,7 +403,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
             ? []
             : [
                 '',
-                `Other feeds with this ID: ${result.other_match_count.toLocaleString('en-US')}`,
+                `Other feeds with this ID: ${result.other_match_count.toLocaleString('en-US')}${result.next_other_offset === undefined ? '' : ` · next_other_offset ${result.next_other_offset}`}`,
               ]),
           ...(result.other_matches && result.other_matches.length > 0
             ? [

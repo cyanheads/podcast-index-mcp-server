@@ -4,12 +4,14 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { parseDateInput } from '@/mcp-server/tools/date-input.js';
+import { firstSecond, parseDateInput } from '@/mcp-server/tools/date-input.js';
 
 /** Unix seconds as a UTC timestamp, so that a failure can be read. */
 const read = (value: string, edge: 'end' | 'start') => {
-  const seconds = parseDateInput(value, edge);
-  return seconds === undefined ? undefined : new Date(seconds * 1_000).toISOString().slice(0, 19);
+  const bound = parseDateInput(value, edge);
+  if (!bound) return;
+  const seconds = edge === 'start' ? firstSecond(bound) : bound.second;
+  return new Date(seconds * 1_000).toISOString().slice(0, 19);
 };
 
 describe('a day, month or year', () => {
@@ -32,7 +34,7 @@ describe('a timestamp', () => {
   it.each([
     ['2026-12-20T10:30:15Z', '2026-12-20T10:30:15'],
     ['2026-12-20t10:30:15z', '2026-12-20T10:30:15'],
-    ['2026-12-20T10:30:15.987Z', '2026-12-20T10:30:15'],
+    ['2026-12-20T10:30:15.000Z', '2026-12-20T10:30:15'],
     // Without an offset it is UTC, whatever this machine's zone is.
     ['2026-12-20T10:30', '2026-12-20T10:30:00'],
     ['2026-12-20 10:30:15', '2026-12-20T10:30:15'],
@@ -43,6 +45,14 @@ describe('a timestamp', () => {
     expect(read(value, 'start')).toBe(moment);
     expect(read(value, 'end')).toBe(moment);
   });
+});
+
+it.each([
+  ['2026-12-20T10:30:15.987Z', '2026-12-20T10:30:16', '2026-12-20T10:30:15'],
+  ['1969-12-31T18:59:59.00000000001-05:00', '1970-01-01T00:00:00', '1969-12-31T23:59:59'],
+])('%s lies between two whole seconds', (value, start, end) => {
+  expect(read(value, 'start')).toBe(start);
+  expect(read(value, 'end')).toBe(end);
 });
 
 describe('anything else', () => {

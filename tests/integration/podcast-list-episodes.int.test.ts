@@ -204,6 +204,25 @@ describe('a call that fails', () => {
 });
 
 describe('several shows', () => {
+  it('distinguishes unrecognized input, a missing Apple ID and a Spotify link on each row', async () => {
+    serveShows({ 7001: smallFeed('Read') });
+    const { structured, notice, blocks } = await ask(podcastListEpisodes, {
+      shows: ['7001', 'bad', '99999999', 'https://open.spotify.com/show/fake'],
+    });
+    const guidance = structured.feeds.map((feed) => feed.guidance);
+    expect(guidance).toEqual([
+      undefined,
+      expect.stringMatching(/nothing was looked up/),
+      expect.stringMatching(/Apple Podcasts ID 99999999/),
+      expect.stringMatching(/not a feed URL.*Spotify/),
+    ]);
+    expect(tableRows(blocks).map((row) => row.Guidance?.text)).toEqual([
+      'Not given',
+      ...guidance.slice(1),
+    ]);
+    expect(notice).toMatch(/3 of 4 references.*guidance/);
+  });
+
   it('each say how their feed was read, and one that was not costs only itself', async () => {
     const served = serveShows({
       7001: smallFeed('Read'),
@@ -238,7 +257,11 @@ describe('several shows', () => {
     });
     // Nor an HTTP status where the host gave no answer.
     expect(structured.feeds.map((feed) => 'http_status' in feed).indexOf(true, 2)).toBe(-1);
-    expect(structured.feeds[6]).toEqual({ input: '7999', status: 'not_in_catalog' });
+    expect(structured.feeds[6]).toEqual({
+      input: '7999',
+      status: 'not_in_catalog',
+      guidance: expect.stringMatching(/feed ID 7999/),
+    });
     expect(structured.episodes.map(({ episode }) => episode)).toEqual(['7001/g1']);
     expect(structured.total).toBe(1);
 
@@ -979,7 +1002,7 @@ describe('paged feeds (rel="next")', () => {
     expect(tableRows(blocks)[0]).not.toHaveProperty('More pages');
   });
 
-  it('discloses unread older pages in feeds[], content[], notice, and zero-match notice', async () => {
+  it('discloses unread linked pages in feeds[], content[], notice, and zero-match notice', async () => {
     const p2 = `${feedUrl(7001)}?page=2`;
     const { host } = serveShows({
       7001: rss(
@@ -1004,7 +1027,7 @@ describe('paged feeds (rel="next")', () => {
 
     const empty = await ask(podcastListEpisodes, { shows: ['7001'], until: '2020' });
     expect(empty.structured.total).toBe(0);
-    expect(empty.notice).toMatch(/older pages were not read/i);
+    expect(empty.notice).toMatch(/linked pages were not read/i);
     expect(empty.notice).not.toMatch(/older ones may no longer be listed/i);
   });
 

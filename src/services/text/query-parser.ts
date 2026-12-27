@@ -6,8 +6,8 @@
  */
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
+import { joinCatalan, type SearchFieldText, type SearchText } from './catalan.js';
 import {
-  type FoldedText,
   foldKey,
   isSearchable,
   nameSpellings,
@@ -49,12 +49,16 @@ export interface ParsedQuery {
    * that dash (`Foo –Bar`). Set when a Unicode dash excluded a term and no ASCII `-` was used.
    */
   asUnicodeDashTitle?: ParsedQuery;
+  /** Original spelling for terms whose middle dot would otherwise display as a space. */
+  dotted?: Map<string, string>;
   /** Terms no result may hold. */
   excluded: string[];
   /** Every group must match. The terms inside one group are alternatives. */
   groups: string[][];
   /** Whether lowercase `or` stood between two positive searchable terms (so its notice was emitted). */
   hasLowercaseOr?: true;
+  /** Folded phrases with an explicit Catalan middle dot, paired with their keyboard spelling. */
+  joined?: Map<string, string>;
   /** Folded targets directly negated by an operator `NOT` (used to verify raw titles). */
   notTargets?: string[];
   /** Sentences saying where the query was read other than as written. */
@@ -96,7 +100,9 @@ function hasLostGroup(text: string): boolean {
 }
 
 interface PieceToken {
+  folded?: string;
   piece: RegExpExecArray;
+  plain?: string;
   startsAtBoundary: boolean;
   term: string;
 }
@@ -140,8 +146,9 @@ function parsePieces(
   let openQuote = false;
   let hasAsciiMinus = false;
   let phrases = 0;
+  const terms = new Set<string>();
 
-  for (const [index, { piece, startsAtBoundary, term }] of pieces.entries()) {
+  for (const [index, { folded, piece, startsAtBoundary, term }] of pieces.entries()) {
     const phrase = piece[2];
     if (phrase === undefined && piece[0] === 'OR') {
       if (joinable && !pendingOr) pendingOr = true;
@@ -172,6 +179,7 @@ function parsePieces(
     const isUnicodeDash = rawDash !== undefined && UNICODE_DASH.test(rawDash);
     const hasDash = rawDash !== undefined && (!isUnicodeDash || !literalUnicodeDash);
     if (!isWord[index]) continue;
+    terms.add(folded ?? term);
 
     const fromNot = pendingNot;
     const negated = hasDash || fromNot;
@@ -201,7 +209,6 @@ function parsePieces(
   }
   if (pendingOr) strayOr = true;
 
-  const terms = new Set([...groups.flat(), ...excluded]);
   if (terms.size === 0) {
     if (!throwOnErrors) return undefined;
     throw invalidQuery(
@@ -233,8 +240,16 @@ function parsePieces(
   const title = titleKey(text);
   const notTargetList = [...notTargets];
   const unicodeDashTargetList = [...unicodeDashTargets];
+  const joined = new Map<string, string>();
+  const dotted = new Map<string, string>();
+  for (const { piece, term, plain } of pieces) {
+    if (!plain) continue;
+    joined.set(term, plain);
+    dotted.set(term, (piece[2] ?? piece[0]).replace(LEADING_DASH, '').trim());
+  }
 
   const parsed: ParsedQuery = {
+    ...(joined.size && { joined, dotted }),
     groups: distinct(groups),
     excluded: [...excluded],
     rereadings: [
@@ -297,6 +312,25 @@ export function parseQuery(query: string): ParsedQuery {
     startsAtBoundary: piece.index === 0 || WHITESPACE.test(text[piece.index - 1] ?? ''),
     term: foldKey(piece[2] ?? piece[0]),
   }));
+  if (text.includes('·') || text.includes('•')) {
+    // Keep a literal phrase such as "el la" distinct from el·la even in one query.
+    const spellings = new Map<string, Set<string>>();
+    for (const token of pieces) {
+      const raw = token.piece[2] ?? token.piece[0];
+      const plain = foldKey(joinCatalan(raw, 'query'));
+      if (plain !== token.term) token.plain = plain;
+      const forms = spellings.get(token.term) ?? new Set<string>();
+      forms.add(plain);
+      spellings.set(token.term, forms);
+    }
+    for (const token of pieces) {
+      if (token.plain && spellings.get(token.term)?.size !== 1) {
+        // Distinct matching keys still count as one folded input term.
+        token.folded = token.term;
+        token.term = token.plain;
+      }
+    }
+  }
   const isWord = pieces.map(({ term }) => isSearchable(term));
   const firstWord = isWord.indexOf(true);
   const lastWord = isWord.lastIndexOf(true);
@@ -498,8 +532,20 @@ export function toFts5(
 }
 
 /** Whether a folded term, or a phrase of them, occurs in a field. */
-export const holds = ({ text }: Pick<FoldedText, 'text'>, term: string) =>
-  text.includes(` ${term} `);
+export const holds = ({ text, joined }: SearchFieldText, term: string) =>
+  text.includes(` ${term} `) || !!joined?.text.includes(` ${term} `);
+
+/** A dotted word can match a joined publisher spelling, never two ordinary words. */
+export function withJoinedTerms(query: ParsedQuery): ParsedQuery {
+  const { joined } = query;
+  if (!joined) return query;
+  const spelling = (term: string) => joined.get(term) ?? term;
+  return {
+    ...query,
+    groups: query.groups.map((group) => group.map(spelling)),
+    excluded: query.excluded.map(spelling),
+  };
+}
 
 /**
  * Whether a record matches. Different terms may match in different fields, a phrase
@@ -507,15 +553,17 @@ export const holds = ({ text }: Pick<FoldedText, 'text'>, term: string) =>
  */
 export function matchesText(
   { groups, excluded }: QueryTerms,
-  fields: readonly Pick<FoldedText, 'text'>[],
+  fields: readonly SearchFieldText[],
 ): boolean {
   const present = (term: string) => fields.some((field) => holds(field, term));
   return groups.every((group) => group.some(present)) && !excluded.some(present);
 }
 
 /** Where the earliest of these folded terms begins in the original text. */
-export function firstTerm(field: FoldedText, terms: readonly string[]): number | undefined {
+export function firstTerm(field: SearchText, terms: readonly string[]): number | undefined {
   const { text } = field;
   const found = terms.map((term) => text.indexOf(` ${term} `)).filter((at) => at !== -1);
-  return found.length > 0 ? field.offsetOf(tokensBefore(text, Math.min(...found))) : undefined;
+  const at = found.length > 0 ? field.offsetOf(tokensBefore(text, Math.min(...found))) : undefined;
+  const joined = field.joined && firstTerm(field.joined, terms);
+  return at === undefined ? joined : joined === undefined ? at : Math.min(at, joined);
 }

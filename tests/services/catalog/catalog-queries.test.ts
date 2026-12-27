@@ -45,6 +45,32 @@ beforeAll(async () => {
 const idsOf = (shows: readonly { feed_id: number }[]) => shows.map((show) => show.feed_id);
 
 describe('a query', () => {
+  it('widens exclusions as well as words and applies title readings in all fields', async () => {
+    const db = await openCatalog(onTestFinished, {
+      shows: [
+        sourceShow({ id: 1, title: 'Do NOT Disturb', itunesAuthor: 'Cory Doctorow' }),
+        sourceShow({ id: 2, title: 'Doctorow', itunesAuthor: 'Cory Doctorow' }),
+        sourceShow({ id: 3, title: 'Hello –World', itunesAuthor: 'Cory' }),
+        sourceShow({ id: 4, title: 'Do Disturb', itunesAuthor: 'Cory' }),
+        sourceShow({ id: 5, title: 'Hello', itunesAuthor: 'Cory' }),
+      ],
+    });
+    for (const [query, searchIn, count] of [
+      ['Do NOT Disturb', 'author', 1],
+      ['Hello –World', 'author', 1],
+      ['Doctorow -"Cory Doctorow"', 'author', 0],
+      ['Doctorow -Doctorow', 'title', 0],
+      ['-Cory', 'author', 0],
+    ] as const) {
+      const options = { query, languages: ['en'] };
+      const result = db.search({ ...options, searchIn });
+      expect(result.no_match?.without_filter, query).toContainEqual({
+        filter: 'search_in',
+        matches: count,
+      });
+      expect(db.search(options).total, query).toBe(count);
+    }
+  });
   it.each([
     ['accents and case on Latin letters', 'CAFE creme', [101]],
     ['Hindi, whole words with their vowel signs', 'मधुमक्खी', [102]],

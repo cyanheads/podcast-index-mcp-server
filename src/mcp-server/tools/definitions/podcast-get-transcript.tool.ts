@@ -35,6 +35,7 @@ import {
   pastEndNotice,
   plural,
 } from '../show-output.js';
+import { isTranscriptLanguage } from '../transcript-language.js';
 
 const NAME = 'podcast_get_transcript';
 const MAX_LIMIT = 1_000;
@@ -73,7 +74,7 @@ export const podcastGetTranscript = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Read the transcript in this language, as a code: "en" matches every region, "en-US" only itself. Omit to take the best file there is.',
+        'Read the transcript in this language. "en" matches every region, "en-US" only itself. Include a letter or digit, or leave blank to take the best available file.',
       ),
     from_s: z
       .number()
@@ -148,6 +149,12 @@ export const podcastGetTranscript = tool(NAME, {
       thrownBy: 'service',
     },
     {
+      reason: 'invalid_language',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A nonblank language contains no letter or digit.',
+      recovery: 'Send a language such as "en" or omit language to let the server choose.',
+    },
+    {
       reason: 'invalid_episode_reference',
       code: JsonRpcErrorCode.ValidationError,
       when: 'episode is not a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
@@ -179,6 +186,11 @@ export const podcastGetTranscript = tool(NAME, {
     }
     const { from_s: fromS, offset } = input;
     const language = input.language?.trim() || undefined;
+    if (language && !isTranscriptLanguage(language)) {
+      throw ctx.fail('invalid_language', 'language needs a letter or digit, for example "en".', {
+        field: 'language',
+      });
+    }
     const { applied: limit, notice: limitNotice } = resolveLimit(ctx, {
       tool: NAME,
       field: 'limit',
@@ -186,7 +198,7 @@ export const podcastGetTranscript = tool(NAME, {
       cap: MAX_LIMIT,
     });
     const signal = withCallDeadline(ctx.signal);
-    const entry = await answerEpisode(named, signal, (episode) =>
+    const { entry, sharedNotice } = await answerEpisode(named, signal, (episode) =>
       getFeedService().readTranscript(
         {
           episode,
@@ -217,6 +229,7 @@ export const podcastGetTranscript = tool(NAME, {
       throw ctx.fail('feed_unavailable', ...noFeedRead([{ feedId: feed.feedId, ...answer.feed }]));
     }
     if (answer.status === 'not_listed') {
+      if (sharedNotice) ctx.enrich.notice(sharedNotice);
       return {
         ...identity,
         found: false,
@@ -242,6 +255,7 @@ export const podcastGetTranscript = tool(NAME, {
 
     const isRead = answer.status === 'read';
     const notice = joinNotices([
+      sharedNotice,
       limitNotice,
       isRead ? pageNotice(answer, { fromS, limit, offset }) : undefined,
       staleNotice([{ feedId: feed.feedId, ...answer.feed }]),

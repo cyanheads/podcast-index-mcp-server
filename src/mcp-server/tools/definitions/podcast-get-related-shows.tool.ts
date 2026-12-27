@@ -31,6 +31,8 @@ import {
   plural,
   relatedShowLine,
   relatedShowSchema,
+  type SharedIdentifier,
+  sharedIdentifierNotice,
   showSchema,
 } from '../show-output.js';
 
@@ -195,11 +197,14 @@ export const podcastGetRelatedShows = tool(NAME, {
       { limit, offset },
       ctx.signal,
     );
+    const shared: SharedIdentifier[] = [];
     const inputs = taken.map(({ input: sent, reference }, index) => {
       const connection = connections[index];
-      return connection?.found
-        ? { input: sent, ...connection }
-        : { input: sent, found: false, guidance: missGuidance(reference, snapshotDate) };
+      if (!connection?.found)
+        return { input: sent, found: false, guidance: missGuidance(reference, snapshotDate) };
+      const { other_match_count: count, ...details } = connection;
+      if (count) shared.push({ input: sent, feedId: details.feed_id, count });
+      return { input: sent, ...details };
     });
 
     const found = connections.filter((connection) => connection.found);
@@ -221,6 +226,7 @@ export const podcastGetRelatedShows = tool(NAME, {
     const notice = joinNotices([
       limitNotice,
       episodeLinkNotice(taken),
+      sharedIdentifierNotice(shared),
       missed > 0
         ? `${missed} of ${plural(inputs.length, 'reference')} matched no show: see guidance on ${missed === 1 ? 'that input' : 'those inputs'}.`
         : undefined,

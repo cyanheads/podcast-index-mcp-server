@@ -24,6 +24,7 @@ import {
 } from '@/services/feeds/types.js';
 import { wholeNumberSchema } from './limits.js';
 import { block, code, nameText, plural } from './show-output.js';
+import { isTranscriptLanguage } from './transcript-language.js';
 
 // Times
 
@@ -35,6 +36,44 @@ export function isoTime(ms: number): string {
 /** The UTC day of a moment. */
 export function isoDay(ms: number): string {
   return new Date(ms).toISOString().slice(0, 10);
+}
+
+/** Only a future UTC day calls for a separate elapsed date. */
+export const newestToDateSchema = z
+  .string()
+  .optional()
+  .describe(
+    'Latest publication date at or before the call, UTC YYYY-MM-DD, on the pages read. Only given when newest_in_feed is a future UTC day and an earlier date has arrived.',
+  );
+
+/** Projects the feed-wide dates before any list filters. */
+export function feedDates(
+  { newestMs, newestToDateMs }: { newestMs?: number; newestToDateMs?: number },
+  today: string,
+): { newest_in_feed?: string; newest_to_date_in_feed?: string } {
+  if (newestMs === undefined) return {};
+  const newest = isoDay(newestMs);
+  return {
+    newest_in_feed: newest,
+    ...(newest > today &&
+      newestToDateMs !== undefined && { newest_to_date_in_feed: isoDay(newestToDateMs) }),
+  };
+}
+
+/** Feed IDs here are unique even when several input references name one show. */
+export function futureFeedNotice(
+  feeds: readonly { feedId: number; newestMs?: number; newestToDateMs?: number }[],
+  today: string,
+): string | undefined {
+  const dates = feeds.flatMap((feed) => {
+    const { newest_in_feed: newest, newest_to_date_in_feed: elapsed } = feedDates(feed, today);
+    return newest && newest > today
+      ? [
+          `feed ${feed.feedId} (${newest}${elapsed ? '' : ', no date on the pages read has arrived'})`,
+        ]
+      : [];
+  });
+  return dates.length ? `Future publication dates: ${dates.join(', ')}.` : undefined;
 }
 
 /** A position in audio, or a length of it: `0:12:30 (750 s)`. */
@@ -318,7 +357,9 @@ export function episodeMissGuidance(feedId: number, miss: EpisodeMiss): string {
   const copy = feed.status === 'stale' ? ` in the copy read at ${isoTime(feed.readAtMs)}` : '';
   const oldest = oldestMs === undefined ? '' : `, the oldest from ${isoDay(oldestMs)}`;
   if (hasMorePages) {
-    return `Feed ${feedId} did not list this episode in the ${plural(episodesInFeed, 'episode')} read${copy}${oldest}, and older pages were not read; the episode may be on an unread older page. Call again to read further, or call podcast_list_episodes with shows ["${feedId}"] for the episodes listed so far.`;
+    if (miss.pageStop === 'limit')
+      return `Feed ${feedId} did not list this episode in the ${plural(episodesInFeed, 'episode')} read${copy}${oldest}. Linked pages were not read because the page or size limit was reached. Check the publisher’s feed or website for earlier episodes.`;
+    return `Feed ${feedId} did not list this episode in the ${plural(episodesInFeed, 'episode')} read${copy}${oldest}, and linked pages were not read. The episode may be on one of them. Call again to try to read further, or call podcast_list_episodes with shows ["${feedId}"] for the episodes listed so far.`;
   }
   return `Feed ${feedId} does not list this episode${copy}. It holds ${plural(episodesInFeed, 'episode')}${oldest}; publishers drop old episodes and sometimes change their GUIDs. Call podcast_list_episodes with shows ["${feedId}"] for the episodes it lists now.`;
 }
@@ -414,9 +455,13 @@ export function noTranscriptGuidance(
   availableLanguages: readonly string[],
   language: string | undefined,
 ): string {
-  return language !== undefined && availableLanguages.length > 0
-    ? `No transcript of this episode is in "${language}". It has: ${availableLanguages.join(', ')}. Call again with one of those as language, or without language.`
-    : 'The feed links no transcript for this episode, so what was said in it cannot be searched or read here. podcast_get_episodes returns its show notes, and its chapters with include_chapters.';
+  if (language === undefined || availableLanguages.length === 0) {
+    return 'The feed links no transcript for this episode, so what was said in it cannot be searched or read here. podcast_get_episodes returns its show notes, and its chapters with include_chapters.';
+  }
+  const choices = availableLanguages.filter(isTranscriptLanguage);
+  return choices.length > 0
+    ? `No transcript of this episode is in "${language}". It has: ${choices.join(', ')}. Call again with one of those as language, or without language.`
+    : 'The feed links a transcript but supplies no usable language tag. Call again without language.';
 }
 
 /** Who speaks, when, and where it stands in the transcript. */

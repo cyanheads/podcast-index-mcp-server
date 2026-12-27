@@ -23,6 +23,7 @@ import {
 import { temporaryDirectory } from '../helpers/temporary-directory.js';
 import {
   blocksOf,
+  failCall,
   failTool,
   reasonsOf,
   runTool,
@@ -75,6 +76,7 @@ it('publishes whole numbers as plain integers, without the range of a double', (
   expect(numbersIn(podcastGetShows.output)).toEqual({
     'results.feed.episodes_in_feed': { type: 'integer' },
     'results.feed.http_status': { type: 'integer' },
+    'results.next_other_offset': { type: 'integer' },
     'results.other_match_count': { type: 'integer' },
     'results.other_matches.feed_id': { type: 'integer' },
     'results.show.apple_id': { type: 'integer' },
@@ -187,9 +189,43 @@ describe('over the made-up shows', () => {
     const result = await getShows(['0f1e2d3c-4b5a-5978-8695-00000000feed']);
     const [found] = result.structured.results;
     expect(found?.other_match_count).toBe(29);
+    expect(found?.next_other_offset).toBe(25);
     expect(found?.other_matches).toHaveLength(25);
     expect(new Set(found?.other_matches?.map((other) => other.feed_id)).size).toBe(25);
     expect(readLookups(blocksOf(result))).toEqual(result.structured);
+  });
+
+  it('pages each reference independently and keeps the same preferred feed', async () => {
+    const guid = '0f1e2d3c-4b5a-5978-8695-00000000feed';
+    const shows = [guid, 'id1600000301', guid, 'feeds.example.com/shared/feed.xml', '201'];
+    const ranked = model.rows
+      .filter(({ source }) => source.podcastGuid === guid)
+      .map(({ source }) => source.id);
+    for (const offset of [1, 25, 29, 30, 1e30]) {
+      const result = await runTool(podcastGetShows, { shows, other_offset: offset });
+      const { results, notice } = result.structured;
+      expect(results.map(({ show }) => show?.feed_id)).toEqual([ranked[0], 301, 332, 201]);
+      expect(results[0]?.other_matches?.map(({ feed_id }) => feed_id)).toEqual(
+        ranked.slice(1 + offset, 26 + offset),
+      );
+      expect(results[0]?.other_match_count).toBe(29);
+      expect(results[0]?.next_other_offset).toBe(offset === 1 ? 26 : undefined);
+      expect(results[1]?.other_matches?.map(({ feed_id }) => feed_id)).toEqual(
+        offset === 1 ? [303] : [],
+      );
+      expect(results[2]?.other_matches).toEqual([]);
+      expect(results[3]).not.toHaveProperty('other_matches');
+      expect(notice).toMatch(/shared\/feed.xml.*1 other feed.*201.*0 other feeds/);
+      if (offset >= 29) expect(notice).toMatch(/00feed.*29 other feeds/);
+      expect(readLookups(blocksOf(result))).toEqual(result.structured);
+    }
+  });
+
+  it.each([-1, 0.5])('rejects other_offset %s', async (other_offset) => {
+    const error = await failCall(podcastGetShows, { shows: ['201'], other_offset });
+    expect(error.code).toBe(JsonRpcErrorCode.InvalidParams);
+    expect(error.message).toContain('other_offset');
+    expect(error.message).not.toContain('Unrecognized key');
   });
 
   it('answers each reference to one show, and the same reference once', async () => {
