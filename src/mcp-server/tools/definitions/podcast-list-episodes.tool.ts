@@ -19,7 +19,7 @@ import {
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
 import { EPISODE_TYPES } from '@/services/feeds/types.js';
 import { parseQuery } from '@/services/text/query-parser.js';
-import { readDateInput } from '../date-input.js';
+import { compareDateInstants, readDateInstant } from '../date-input.js';
 import { toFeedReference } from '../episode-input.js';
 import {
   episodeLines,
@@ -275,13 +275,13 @@ export const podcastListEpisodes = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Published on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC.',
+        'Published on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. Episode dates are stored to whole seconds, so fractional seconds round up.',
       ),
     until: z
       .string()
       .optional()
       .describe(
-        'Published on or before this UTC date, in the same forms; a month or year means its last day. With since or until, episodes without a date are left out.',
+        'Published on or before this UTC date, in the same forms; a month or year means its last day. Episode dates are stored to whole seconds, so fractional seconds round down. With since or until, episodes without a date are left out.',
       ),
     season: wholeNumberSchema(0).optional().describe('Only this season.'),
     type: z
@@ -378,13 +378,18 @@ export const podcastListEpisodes = tool(NAME, {
     }
     const query = input.query?.trim() ? parseQuery(input.query) : undefined;
     const readDate = (field: 'since' | 'until', edge: 'start' | 'end') =>
-      readDateInput(field, input[field], edge, (message, data) =>
+      readDateInstant(field, input[field], edge, (message, data) =>
         ctx.fail('invalid_date', message, data),
       );
-    const [since, until] = [readDate('since', 'start'), readDate('until', 'end')];
-    if (since !== undefined && until !== undefined && since > until) {
+    const [sinceInstant, untilInstant] = [readDate('since', 'start'), readDate('until', 'end')];
+    if (
+      sinceInstant !== undefined &&
+      untilInstant !== undefined &&
+      compareDateInstants(sinceInstant, untilInstant) > 0
+    ) {
       throw ctx.fail('invalid_date', `since (${input.since}) is after until (${input.until}).`);
     }
+    const [since, until] = [sinceInstant?.bound, untilInstant?.bound];
     const { has_transcript: hasTranscript, offset, order, season, type } = input;
     const { applied: limit, notice: limitNotice } = resolveLimit(ctx, {
       tool: NAME,

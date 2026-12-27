@@ -147,12 +147,14 @@ export const podcastSearchShows = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'newest_episode on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. newest_episode can be months old, so some shows that still publish are left out.',
+        'newest_episode on or after this UTC date: YYYY-MM-DD, YYYY-MM or YYYY, or a timestamp, with an offset if not UTC. Dates are stored to whole seconds, so fractional seconds round up. newest_episode can be months old, so some shows that still publish are left out.',
       ),
     added_since: z
       .string()
       .optional()
-      .describe('Listed by Podcast Index on or after this UTC date, in the same forms.'),
+      .describe(
+        'Listed by Podcast Index on or after this UTC date, in the same forms (whole-second precision; fractional seconds round up).',
+      ),
     min_episodes: wholeNumberSchema(1)
       .optional()
       .describe(
