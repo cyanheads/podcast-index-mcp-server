@@ -5,7 +5,11 @@
  */
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import { baseLanguage, normalizeLanguage } from '@/services/text/language-names.js';
+import {
+  baseLanguage,
+  hasLanguageLetters,
+  normalizeLanguage,
+} from '@/services/text/language-names.js';
 import { displayTerm, titleKey } from '@/services/text/normalize.js';
 import {
   fts5All,
@@ -241,7 +245,7 @@ export class ShowSearch {
       );
       const values = (kind: FacetKind) =>
         rows.filter((row) => row.kind === kind).map((row) => row.value);
-      const languages = values('language');
+      const languages = values('language').filter(hasLanguageLetters);
       this.#vocabulary = {
         categories: new Set(values('category').map(categoryKey)),
         languages: new Set(languages),
@@ -278,6 +282,12 @@ export class ShowSearch {
   #languages(values: readonly string[]): string {
     const { bases, languages } = this.#known();
     const alternatives = values.map((value) => {
+      if (!hasLanguageLetters(value)) {
+        throw validationError(
+          `languages holds "${value}", which is not a valid language code or name (for example, "en" or "en-US").`,
+          { reason: 'invalid_language', field: 'languages', value },
+        );
+      }
       const language = normalizeLanguage(value);
       if (!languages.has(language) && !bases.has(language)) {
         throw validationError(

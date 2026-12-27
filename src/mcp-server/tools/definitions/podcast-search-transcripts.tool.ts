@@ -9,6 +9,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import type { TranscriptSearch } from '@/services/feeds/feed-operations.js';
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
+import { hasLanguageLetters } from '@/services/text/language-names.js';
 import { parseQuery } from '@/services/text/query-parser.js';
 import {
   type AnsweredEpisode,
@@ -270,7 +271,7 @@ export const podcastSearchTranscripts = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Search only transcripts in this language, as a code: "en" matches every region, "en-US" only itself. Omit to take the best file there is.',
+        'Search only transcripts in this language, as a code or name containing letters (such as "en" or "en-US"): "en" matches every region, "en-US" only itself. Omit to take the best file there is.',
       ),
     matches_per_episode: limitSchema({
       default: 5,
@@ -321,6 +322,12 @@ export const podcastSearchTranscripts = tool(NAME, {
         'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.',
     },
     {
+      reason: 'invalid_language',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'language is nonblank and has no letters after folding.',
+      recovery: 'Send a language code or name such as "en", "en-US", or "fr", or omit language.',
+    },
+    {
       reason: 'feed_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'The feed of every episode asked for could not be read.',
@@ -338,6 +345,13 @@ export const podcastSearchTranscripts = tool(NAME, {
     }
     const query = parseQuery(input.query);
     const language = input.language?.trim() || undefined;
+    if (language !== undefined && !hasLanguageLetters(language)) {
+      throw ctx.fail(
+        'invalid_language',
+        `language holds "${language}", which is not a valid language code or name (for example, "en" or "en-US").`,
+        { field: 'language', value: language },
+      );
+    }
     const { applied: matchesPerEpisode, notice: limitNotice } = resolveLimit(ctx, {
       tool: NAME,
       field: 'matches_per_episode',

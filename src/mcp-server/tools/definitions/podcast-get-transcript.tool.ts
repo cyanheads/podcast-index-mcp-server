@@ -8,6 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import type { TranscriptReading } from '@/services/feeds/feed-operations.js';
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
+import { hasLanguageLetters } from '@/services/text/language-names.js';
 import { answerEpisode, invalidEpisodeInputFailure, readEpisodeInput } from '../episode-input.js';
 import {
   episodeMissGuidance,
@@ -73,7 +74,7 @@ export const podcastGetTranscript = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Read the transcript in this language, as a code: "en" matches every region, "en-US" only itself. Omit to take the best file there is.',
+        'Read the transcript in this language, as a code or name containing letters (such as "en" or "en-US"): "en" matches every region, "en-US" only itself. Omit to take the best file there is.',
       ),
     from_s: z
       .number()
@@ -155,6 +156,12 @@ export const podcastGetTranscript = tool(NAME, {
         'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.',
     },
     {
+      reason: 'invalid_language',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'language is nonblank and has no letters after folding.',
+      recovery: 'Send a language code or name such as "en", "en-US", or "fr", or omit language.',
+    },
+    {
       reason: 'feed_unavailable',
       code: JsonRpcErrorCode.ServiceUnavailable,
       when: 'The feed of the episode’s show could not be read.',
@@ -179,6 +186,13 @@ export const podcastGetTranscript = tool(NAME, {
     }
     const { from_s: fromS, offset } = input;
     const language = input.language?.trim() || undefined;
+    if (language !== undefined && !hasLanguageLetters(language)) {
+      throw ctx.fail(
+        'invalid_language',
+        `language holds "${language}", which is not a valid language code or name (for example, "en" or "en-US").`,
+        { field: 'language', value: language },
+      );
+    }
     const { applied: limit, notice: limitNotice } = resolveLimit(ctx, {
       tool: NAME,
       field: 'limit',

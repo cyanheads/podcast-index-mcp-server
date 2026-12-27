@@ -6,6 +6,7 @@
  * @module services/catalog/catalog-queries
  */
 
+import { hasLanguageLetters } from '@/services/text/language-names.js';
 import type { Checkpoint } from '@/services/worker-client.js';
 import { LISTED } from './match-set.js';
 import {
@@ -179,6 +180,21 @@ export class CatalogQueries {
 
   /** The values a filter accepts, those with the most shows first. */
   facets(kind: FacetKind, { limit, offset }: PageRequest): FacetPage {
+    if (kind === 'language') {
+      const valid = this.#store
+        .all<{ shows: number; value: string }>(
+          'SELECT value, shows FROM facet WHERE kind = ? ORDER BY shows DESC, value',
+          kind,
+        )
+        .filter(({ value }) => hasLanguageLetters(value));
+      return {
+        total: valid.length,
+        rows:
+          offset >= valid.length
+            ? []
+            : valid.slice(offset, offset + limit).map(({ value, shows }) => ({ value, shows })),
+      };
+    }
     const total = this.#store.get<{ n: number }>(
       'SELECT count(*) AS n FROM facet WHERE kind = ?',
       kind,

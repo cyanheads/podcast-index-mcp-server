@@ -401,7 +401,12 @@ export class CatalogModel {
   facets(kind: 'category' | 'language'): { shows: number; value: string }[] {
     const counts = new Map<string, number>();
     for (const { show } of this.rows) {
-      const values = kind === 'category' ? show.categories : show.language ? [show.language] : [];
+      const values =
+        kind === 'category'
+          ? show.categories
+          : show.language && /\p{L}/u.test(show.language.normalize('NFKD'))
+            ? [show.language]
+            : [];
       for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1);
     }
     return [...counts]

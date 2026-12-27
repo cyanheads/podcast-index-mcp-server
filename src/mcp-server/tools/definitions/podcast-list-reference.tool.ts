@@ -107,7 +107,7 @@ export const podcastListReference = tool(NAME, {
     topic: z
       .enum(['categories', 'languages', 'identifiers', 'coverage'])
       .describe(
-        'categories and languages: filter values, most shows first. identifiers: accepted forms of a show or episode reference. coverage: snapshot date, size, build state, and what cannot be answered.',
+        'categories and languages: filter values, most shows first (languages excludes malformed publisher values with no letters). identifiers: accepted forms of a show or episode reference. coverage: snapshot date, size, build state, and what cannot be answered.',
       ),
     limit: limitSchema({ default: 100, cap: MAX_LIMIT, noun: 'Values per page' }),
     offset: offsetSchema('Values to skip. Pass next_offset with the same topic.'),

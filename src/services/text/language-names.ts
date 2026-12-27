@@ -272,3 +272,10 @@ export function normalizeLanguage(value: string): string {
 export function baseLanguage(language: string): string | undefined {
   return FIRST_LETTERS.exec(language)?.[0];
 }
+
+const HAS_LETTER = /\p{L}/u;
+
+/** Whether a language value still holds at least one letter after folding. */
+export function hasLanguageLetters(value: string): boolean {
+  return HAS_LETTER.test(foldKey(value));
+}

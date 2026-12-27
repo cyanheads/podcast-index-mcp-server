@@ -725,12 +725,29 @@ describe('a filter', () => {
     ['zh', [389]],
     ['zh-hant', [389]],
     [' sv ', [388]],
-    // Whatever publishers wrote is a value of its own.
+    // Whatever publishers wrote with letters is a value of its own.
     ['en-us, e', [383]],
     ['["en-us"', [384]],
-    ['#', [385]],
   ])('of the language "%s" finds its shows', (language, expected) => {
     expect(found({ languages: [language] }).filter((id) => id < 800)).toEqual(expected);
+  });
+
+  it.each([
+    [{ languages: ['#'] }, '#'],
+    [{ languages: ['?'] }, '?'],
+    [{ languages: ['en', '#'] }, '#'],
+  ])('rejects punctuation-only language filter %o with invalid_language', (options, bad) => {
+    const error = errorOf(() => catalog.search(options));
+    expect(error).toBeInstanceOf(McpError);
+    expect(error).toMatchObject({
+      code: JsonRpcErrorCode.ValidationError,
+      data: { reason: 'invalid_language', field: 'languages', value: bad },
+    });
+    expect((error as McpError).message).toContain('languages');
+    expect((error as McpError).message).toContain(`"${bad}"`);
+    // The underlying show and its publisher language text remain intact.
+    const [show385] = catalog.queries.lookup([{ kind: 'feed_id', feedId: 385 }]);
+    expect(show385).toMatchObject({ found: true, show: { feed_id: 385, language: '#' } });
   });
 
   it.each([
@@ -1549,6 +1566,7 @@ describe('the values of a filter', () => {
     expect(values[0]).toBe('en');
     expect(values).toEqual(expect.arrayContaining(['he-il', 'id', 'yi', 'en-us, e', '["en-us"']));
     expect(values).not.toContain('iw-il');
+    expect(values).not.toContain('#');
     for (const value of values) {
       expect(catalog.search({ languages: [value], limit: 1 }).total, value).toBeGreaterThan(0);
     }

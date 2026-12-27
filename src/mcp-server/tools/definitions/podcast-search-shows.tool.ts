@@ -8,6 +8,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { escapeMarkdownInline } from '@cyanheads/mcp-ts-core/utils';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import type { NoMatch } from '@/services/catalog/show-search.js';
+import { hasLanguageLetters } from '@/services/text/language-names.js';
 import { displayTerm } from '@/services/text/normalize.js';
 import { LOWERCASE_OR_NOTICE, type ParsedQuery, parseQuery } from '@/services/text/query-parser.js';
 import { parseDateInput, readDateInput } from '../date-input.js';
@@ -141,7 +142,7 @@ export const podcastSearchShows = tool(NAME, {
       .array(z.string())
       .optional()
       .describe(
-        'Shows in any of these language codes: "en" matches every region, "en-US" only itself. podcast_list_reference with topic languages lists them.',
+        'Shows in any of these language codes or names (each must contain letters, such as "en" or "en-US"): "en" matches every region, "en-US" only itself. podcast_list_reference with topic languages lists them.',
       ),
     published_since: z
       .string()
@@ -250,6 +251,12 @@ export const podcastSearchShows = tool(NAME, {
       recovery: 'Send dates as YYYY-MM-DD, YYYY-MM or YYYY.',
     },
     {
+      reason: 'invalid_language',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'A language input has no letters after folding.',
+      recovery: 'Send a language code or name such as "en", "en-US", or "fr".',
+    },
+    {
       reason: 'unknown_filter_value',
       code: JsonRpcErrorCode.ValidationError,
       when: 'A category or language is one the catalog does not use.',
@@ -261,6 +268,15 @@ export const podcastSearchShows = tool(NAME, {
 
   async handler(input, ctx) {
     const query = input.query?.trim() ? parseQuery(input.query) : undefined;
+    const languages = present(input.languages);
+    const badLanguage = languages.find((value) => !hasLanguageLetters(value));
+    if (badLanguage !== undefined) {
+      throw ctx.fail(
+        'invalid_language',
+        `languages holds "${badLanguage}", which is not a valid language code or name (for example, "en" or "en-US").`,
+        { field: 'languages', value: badLanguage },
+      );
+    }
     const readDate = (field: 'added_since' | 'published_since') =>
       readDateInput(field, input[field], 'start', (message, data) =>
         ctx.fail('invalid_date', message, data),
@@ -281,7 +297,7 @@ export const podcastSearchShows = tool(NAME, {
         searchIn,
         categories: present(input.categories),
         excludeCategories: present(input.exclude_categories),
-        languages: present(input.languages),
+        languages,
         ...(publishedSince !== undefined && { publishedSince }),
         ...(addedSince !== undefined && { addedSince }),
         ...(input.min_episodes !== undefined && { minEpisodes: input.min_episodes }),
