@@ -2,9 +2,9 @@
 
 **Server:** podcast-index-mcp-server
 **Version:** 0.1.3
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
-**Engines:** Bun ≥1.4.4, Node ≥24.0.0
-**MCP SDK:** `@modelcontextprotocol/server` ^2.5.0
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.29`
+**Engines:** Bun ≥1.5.0, Node ≥24.0.0
+**MCP SDK:** `@modelcontextprotocol/server` ^2.6.0
 **Zod:** ^4.6.7
 
 > **Read the framework docs first:** `node_modules/@cyanheads/mcp-ts-core/CLAUDE.md` contains the full API reference — builders, Context, error codes, exports, patterns. This file covers server-specific conventions only.
@@ -118,7 +118,7 @@ export const podcastGetEpisodes = tool(NAME, {
 });
 ```
 
-A count input goes through `limitSchema` and `resolveLimit` (`limits.ts`), so a value above the cap follows `PODCAST_INDEX_CLAMP_LIMITS`. The server has no resources or prompts.
+A count input goes through `limitSchema` and `resolveLimit` (`limits.ts`), so a value above the cap follows `PODCAST_INDEX_CLAMP_LIMITS`. The server serves the guide as a skill resource and declares no other resources or prompts.
 
 ### Server config
 
@@ -202,6 +202,7 @@ src/
     turns.ts                            # Whose turn it is when several calls wait for the worker or for a request slot
     text/
       normalize.ts, query-parser.ts     # Folding and the query syntax, shared by the index and the in-memory matcher
+      catalan.ts                        # Query-time spellings, leaving indexed text unchanged
       language-names.ts                 # Language values in one form
       html.ts, notes-markdown.ts        # One pass over publishers' HTML, and its conversion to Markdown
       http-url.ts                       # The rule for a link a publisher wrote
@@ -218,6 +219,7 @@ src/
       match-set.ts                      # A search's matching set as SQL
       show-record.ts                    # The show records a query answers with, built from rows
       catalog-worker.ts                 # Worker entry point
+      catalan-search.ts                 # Catalog matches for Catalan spellings
       catalog-service.ts                # The tools' side: worker pool, deadlines, switching to a new store
       build/
         catalog-builder.ts              # One build, from the lock to the new current.json
@@ -244,6 +246,7 @@ src/
   mcp-server/
     tools/
       limits.ts, date-input.ts          # Page sizes and dates, shared by the tool definitions
+      transcript-language.ts            # Language filter shared by transcript requests and guidance
       show-input.ts, show-output.ts     # Shows, and the notice and text helpers every tool uses
       episode-input.ts, episode-output.ts   # Episode references, episodes, feeds and transcript passages
       definitions/
@@ -336,7 +339,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run audit:fix` | `bun audit fix` — upgrade vulnerable packages to the lowest safe version within existing ranges (`--dry-run` previews, `--latest` rewrites ranges). First response when `devcheck` flags a transitive advisory; then `bun update <name>`, then `bun dedupe` |
 | `bun run audit:refresh` | Delete `bun.lock` and reinstall. Last resort after `audit:fix`, `bun update <name>`, and `bun dedupe` — re-resolves every ranged dep (the framework pin included) and rewrites the lockfile as `lockfileVersion: 2` |
 | `bun run lint:mcp` | Run the MCP definition linter standalone (rule catalog: `api-linter` skill) |
-| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree (run by devcheck) |
+| `bun run lint:packaging` | Packaging surface checks — `package.json` `author`, `server.json`/`manifest.json` env-var parity, `.mcpbignore` coverage, plugin manifests, the published `skills/` tree, one `@opentelemetry/api` version for the framework and the OTel SDK (run by devcheck) |
 | `bun run list-skills` | Print the skill registry |
 | `podcast-index-mcp-server mirror <action>` | The catalog commands from an installed package, under Node or Bun (`npx -y @cyanheads/podcast-index-mcp-server mirror init`). Prints `data directory: <absolute path>` first |
 | `bun run mirror:init` | `bun ./dist/index.js mirror init` (build first): download the newest snapshot and build the store. A 1.9 GB download and 13 GB of free disk |
@@ -418,7 +421,7 @@ import { getCatalogService } from '@/services/catalog/catalog-service.js';
 ## Checklist
 
 - [ ] Zod schemas: all fields have `.describe()`, only JSON-Schema-serializable types (no `z.custom()`, `z.date()`, `z.bigint()`, `z.symbol()`, `z.void()`, `z.map()`, `z.set()`, `z.function()`, `z.nan()`; no `.transform()` in `output`, though one in `input` lists as its input type)
-- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). When regex/length constraints matter, use `z.union([z.literal(''), z.string().regex(...).describe(...)])` — literal variants are exempt from `describe-on-fields`.
+- [ ] Optional nested objects: handler guards for empty inner values from form-based clients (`if (input.obj?.field && ...)`, not just `if (input.obj)`). Declare regex and length constraints directly. On read-only tools the framework treats a rejected optional `''` as unset by default.
 - [ ] JSDoc `@fileoverview` + `@module` on every file
 - [ ] `ctx.log` for logging, with no contact details in a record (see Catalog Rules)
 - [ ] Handlers throw on failure — error factories or plain `Error`, no try/catch

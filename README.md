@@ -7,7 +7,7 @@
 
 <div align="center">
 
-[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/podcast-index-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.5.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/podcast-index-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/podcast-index-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.4.4-blueviolet.svg?style=flat-square)](https://bun.sh/)
+[![Version](https://img.shields.io/badge/Version-0.1.3-blue.svg?style=flat-square)](./CHANGELOG.md) [![License](https://img.shields.io/badge/License-Apache%202.0-orange.svg?style=flat-square)](./LICENSE) [![Docker](https://img.shields.io/badge/Docker-ghcr.io-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/users/cyanheads/packages/container/package/podcast-index-mcp-server) [![MCP SDK](https://img.shields.io/badge/MCP%20SDK-^2.6.0-green.svg?style=flat-square)](https://modelcontextprotocol.io/) [![npm](https://img.shields.io/npm/v/@cyanheads/podcast-index-mcp-server?style=flat-square&logo=npm&logoColor=white)](https://www.npmjs.com/package/@cyanheads/podcast-index-mcp-server) [![TypeScript](https://img.shields.io/badge/TypeScript-^7.1.2-3178C6.svg?style=flat-square)](https://www.typescriptlang.org/) [![Bun](https://img.shields.io/badge/Bun-v1.5.0-blueviolet.svg?style=flat-square)](https://bun.sh/)
 
 </div>
 
@@ -54,15 +54,16 @@ Ships the [`podcast-index-guide`](./skills/podcast-index-guide/SKILL.md) agent s
 
 - Every word must match. `"a phrase"` matches in order, and `-word` excludes
 - `OR` (uppercase) joins the two terms beside it, as in `beekeeping OR "urban farming"`. Parentheses do not group
-- Words match only as typed, with no stemming or wildcards: `beekeeper` does not find `beekeepers`
+- There is no stemming or wildcard matching. `beekeeper` does not find `beekeepers`. Case and Latin accents are ignored, and `intelligencia` also finds the Catalan `intel·ligència`
 
 ### `podcast_search_shows` <sub>tool</sub>
 
 - `query` is optional and covers title, author, and description; `search_in` limits it to `title` or `author`. Without it, the filters alone browse the catalog
 - Filters: `categories`, `exclude_categories`, `languages`, `published_since`, `added_since`, `min_episodes`, `exclude_explicit`
 - `sort` is `best` (default), `newest_episode`, `recently_added`, or `most_recommended`. The catalog has no charts or play counts
-- 25 shows per page, up to 750, with an exact `total`. When nothing matches, `no_match` counts the shows for each word alone and with each filter dropped
+- 25 shows per page, up to 750, with an exact `total`. When time permits, `no_match` counts each word alone and each filter removed. The `search_in` count widens both required and excluded terms to all fields
 - `newest_episode` can be months old (`episodes_as_of` dates it), so `published_since` misses some shows that still publish. `episode_count` stops at 1,000 for most shows
+- Dates use UTC unless a timestamp includes an offset. `published_since`, `added_since` and episode `since` round fractional seconds up. Episode `until` rounds down. The server checks the range before rounding
 - English-language beekeeping shows with at least 100 episodes and a new one since October 2026: `{ "query": "beekeeping", "languages": ["en"], "min_episodes": 100, "published_since": "2026-10" }`
 
 ---
@@ -72,7 +73,9 @@ Ships the [`podcast-index-guide`](./skills/podcast-index-guide/SKILL.md) agent s
 - `shows` takes feed IDs, podcast GUIDs, feed URLs, Apple Podcasts IDs or links, podcastindex.org links, and share links that hold the Apple ID, such as `pod.link/1402749634`. The first 100 are looked up and the rest returned in `deferred`
 - The catalog has no Spotify, YouTube, or Amazon Music IDs: find those shows by title with `podcast_search_shows`
 - Each result has `found`, `matched_by`, and the catalog record, with `copy_of` when the feed is probably a re-host of another show and `other_matches` when several feeds share the identifier
-- `feed_details: true` also reads the first 10 shows' feeds (page 1 only on paged feeds, with `has_more_pages: true` when older pages are linked) for credited people, funding links, medium, license, location, trailers, and the live episode count and newest date. The rest are listed in `feed_details_deferred`
+- A shared identifier returns up to 25 alternatives. Pass `next_other_offset` as `other_offset` to continue without changing the chosen feed. Other tools tell you when a reference could name several feeds
+- `feed_details: true` also reads the first 10 shows' feeds (page 1 only on paged feeds, with `has_more_pages: true` when more pages are linked) for credited people, funding links, medium, license, location, trailers, and the live episode count and newest date. The rest are listed in `feed_details_deferred`
+- `feed.new_feed_url` is a different address the publisher declares in `itunes:new-feed-url`. The server neither checks that address nor changes the catalog URL
 
 ---
 
@@ -91,8 +94,11 @@ Ships the [`podcast-index-guide`](./skills/podcast-index-guide/SKILL.md) agent s
 - Up to 25 shows per call, merged by date (`order` is `newest` by default, or `oldest`); 25 episodes per page, up to 1,250
 - `query` searches titles, show notes, and credited people in the shows you name, never the whole index. Narrow with `since`, `until`, `season`, `type` (`full`, `trailer`, `bonus`), and `has_transcript`
 - Each row has the `episode` value the other three episode tools take and, with a `query`, `matched_in` and an `excerpt`
-- `feeds` gives each show's episode and transcript counts and a `status`: `ok`, `stale` for a copy up to a day old, or the reason the feed was not read, such as `unreachable`
-- Paged feeds (`rel="next"`) are followed up to 20 pages and 50 MB per feed (40 extra network fetches per call); `has_more_pages: true` marks feeds with unread older pages. Many feeds list only recent episodes; `oldest_in_feed` shows how far back one goes
+- For a `people` hit, `people_from` distinguishes an episode credit (`episode`) from a regular credit inherited from the show (`show`). Neither establishes a guest appearance
+- `feeds` gives each show's episode and transcript counts and a `status`: `ok`, `stale` for a copy up to a day old, or the reason the feed was not read, such as `unreachable`. For `not_in_catalog`, read the row’s `guidance` to distinguish an invalid reference from a lookup miss
+- Newest-first calls without `until` usually stop when each feed supplies `offset + limit` matches. Counts and order cover the pages read. A later page can contain newer episodes. Set `full_count: true` for a full walk within the limits, as with `order: "oldest"` or `until`
+- `has_more_pages: true` means some pages remain unread. Retry after a deadline, a failed read or the 40-fetch budget. At 20 pages or 50 MB per feed, check the publisher’s archive instead
+- When `newest_in_feed` falls after today in UTC, `newest_to_date_in_feed` gives the latest date reached by the time of the call, if any, on the pages read. This also applies to `podcast_get_shows` feed details
 - Where Cory Doctorow is a guest or gets a mention on *Tech Won't Save Us* and *Offline with Jon Favreau* since 2020: `{ "shows": ["669959", "5049631"], "query": "\"cory doctorow\"", "since": "2020" }`
 
 ---
@@ -102,14 +108,16 @@ Ships the [`podcast-index-guide`](./skills/podcast-index-guide/SKILL.md) agent s
 - Up to 25 `episode` values (`{feed_id}/{guid}`) or `pod.link` / `episodes.fm` episode links per call; `include_chapters: true` also reads chapter lists
 - Returns the full show notes as Markdown, credited people, audio URL, transcript links, soundbites, location, and license. `people_from` says whether the credits are the episode's own or the show's
 - An episode that cannot be returned has `found: false`, `guidance`, and a `miss`: `not_listed`, `not_in_catalog`, `feed_unavailable`, or `invalid_reference`
+- A notice identifies returned episodes dated after the current UTC day. A future date alone says nothing about audio availability
 
 ---
 
 ### `podcast_search_transcripts` <sub>tool</sub>
 
 - Runs `query` against up to 25 episodes (`{feed_id}/{guid}` or `pod.link` / `episodes.fm` episode links), with an optional `language`. Returns 5 matching passages per episode, up to 20 with `matches_per_episode`; `total_matches` counts them all
+- Pass `next_match_offset` as `match_offset` with the same query, language and page size. This skips matches per episode. An empty page with a positive `total_matches` means you reached the end
 - About 5% of episodes in the index have a transcript. `podcast_list_episodes` with `has_transcript: true` lists a show's
-- All the words must fall in one passage, at most a minute of one speaker. Each match has its text, its `passage` number, and the time and speaker label where the file gives them
+- Words normally match within one passage. A quoted phrase can join two adjacent passages with the same speaker label or both unlabeled. The match gives the first `passage`. Read two passages from that `offset` with `podcast_get_transcript` to check the quote. Cite `start_s` for the matched words and `passage_start_s` for the opening words when timed
 - `status` is `searched`, `no_transcript`, `unavailable`, or a `miss` value from `podcast_get_episodes`. Only `searched` means the words were looked for; with no match, `no_match` counts each word on its own
 - How the International Maritime Organization's October 2025 vote on shipping emissions ended: `{ "episodes": ["7116756/Buzzsprout-18085699"], "query": "vote adjourn OR adjourned OR adjournment" }`
 
@@ -118,6 +126,7 @@ Ships the [`podcast-index-guide`](./skills/podcast-index-guide/SKILL.md) agent s
 ### `podcast_get_transcript` <sub>tool</sub>
 
 - One `episode` (`{feed_id}/{guid}` or a `pod.link` / `episodes.fm` episode link) per call, 40 passages per page, up to 1,000. Start at a second with `from_s` or at a passage with `offset`, and choose a `language`
+- In both transcript tools, omit `language` or leave it blank to let the server choose. A nonblank filter needs a letter or digit, as in `en` or `en-GB`
 - Passages carry times and speaker labels where the file gives them, with the `source_url` to cite. Labels are the publisher's, and often numbers instead of names
 - `found: false` with `guidance` when the feed links no transcript or does not list the episode. Linked files that cannot be read fail with `transcript_unavailable`
 
@@ -126,6 +135,7 @@ Ships the [`podcast-index-guide`](./skills/podcast-index-guide/SKILL.md) agent s
 ### `podcast_list_reference` <sub>tool</sub>
 
 - `topic` is `categories` or `languages` (filter values with show counts, 100 per page, up to 1,000), `identifiers` (the accepted forms of a show or episode reference), or `coverage`
+- Category and language pages include the `snapshot_date` of their counts, even past the last row
 - `coverage` reports the snapshot date, show count, build state, and what the server has no data for. It and `identifiers` answer before the catalog is built
 
 ## Features
@@ -234,7 +244,7 @@ Run each as `npx -y @cyanheads/podcast-index-mcp-server mirror <action>`. It pri
 
 ### Local development
 
-Requires [Bun v1.4.4](https://bun.sh/) or higher (or Node.js v24+).
+Requires [Bun v1.5.0](https://bun.sh/) or higher (or Node.js v24+).
 
 - **Clone and install**:
 

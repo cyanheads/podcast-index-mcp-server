@@ -1,6 +1,6 @@
 # podcast-index-mcp-server - Directory Structure
 
-Generated on: 2026-12-23 00:42:22
+Generated on: 2026-12-27 15:21:22
 
 ```text
 podcast-index-mcp-server/
@@ -132,7 +132,6 @@ podcast-index-mcp-server/
 │   ├── lint-mcp.ts
 │   ├── lint-packaging.ts
 │   ├── list-skills.ts
-│   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
 ├── skills/
@@ -157,10 +156,12 @@ podcast-index-mcp-server/
 │   │       ├── episode-output.ts
 │   │       ├── limits.ts
 │   │       ├── show-input.ts
-│   │       └── show-output.ts
+│   │       ├── show-output.ts
+│   │       └── transcript-language.ts
 │   ├── services/
 │   │   ├── catalog/
 │   │   │   ├── bun-sqlite.d.ts
+│   │   │   ├── catalan-search.ts
 │   │   │   ├── catalog-queries.ts
 │   │   │   ├── catalog-service.ts
 │   │   │   ├── catalog-worker.ts
@@ -190,6 +191,7 @@ podcast-index-mcp-server/
 │   │   │   ├── transcript-speakers.ts
 │   │   │   └── types.ts
 │   │   ├── text/
+│   │   │   ├── catalan.ts
 │   │   │   ├── html.ts
 │   │   │   ├── http-url.ts
 │   │   │   ├── language-names.ts
@@ -269,10 +271,12 @@ podcast-index-mcp-server/
 │   │   ├── feed-turns.int.test.ts
 │   │   ├── mirror-cli.int.test.ts
 │   │   ├── podcast-feed-details.int.test.ts
+│   │   ├── podcast-feed-pages.int.test.ts
 │   │   ├── podcast-get-episodes.int.test.ts
 │   │   ├── podcast-get-related-shows.int.test.ts
 │   │   ├── podcast-get-shows.int.test.ts
 │   │   ├── podcast-get-transcript.int.test.ts
+│   │   ├── podcast-inputs.int.test.ts
 │   │   ├── podcast-list-episodes.int.test.ts
 │   │   ├── podcast-list-reference.int.test.ts
 │   │   ├── podcast-search-shows.int.test.ts
