@@ -3,7 +3,7 @@
  * @module tests/fuzz/feed-values.fuzz.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { parseChapters } from '@/services/feeds/chapters.js';
 import { parseClock, parseDate, parseSeconds } from '@/services/feeds/dates.js';
@@ -12,9 +12,9 @@ import { decodeBody } from '@/services/feeds/decode.js';
 const seed = 20_261_222;
 
 describe('decodeBody', () => {
-  it('returns any UTF-8 text unchanged, whatever encoding is claimed for it', () => {
+  it('returns any UTF-8 text unchanged, whatever encoding is claimed for it', async () => {
     const claim = fc.constantFrom('', 'utf-8', 'windows-1252', 'shift_jis', 'utf-16', 'nonsense');
-    fc.assert(
+    await fc.assert(
       fc.property(fc.string({ unit: 'grapheme' }), claim, (text, charset) => {
         const feed = `<?xml version="1.0" encoding="${charset}"?>${text}`;
         const bytes = new TextEncoder().encode(feed);
@@ -24,8 +24,8 @@ describe('decodeBody', () => {
     );
   });
 
-  it('returns a text for any bytes', () => {
-    fc.assert(
+  it('returns a text for any bytes', async () => {
+    await fc.assert(
       fc.property(fc.uint8Array({ maxLength: 200 }), fc.string(), (bytes, contentType) => {
         expect(decodeBody(bytes, contentType)).toBeTypeOf('string');
       }),
@@ -41,9 +41,9 @@ describe('dates', () => {
     .map((s) => s * 1_000);
   const pad = (value: number) => String(value).padStart(2, '0');
 
-  it('reads what a clock in any zone shows', () => {
+  it('reads what a clock in any zone shows', async () => {
     const offset = fc.integer({ min: -14 * 60, max: 14 * 60 });
-    fc.assert(
+    await fc.assert(
       fc.property(second, offset, (ms, minutes) => {
         const local = new Date(ms + minutes * 60_000);
         // Before 1900 there is no date, and the zone can move one there.
@@ -58,9 +58,9 @@ describe('dates', () => {
     );
   });
 
-  it('gives a time or nothing for any text', () => {
+  it('gives a time or nothing for any text', async () => {
     const text = fc.string({ unit: fc.constantFrom(...'0123456789:-+/ ,.TZGMar'), maxLength: 40 });
-    fc.assert(
+    await fc.assert(
       fc.property(text, (value) => {
         for (const time of [parseDate(value), parseClock(value), parseSeconds(value)]) {
           expect(time === undefined || Number.isFinite(time)).toBe(true);
@@ -73,8 +73,8 @@ describe('dates', () => {
 });
 
 describe('clock times', () => {
-  it('come back to the millisecond', () => {
-    fc.assert(
+  it('come back to the millisecond', async () => {
+    await fc.assert(
       fc.property(fc.integer({ min: 0, max: 359_999_999 }), (ms) => {
         const pad = (value: number, length = 2) => String(value).padStart(length, '0');
         const seconds = Math.trunc(ms / 1_000);
@@ -88,7 +88,7 @@ describe('clock times', () => {
 });
 
 describe('parseChapters', () => {
-  it('reads or refuses any JSON, and what it reads is in time order', () => {
+  it('reads or refuses any JSON, and what it reads is in time order', async () => {
     const value = fc.oneof(fc.jsonValue({ maxDepth: 1 }), fc.nat(9_999), fc.constant('1:30'));
     const chapter = fc.dictionary(
       fc.constantFrom('startTime', 'endTime', 'title', 'url', 'toc', '__proto__'),
@@ -98,7 +98,7 @@ describe('parseChapters', () => {
       fc.jsonValue(),
       fc.record({ chapters: fc.array(fc.oneof(chapter, value), { maxLength: 12 }) }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(document, (written) => {
         const result = parseChapters(JSON.stringify(written));
         if (!result.ok) return;

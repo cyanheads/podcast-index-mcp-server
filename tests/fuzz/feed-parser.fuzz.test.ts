@@ -4,7 +4,7 @@
  * @module tests/fuzz/feed-parser.fuzz.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { parseFeed } from '@/services/feeds/feed-parser.js';
 import { feedOf, rss } from '../helpers/feeds.js';
@@ -44,9 +44,9 @@ const episode = fc.record(
   { requiredKeys: ['people'] },
 );
 
-it('an episode says the same whatever the escaping, spacing and order of its elements', () => {
+it('an episode says the same whatever the escaping, spacing and order of its elements', async () => {
   const written = fc.tuple(episode, style, fc.constantFrom('', '\n  '), fc.boolean());
-  fc.assert(
+  await fc.assert(
     fc.property(fc.array(written, { minLength: 1, maxLength: 4 }), (episodes) => {
       const items = episodes.map(([{ people, ...said }, write, space, isReversed], i) => {
         const elements = [
@@ -79,13 +79,13 @@ it('an episode says the same whatever the escaping, spacing and order of its ele
   );
 });
 
-it('IDs are unique, and a copy added at the top changes none below it', () => {
+it('IDs are unique, and a copy added at the top changes none below it', async () => {
   const guid = fc.constantFrom('a', 'b', 'a#2', 'a#3', 'a#2#2', 'b#2');
   const idsOf = (guids: string[]) =>
     feedOf(rss(guids.map((one) => `<item><guid>${one}</guid></item>`).join(''))).episodes.map(
       ({ id }) => id,
     );
-  fc.assert(
+  await fc.assert(
     fc.property(fc.array(guid, { minLength: 1, maxLength: 12 }), (guids) => {
       const ids = idsOf(guids);
       expect(new Set(ids).size).toBe(ids.length);
@@ -139,9 +139,9 @@ const soup = fc
   )
   .map((parts) => parts.join(''));
 
-it('no contact detail comes out of a feed with elements missing, crossed or misplaced', () => {
+it('no contact detail comes out of a feed with elements missing, crossed or misplaced', async () => {
   let read = 0;
-  fc.assert(
+  await fc.assert(
     fc.property(soup, fc.constantFrom('', '<item><guid>a</guid>'), (parts, start) => {
       const result = parseFeed(rss(start + parts));
       expect(JSON.stringify(result)).not.toContain('LEAKED');
@@ -152,12 +152,12 @@ it('no contact detail comes out of a feed with elements missing, crossed or misp
   expect(read).toBeGreaterThan(500);
 });
 
-it('whatever is read from a malformed feed has the promised shape', () => {
+it('whatever is read from a malformed feed has the promised shape', async () => {
   const addresses = (value: unknown): string[] =>
     [
       ...JSON.stringify(value).matchAll(/"(?:url|link|pageUrl|imageUrl|chaptersUrl)":"([^"]*)/g),
     ].map(([, address = '']) => address);
-  fc.assert(
+  await fc.assert(
     fc.property(soup, (parts) => {
       const result = parseFeed(rss(`<item><guid>a</guid>${parts}`));
       if (!result.ok) return;
@@ -173,7 +173,7 @@ it('whatever is read from a malformed feed has the promised shape', () => {
   );
 });
 
-it('any text at all is read or refused, never an error', () => {
+it('any text at all is read or refused, never an error', async () => {
   const anything = fc.oneof(
     fc.string({ unit: 'binary', maxLength: 60 }),
     fc.string({
@@ -181,7 +181,7 @@ it('any text at all is read or refused, never an error', () => {
       maxLength: 40,
     }),
   );
-  fc.assert(
+  await fc.assert(
     fc.property(anything, fc.boolean(), (body, isInFeed) => {
       expect([true, false]).toContain(parseFeed(isInFeed ? rss(body) : body).ok);
     }),

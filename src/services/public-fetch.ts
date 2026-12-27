@@ -41,8 +41,9 @@ export interface PublicFetchInit {
 export type PublicFetch = (url: string | URL, init: PublicFetchInit) => Promise<Response>;
 
 /**
- * Node unpacks a body as far as it is read. Bun is asked for packed bodies, which
- * {@link unpackBody} unpacks the same way. It then names no codings of its own to the host.
+ * Node decodes as the body is read. On Bun, explicit `decompress: false` also disables
+ * fetchWithTimeout's single-coding decoder. {@link unpackBody} handles stacked codings
+ * and bounds the zstd window, so it needs the original bytes.
  */
 const isBun = process.versions.bun !== undefined;
 const PACKED = isBun ? { decompress: false } : {};

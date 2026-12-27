@@ -4,7 +4,7 @@
  * @module tests/fuzz/notes-markdown.fuzz.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { httpUrl } from '@/services/text/http-url.js';
 import { notesToMarkdown } from '@/services/text/notes-markdown.js';
@@ -41,8 +41,8 @@ const text = fc.array(syntax, { minLength: 1, maxLength: 16 }).map((parts) => pa
 /** A line that CommonMark would read as the start of a block, or as the underline of a heading. */
 const BLOCK_START = /^(?:#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d{1,9}[.)](?:\s|$)|>|```|~~~|[-=]+$)/;
 
-it('text comes back whole, and none of it starts a block', () => {
-  fc.assert(
+it('text comes back whole, and none of it starts a block', async () => {
+  await fc.assert(
     fc.property(text, fc.constantFrom('', '<p>', '<li>', '<b>', '<h2>'), (written, tag) => {
       const markdown = notesToMarkdown(tag + escapeHtml(written));
       const body = tag === '<li>' ? markdown.replace(/^- /, '') : markdown.replace(/^## /, '');
@@ -56,14 +56,14 @@ it('text comes back whole, and none of it starts a block', () => {
   );
 });
 
-it('the address of a link or an image reads back byte for byte', () => {
+it('the address of a link or an image reads back byte for byte', async () => {
   const address = fc
     .array(fc.constantFrom(...'/?#&=%+~_*()[]<>\\"\'`!. aé東', '&copy;', '&amp;', '%20', '\\)'), {
       maxLength: 12,
     })
     .map((parts) => `https://example.com/${parts.join('')}`)
     .filter((url) => httpUrl(url) === url);
-  fc.assert(
+  await fc.assert(
     fc.property(address, (url) => {
       const link = notesToMarkdown(`<a href="${escapeHtml(url)}">x</a>`);
       const image = notesToMarkdown(`<img src="${escapeHtml(url)}">`);
@@ -96,9 +96,9 @@ const tags = fc.constantFrom(
   ' ',
 );
 
-it('any soup of tags is read without an error, into a bounded text', () => {
+it('any soup of tags is read without an error, into a bounded text', async () => {
   const soup = fc.array(fc.oneof({ weight: 3, arbitrary: tags }, text), { maxLength: 60 });
-  fc.assert(
+  await fc.assert(
     fc.property(soup, (parts) => {
       const html = parts.join('');
       const markdown = notesToMarkdown(html);
@@ -112,7 +112,7 @@ it('any soup of tags is read without an error, into a bounded text', () => {
   );
 });
 
-it('well-formed links keep their order and number, wherever they stand', () => {
+it('well-formed links keep their order and number, wherever they stand', async () => {
   const inline = fc.constantFrom('b', 'i', 'span', 'u');
   const block = fc.constantFrom('p', 'div', 'ul', 'ol', 'li', 'blockquote', 'h2', 'table', 'td');
   const { nodes } = fc.letrec<{ nodes: string[] }>((tie) => ({
@@ -130,7 +130,7 @@ it('well-formed links keep their order and number, wherever they stand', () => {
       { maxLength: 4 },
     ),
   }));
-  fc.assert(
+  await fc.assert(
     fc.property(nodes, (parts) => {
       let count = 0;
       const html = parts

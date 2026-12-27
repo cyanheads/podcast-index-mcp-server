@@ -4,7 +4,7 @@
  * @module tests/fuzz/podcast-search-shows.fuzz.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { describe, expect, it, vi } from 'vitest';
 import { podcastSearchShows } from '@/mcp-server/tools/definitions/podcast-search-shows.tool.js';
 import { CatalogModel } from '../helpers/catalog-model.js';
@@ -67,7 +67,7 @@ describe('a random search', () => {
       sort: fc.constantFrom('best', 'newest_episode', 'recently_added', 'most_recommended'),
     });
     await fc.assert(
-      fc.asyncProperty(searches, async ({ filters, limit, offset, query, searchIn, sort }) => {
+      fc.property(searches, async ({ filters, limit, offset, query, searchIn, sort }) => {
         const { structured } = await runTool(podcastSearchShows, {
           ...Object.assign({}, ...filters.map((filter) => INPUTS[filter])),
           ...(query.query !== undefined && { query: query.query }),

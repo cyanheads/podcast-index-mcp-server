@@ -5,7 +5,7 @@
  * @module tests/fuzz/transcript-parser.fuzz.test
  */
 
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { expect, it } from 'vitest';
 import { parseTranscript } from '@/services/feeds/transcript-parser.js';
 import type { Passage, TranscriptParseResult } from '@/services/feeds/types.js';
@@ -112,8 +112,8 @@ function said(result: TranscriptParseResult): Said[] {
   );
 }
 
-it.each(Object.keys(WRITERS))('a talk written as %s comes back cue for cue', (format) => {
-  fc.assert(
+it.each(Object.keys(WRITERS))('a talk written as %s comes back cue for cue', async (format) => {
+  await fc.assert(
     fc.property(talk, (turns) => {
       // Without a second use, SRT leaves an ordinary name in the text, since it may be none.
       const spoken = format === 'srt' ? [...turns, ...turns.map(later(turns))] : turns;
@@ -126,10 +126,10 @@ it.each(Object.keys(WRITERS))('a talk written as %s comes back cue for cue', (fo
   );
 });
 
-it('a Premiere Pro talk comes back cue for cue', () => {
+it('a Premiere Pro talk comes back cue for cue', async () => {
   const smpte = (seconds: number) =>
     `${new Date(seconds * 1_000).toISOString().slice(11, 19).replaceAll(':', ';')};15`;
-  fc.assert(
+  await fc.assert(
     fc.property(talk, (turns) => {
       const spoken = [...turns, ...turns.map(later(turns))];
       const file = spoken
@@ -210,8 +210,8 @@ const LABELLED: Record<string, (turns: Turn[]) => string> = {
       .join('\n\n'),
 };
 
-it.each(Object.keys(LABELLED))('no words are lost or credited to someone else in %s', (layout) => {
-  fc.assert(
+it.each(Object.keys(LABELLED))('words keep their order and speaker in %s', async (layout) => {
+  await fc.assert(
     fc.property(turns, (all) => {
       const result = parseTranscript(LABELLED[layout]?.(all) ?? '');
       if (!result.ok) throw new Error(result.reason);
@@ -235,7 +235,7 @@ it.each(Object.keys(LABELLED))('no words are lost or credited to someone else in
   );
 });
 
-it('no word of a long text is lost or moved where it is split', () => {
+it('no word of a long text is lost or moved where it is split', async () => {
   const piece = fc.constantFrom(
     'bee ',
     'hive. ',
@@ -245,7 +245,7 @@ it('no word of a long text is lost or moved where it is split', () => {
     '。',
     '” ',
   );
-  fc.assert(
+  await fc.assert(
     fc.property(fc.array(piece, { minLength: 1, maxLength: 60 }), (pieces) => {
       const text = pieces.join('').trim();
       const result = parseTranscript(`WEBVTT\n\n00:01.000 --> 00:02.000\n${text}`);
@@ -259,7 +259,7 @@ it('no word of a long text is lost or moved where it is split', () => {
   );
 });
 
-it('any file is read or refused, never an error, and passages stay sound', () => {
+it('any file is read or refused, never an error, and passages stay sound', async () => {
   const piece = fc.constantFrom(
     ...[
       'WEBVTT',
@@ -305,7 +305,7 @@ it('any file is read or refused, never an error, and passages stay sound', () =>
   );
   const type = fc.constantFrom('', 'text/vtt', 'application/srt', 'application/json', 'text/html');
   let read = 0;
-  fc.assert(
+  await fc.assert(
     fc.property(fc.array(piece, { maxLength: 40 }), type, (pieces, declared) => {
       const result = parseTranscript(pieces.join(''), declared);
       if (!result.ok) return;

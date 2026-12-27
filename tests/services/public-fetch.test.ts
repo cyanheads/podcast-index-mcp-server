@@ -157,6 +157,15 @@ describe('a failure', () => {
     expect(error.code).toBe(code);
   });
 
+  it('reports a publisher’s Retry-After in whole seconds', async () => {
+    http.route({
+      match: FEED,
+      respond: new Response(null, { status: 503, headers: { 'Retry-After': '90' } }),
+    });
+    const error = await mcpRejectionOf(publicFetch(FEED, { timeoutMs }));
+    expect(error.data).toMatchObject({ status: 503, retryAfter: 90 });
+  });
+
   it('of the network passes through', async () => {
     http.route({ match: FEED, respond: () => Promise.reject(new TypeError('socket closed')) });
     const error = await mcpRejectionOf(publicFetch(FEED, { timeoutMs }));
@@ -285,7 +294,7 @@ describe('the private-address guard', () => {
     expect(http.calls.map(({ request }) => request.url)).toEqual([FEED]);
   });
 
-  it('stops after five redirects', async () => {
+  it('stops after twenty redirects', async () => {
     http.route({
       match: /^https:\/\/feeds\.example\.com\//,
       respond: (request) =>
@@ -293,7 +302,25 @@ describe('the private-address guard', () => {
     });
     const error = await mcpRejectionOf(guarded(FEED, { timeoutMs }));
     expect(error.data).toMatchObject({ reason: 'too_many_redirects' });
-    expect(http.calls).toHaveLength(6);
+    expect(http.calls).toHaveLength(21);
+  });
+
+  it('returns the validators after a redirect even if the 304 carries a Location', async () => {
+    http.route(
+      { match: FEED, respond: new Response(null, { status: 308, headers: { location: '/new' } }) },
+      {
+        match: 'https://feeds.example.com/new',
+        respond: new Response(null, {
+          status: 304,
+          headers: { etag: '"v2"', location: '/ignored' },
+        }),
+      },
+    );
+    const response = await guarded(FEED, { headers: { 'If-None-Match': '"v1"' }, timeoutMs });
+    expect(response.status).toBe(304);
+    expect(response.body).toBeNull();
+    expect(response.headers.get('etag')).toBe('"v2"');
+    expect(http.calls).toHaveLength(2);
   });
 
   it('still reports a 304', async () => {

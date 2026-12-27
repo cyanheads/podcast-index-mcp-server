@@ -5,7 +5,7 @@
  */
 
 import { McpError } from '@cyanheads/mcp-ts-core/errors';
-import fc from 'fast-check';
+import * as fc from 'fast-check';
 import { afterAll, describe, expect, it } from 'vitest';
 import { foldKey, foldText } from '@/services/text/normalize.js';
 import {
@@ -100,10 +100,10 @@ describe('random queries', () => {
   const index = openSearchIndex();
   afterAll(() => index.close());
 
-  it('match the same texts in SQLite and in memory', () => {
+  it('match the same texts in SQLite and in memory', async () => {
     let hits = 0;
     let misses = 0;
-    fc.assert(
+    await fc.assert(
       fc.property(search, ([written, title, notes]) => {
         const terms = parsed(written);
         if (!terms) return;
@@ -118,10 +118,10 @@ describe('random queries', () => {
     expect(Math.min(hits, misses)).toBeGreaterThan(100);
   });
 
-  it('match the same names in SQLite and in memory, however these spell "and"', () => {
+  it('match the same names in SQLite and in memory, however these spell "and"', async () => {
     let hits = 0;
     let misses = 0;
-    fc.assert(
+    await fc.assert(
       fc.property(nameSearch, ([written, name]) => {
         const terms = parsed(written);
         if (!terms) return;
@@ -135,9 +135,9 @@ describe('random queries', () => {
     expect(Math.min(hits, misses)).toBeGreaterThan(100);
   });
 
-  it('find a name by its own words, and by those with & and "and" exchanged', () => {
+  it('find a name by its own words, and by those with & and "and" exchanged', async () => {
     const names = fc.array(fc.oneof(word, fc.constantFrom('&', 'and')), { maxLength: 8 });
-    fc.assert(
+    await fc.assert(
       fc.property(names, (words) => {
         const name = words.join(' ');
         const swapped = [
@@ -154,7 +154,7 @@ describe('random queries', () => {
     );
   });
 
-  it('never reach SQLite as syntax, whatever characters they hold', () => {
+  it('never reach SQLite as syntax, whatever characters they hold', async () => {
     const anything = fc.oneof(
       fc.string({ unit: 'binary', maxLength: 40 }),
       fc.string({
@@ -162,7 +162,7 @@ describe('random queries', () => {
         maxLength: 30,
       }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(anything, anything, (written, title) => {
         const terms = parsed(written);
         if (terms) expect(() => index.matches(terms, [title, ''])).not.toThrow();
@@ -171,8 +171,8 @@ describe('random queries', () => {
     );
   });
 
-  it('hold only terms that are folded already, and none the caller did not write', () => {
-    fc.assert(
+  it('hold only terms that are folded already, and none the caller did not write', async () => {
+    await fc.assert(
       fc.property(queryOf(word), (written) => {
         const terms = parsed(written);
         if (!terms) return;
@@ -199,8 +199,8 @@ describe('random queries', () => {
 });
 
 describe('random texts', () => {
-  it('have an offset for every token, at which that token begins', () => {
-    fc.assert(
+  it('have an offset for every token, at which that token begins', async () => {
+    await fc.assert(
       fc.property(textOf(word), (original) => {
         const folded = foldText(original);
         const tokens = folded.text.split(' ').filter(Boolean);
@@ -217,7 +217,7 @@ describe('random texts', () => {
     );
   });
 
-  it('hold the words SQLite finds in them, each with one offset, in any Unicode at all', () => {
+  it('hold the words SQLite finds in them, each with one offset, in any Unicode at all', async () => {
     const index = openSearchIndex();
     // Characters that vanish, join, compose or separate, among the ones they act on.
     const tricky = fc.constantFrom(
@@ -231,7 +231,7 @@ describe('random texts', () => {
       fc.string({ maxLength: 20, unit: 'grapheme' }),
       fc.string({ maxLength: 12, unit: tricky }),
     );
-    fc.assert(
+    await fc.assert(
       fc.property(anything, (original) => {
         const folded = foldText(original);
         const words = folded.text.split(' ').filter(Boolean);
