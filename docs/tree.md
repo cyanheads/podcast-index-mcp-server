@@ -1,6 +1,6 @@
 # podcast-index-mcp-server - Directory Structure
 
-Generated on: 2026-12-27 16:22:47
+Generated on: 2027-01-01 03:25:51
 
 ```text
 podcast-index-mcp-server/
@@ -175,6 +175,7 @@ podcast-index-mcp-server/
 │   │   │   ├── store-files.ts
 │   │   │   └── store-reader.ts
 │   │   ├── feeds/
+│   │   │   ├── apple-title.ts
 │   │   │   ├── chapters.ts
 │   │   │   ├── dates.ts
 │   │   │   ├── decode.ts
@@ -199,6 +200,7 @@ podcast-index-mcp-server/
 │   │   │   ├── normalize.ts
 │   │   │   ├── notes-markdown.ts
 │   │   │   ├── query-parser.ts
+│   │   │   ├── spellings.ts
 │   │   │   └── too-large-error.ts
 │   │   ├── public-fetch.ts
 │   │   ├── turns.ts
@@ -261,6 +263,7 @@ podcast-index-mcp-server/
 │   │   └── tool-calls.ts
 │   ├── integration/
 │   │   ├── catalog-build.int.test.ts
+│   │   ├── catalog-fields.int.test.ts
 │   │   ├── catalog-page-sizes.int.test.ts
 │   │   ├── catalog-service.int.test.ts
 │   │   ├── feed-connections.int.test.ts

@@ -57,7 +57,7 @@ One file per tool in `src/mcp-server/tools/definitions/`. All are read-only.
 | `podcast_get_transcript` | One transcript, a page of passages at a time | Catalog, then one feed and transcript |
 | `podcast_list_reference` | Accepted filter values and identifiers, coverage, build state | Catalog |
 
-The other three episode tools take a `podcast_list_episodes` row's `episode` (`{feed_id}/{guid}`) or a `pod.link` / `episodes.fm` episode link (`/{apple_id}/episode/{token}`, base64 GUID or 32-hex MD5); Apple Podcasts `?i=` links are rejected because feeds do not carry Apple's episode numbers.
+The other three episode tools take a `podcast_list_episodes` row’s `episode` (`{feed_id}/{guid}`), a `pod.link` / `episodes.fm` link (`/{apple_id}/episode/{token}`, base64 GUID or 32-hex MD5), or an Apple Podcasts `?i=` link with a title. Apple title matching requires a unique episode across the complete feed. Never resolve by Apple’s episode number or fetch the supplied link.
 
 ---
 
@@ -67,8 +67,9 @@ The other three episode tools take a `podcast_list_episodes` row's `episode` (`{
 
 - **The Podcast Index API is never called, in any mode.** Its terms bar a public service that passes requests through. The catalog comes from the public dumps on `public.podcastindex.org`, and episodes from each show's own feed.
 - **A build downloads 1.9 GB from a donation-funded host.** Never run `mirror init` or `mirror refresh` to test a change. Give `CatalogBuilder` a small synthetic source, a fake `fetch`, a temporary directory and a low `minimumShows`.
-- **Contact details never enter the store, a result, a log or an error.** The build's `SELECT` names its columns and leaves out `itunesOwnerName`. The lookalike reader takes five columns and skips the owners' email domains.
-- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of categories, URLs and GUIDs live there once. A change to any of them, to `normalizeText`, `foldKey`, `titleKey`, `nameSpellings`, `joinApostrophes` or `hash48` in `src/services/text/normalize.ts`, or to `normalizeLanguage` in `src/services/text/language-names.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
+- **Contact details never enter the store, a result, a log or an error.** The build's `SELECT` names its columns and leaves out `itunesOwnerName`. The lookalike reader takes five columns and skips the owners' email domains. In feeds, check `podcast:txt` purpose before capturing text. Only `ai-content` qualifies.
+- **`src/services/catalog/schema.ts` is the contract between the build and the queries.** Tables, index tags, hashes, and the normalizing of categories, URLs and GUIDs live there once. A change to any of them, to `normalizeText`, `foldKey`, `titleKey`, `nameSpellings`, `joinApostrophes` or `hash48` in `src/services/text/normalize.ts`, to the indexed alternatives in `src/services/text/spellings.ts`, or to `normalizeLanguage` in `src/services/text/language-names.ts`, needs a higher `SCHEMA_VERSION`, which makes existing stores unreadable until they are rebuilt.
+- **Schema 4** uses four files. Read `podcastindex_dead_feeds.csv` before the archive. Only suggest `replaced_by` for a missing feed ID with a resolved catalog destination. Never follow the suggestion. Rebuild older stores with `mirror init` or let `PODCAST_INDEX_REFRESH_CRON` start a build on startup.
 - **`current.json` alone makes a store live.** Everything a build does before writing it leaves the store in use untouched, so a build can be killed at any step. Keep it that way: no signal handlers in `build-process.ts`, and nothing in a build that depends on a timer once loading starts, because one SQL statement blocks the thread for minutes.
 - **SQLite never runs on the serving thread.** Queries run in the catalog's two worker threads and builds in a child process. The child's stdout must not reach the server's, which may be the protocol channel.
 - **SQLite is opened only through `openSqlite`** (`src/services/catalog/sqlite.ts`). It hides how `bun:sqlite` and `node:sqlite` differ. Check a change to it on both runtimes.
@@ -164,8 +165,8 @@ Handlers throw — the framework catches, classifies, and formats.
 ```ts
 errors: [
   { reason: 'invalid_episode_reference', code: JsonRpcErrorCode.ValidationError,
-    when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
-    recovery: 'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.' },
+    when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title).',
+    recovery: 'Copy the episode value from a podcast_list_episodes row, or send a pod.link, episodes.fm or title-bearing Apple Podcasts episode link.' },
 ],
 async handler(input, ctx) {
   const parsed = readEpisodeInputs(input.episodes, MAX_EPISODES);
@@ -202,6 +203,7 @@ src/
     turns.ts                            # Whose turn it is when several calls wait for the worker or for a request slot
     text/
       normalize.ts, query-parser.ts     # Folding and the query syntax, shared by the index and the in-memory matcher
+      spellings.ts                      # Unquoted search alternatives for names and keyboard variants
       catalan.ts                        # Query-time spellings, leaving indexed text unchanged
       language-names.ts                 # Language values in one form
       html.ts, notes-markdown.ts        # One pass over publishers' HTML, and its conversion to Markdown
@@ -223,7 +225,8 @@ src/
       catalog-service.ts                # The tools' side: worker pool, deadlines, switching to a new store
       build/
         catalog-builder.ts              # One build, from the lock to the new current.json
-        download.ts                     # Archive with resume, and the two daily files
+        download.ts                     # Resumable archive and three companion files
+        read-replacements.ts            # Validate retired feed IDs and resolve replacement chains
         unpack.ts                       # The single database inside the archive
         load.ts                         # Rows in rank order, then indexes
         publish.ts                      # Check the store, make it live, remove old files
@@ -239,6 +242,7 @@ src/
       feed-worker.ts                    # Worker entry point
       feed-index.ts                     # Cache of parsed files and which questions each answers; runs in the worker
       feed-episodes.ts                  # Details, episodes by ID, and episode lists and searches of one feed
+      apple-title.ts                    # Compare the title in an Apple episode link to feed titles
       passage-queries.ts                # Pages and matching passages of one transcript
       transcript-choice.ts              # Which declared transcript files to open, and in what order
       transcript-speakers.ts            # Which labels in a transcript's text are speakers, and whose words end where
@@ -262,7 +266,7 @@ src/
 | Files | kebab-case, `.tool.ts` for tools | `podcast-search-shows.tool.ts` |
 | Tool names | snake_case with the `podcast_` prefix | `podcast_search_shows` |
 | Directories | kebab-case | `src/mcp-server/` |
-| Descriptions | Single string or template literal, no `+` concatenation | `'The episode value of a podcast_list_episodes row ({feed_id}/{guid}) or a pod.link or episodes.fm episode link.'` |
+| Descriptions | Single string or template literal, no `+` concatenation | `'The episode value of a podcast_list_episodes row ({feed_id}/{guid}) or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title).'` |
 
 ---
 
