@@ -767,6 +767,86 @@ describe('HTML', () => {
 });
 
 describe('plain text', () => {
+  it('reads inline clocks in order without turning a continuation into a speaker', () => {
+    const line = 'Ada Vale [00:00:06]: A true crime [00:00:30] podcast [0:01:30] is here.';
+    for (const [body, format] of [
+      [line, 'text'],
+      ['<p>' + line + '</p>', 'html'],
+    ] as const) {
+      const parts = passagesOf(body, format);
+      expect(rowsOf(parts)).toEqual([
+        [6, null, 'Ada Vale', 'A true crime podcast'],
+        [90, null, 'Ada Vale', 'is here.'],
+      ]);
+      expect(parts[0]?.cues).toEqual([
+        { offset: 0, startS: 6 },
+        { offset: 13, startS: 30 },
+      ]);
+    }
+    expect(text('[00:00:00] First [00:01:01]\nthen [0:02:03] finally')).toEqual([
+      [0, null, null, 'First'],
+      [61, null, null, 'then'],
+      [123, null, null, 'finally'],
+    ]);
+    expect(text('We heard [0:01:10] it [0:00:99] again [0:02:20] later.')).toEqual([
+      [null, null, null, 'We heard'],
+      [70, null, null, 'it [0:00:99] again'],
+      [140, null, null, 'later.'],
+    ]);
+  });
+
+  it('keeps repeated colonless timed names while splitting clocks inside a turn', () => {
+    const lines =
+      'Jon Evans [00:00:06] First\nSara Miles [00:00:07] Second\nJon Evans [00:00:08] Third\nAnd [00:00:09] more\nSara Miles [00:00:10] Fourth';
+    const expected = [
+      [6, null, 'Jon Evans', 'First'],
+      [7, null, 'Sara Miles', 'Second'],
+      [8, null, 'Jon Evans', 'Third And more'],
+      [10, null, 'Sara Miles', 'Fourth'],
+    ];
+    expect(text(lines)).toEqual(expected);
+    expect(html(`<p>${lines.replaceAll('\n', '<br>')}</p>`)).toEqual(expected);
+  });
+
+  it('keeps each voice in a shared SBV caption with the time of that caption', () => {
+    const lines =
+      '0:00:01.000,0:00:02.000\nAda: Hi\nBo: Hello\nthere.\n\n0:00:03.000,0:00:04.000\nAda: How are you?\nBo: Very well.';
+    const expected = [
+      [1, 2, 'Ada', 'Hi'],
+      [1, 2, 'Bo', 'Hello there.'],
+      [3, 4, 'Ada', 'How are you?'],
+      [3, 4, 'Bo', 'Very well.'],
+    ];
+    expect(text(lines)).toEqual(expected);
+    expect(html(`<p>${lines.replaceAll('\n', '<br>')}</p>`)).toEqual(expected);
+  });
+
+  it('reads SBV ranges and wrapped captions without inventing a speaker', () => {
+    const lines = '0:00:08.080,0:00:13.120\nUnknown\nwords here\n\n0:01:20.100, 0:01:21.800\nNext';
+    const expected = [
+      [8.08, 13.12, null, 'Unknown words here'],
+      [80.1, 81.8, null, 'Next'],
+    ];
+    expect(text(lines)).toEqual(expected);
+    expect(html('<p>' + lines.replaceAll('\n', '<br>') + '</p>')).toEqual(expected);
+    const invalid = '0:00:61.000,0:01:04.000';
+    expect(text(invalid)).toEqual([[null, null, null, invalid]]);
+  });
+
+  it('keeps a lone inline clock and spoken times, and still reads timed labels', () => {
+    expect(text('We heard [00:02:30] earlier.')).toEqual([
+      [null, null, null, 'We heard [00:02:30] earlier.'],
+    ]);
+    expect(text('Ada Vale [00:00:06]: Start\nBo James [00:00:07]: Right')).toEqual([
+      [6, null, 'Ada Vale', 'Start'],
+      [7, null, 'Bo James', 'Right'],
+    ]);
+    const aside = 'An [inaudible 00:04:12] aside at (2:00) and [02:00] here.';
+    expect(text(aside)).toEqual([[null, null, null, aside]]);
+    const backwards = 'We heard [0:02:00] middle [0:01:00] end';
+    expect(text(backwards)).toEqual([[null, null, null, backwards]]);
+  });
+
   it.each<[name: string, lines: string, rows: Row[]]>([
     [
       'times in brackets before names',
@@ -1246,6 +1326,9 @@ describe('cost', () => {
       50,
     ],
     ['repeated semicolon timecode openers', (size) => '00;00;00;00 - '.repeat(size), 500],
+    ['inline clocks', (size) => 'x [0:01:01] '.repeat(size), 50],
+    ['incomplete clocks', (size) => '[00:00:00'.repeat(size), 100],
+    ['SBV captions', (size) => '0:00:01.010,0:00:02.000\nHello\nthere\n\n'.repeat(size), 50],
     ['repeated colon timecode openers', (size) => '00:00:00:00 - '.repeat(size), 500],
     [
       'Premiere Pro blocks with colonless speakers',

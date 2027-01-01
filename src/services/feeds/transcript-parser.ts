@@ -21,6 +21,7 @@ import {
   MAX_NAME_CHARS,
   prefixOf,
   resolveSpeakers,
+  speakerTest,
   timesOf,
 } from './transcript-speakers.js';
 import type { Passage, PassageCue, TranscriptFormat, TranscriptParseResult } from './types.js';
@@ -436,8 +437,29 @@ function readLeadingTime(line: string, allowBare: boolean): LeadingTime | undefi
   return undefined;
 }
 
+const INLINE_TIME = /\[(\d{1,5}:[0-5]\d:[0-5]\d)\]/g;
+const SBV_RANGE = /^(\d{1,5}:[0-5]\d:[0-5]\d\.\d{3}) ?, ?(\d{1,5}:[0-5]\d:[0-5]\d\.\d{3})$/;
+
+/** A lone clock, or clocks that go backwards, may be quoted speech. */
+function hasInlineTimes(lines: readonly TextLine[]): boolean {
+  let previous = -1;
+  let count = 0;
+  for (const { text } of lines) {
+    if (!text.includes('[')) continue;
+    for (const [, clock] of text.matchAll(INLINE_TIME)) {
+      const { startS: time } = clockTimes(clock, undefined);
+      if (time === undefined || time < previous) return false;
+      previous = time;
+      count++;
+    }
+  }
+  return count >= 2;
+}
+
 /** @param lines Each on one line already. */
 function readLines(lines: readonly TextLine[]): Cue[] {
+  const inline = hasInlineTimes(lines);
+  let isSpeaker: ReturnType<typeof speakerTest> | undefined;
   const hasBareTimes =
     lines.filter(({ text }) => {
       const match = BARE_TIME_FIRST.exec(text);
@@ -451,6 +473,30 @@ function readLines(lines: readonly TextLine[]): Cue[] {
     const current = lines[i];
     if (!current) continue;
     const { afterBlank, speaker, text: line } = current;
+    const sbv = SBV_RANGE.exec(line);
+    if (sbv) {
+      // A shared caption can change voices mid-wrap. A name alone is still spoken text.
+      const times = clockTimes(sbv[1], sbv[2]);
+      let cue: Cue | undefined;
+      for (
+        let next = lines[i + 1];
+        next &&
+        !next.afterBlank &&
+        !SBV_RANGE.test(next.text) &&
+        !readLeadingTime(next.text, hasBareTimes);
+        next = lines[i + 1]
+      ) {
+        const label = captionLabelOf(next.text, cue?.text);
+        if (cue && !label) cue.text += ` ${next.text}`;
+        else {
+          cue = { ...times, label, text: next.text };
+          addCue(cues, cue);
+        }
+        i++;
+      }
+      ahead = {};
+      continue;
+    }
     const leading = readLeadingTime(line, hasBareTimes);
     if (leading) {
       ahead = leading.times;
@@ -467,11 +513,38 @@ function readLines(lines: readonly TextLine[]): Cue[] {
       !next.afterBlank &&
       next.speaker === undefined &&
       readLeadingTime(next.text, hasBareTimes) === undefined;
-    const label = labelOf(text) ?? (canBeLineSpeaker ? lineLabelOf(text) : undefined);
+    let label = labelOf(text) ?? (canBeLineSpeaker ? lineLabelOf(text) : undefined);
     // A heading that says more than a name is a title, `Hives: two are lost`.
-    const isTitle = speaker !== undefined && label?.end !== text.length;
-    cues.push({ ...ahead, label: isTitle ? undefined : label, speaker, text });
-    ahead = {};
+    if (speaker !== undefined && label?.end !== text.length) label = undefined;
+    let from = 0;
+    if (inline && text.includes('[')) {
+      for (const mark of text.matchAll(INLINE_TIME)) {
+        /** A clock in a timed speaker label belongs to the label. A loose
+         * prefix such as “And [00:02:00] then” belongs to the sentence. */
+        if (label && mark.index < label.end) {
+          if (label.form === 'loose') {
+            // A colonless “Jon Evans [00:00:06] First” needs the other turns as evidence.
+            isSpeaker ??= speakerTest(lines.flatMap(({ text }) => labelOf(text) ?? []));
+            if (isSpeaker(label)) continue;
+          }
+          if (
+            label.form === 'timed' &&
+            (!leading || label.end !== text.length || text.endsWith(':'))
+          )
+            continue;
+          label = prefixOf(text.slice(0, mark.index));
+        }
+        const part = text.slice(from, mark.index).trim();
+        if (part) addCue(cues, { ...ahead, ...(from === 0 && { label, speaker }), text: part });
+        ahead = clockTimes(mark[1], undefined);
+        from = mark.index + mark[0].length;
+      }
+    }
+    const rest = text.slice(from).trimStart();
+    if (rest) {
+      addCue(cues, { ...ahead, ...(from === 0 && { label, speaker }), text: rest });
+      ahead = {};
+    }
   }
   return cues;
 }

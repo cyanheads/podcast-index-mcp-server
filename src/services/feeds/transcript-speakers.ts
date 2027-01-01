@@ -247,7 +247,7 @@ export function resolveSpeakers(cues: Cue[]): Cue[] {
  * same way; with a time in brackets, either will do. One only ever used inside a
  * sentence (`for example: ...`) is a part of it.
  */
-function speakerTest(labels: readonly Label[]): (label: Label) => boolean {
+export function speakerTest(labels: readonly Label[]): (label: Label) => boolean {
   const uses = new Map<string, number>();
   for (const { name } of labels) uses.set(name, (uses.get(name) ?? 0) + 1);
   const openers = new Set(labels.flatMap((label) => (label.isMidSentence ? [] : label.name)));
