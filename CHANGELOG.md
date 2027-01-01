@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.2.1](changelog/0.2.x/0.2.1.md) — 2026-12-31
+
+Podcast search finds alternate spellings, and episode tools can match Apple Podcasts links by title.
+
 ## [0.2.0](changelog/0.2.x/0.2.0.md) — 2026-12-27 · ⚠️ Breaking
 
 Page through transcript matches and feeds sharing an identifier. Newest-first episode lists can stop once each feed fills the requested page.
