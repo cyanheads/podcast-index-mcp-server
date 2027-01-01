@@ -346,11 +346,20 @@ describe('an episode share link', () => {
     ],
     [
       'https://podcasts.apple.com/us/podcast/episode-280-cridle-tickle/id1584274529?i=1000807033345',
-      { kind: 'apple_episode', appleId: 1_584_274_529, episodeId: '1000807033345' },
+      {
+        kind: 'apple_episode',
+        appleId: 1_584_274_529,
+        episodeId: '1000807033345',
+        title: 'episode-280-cridle-tickle',
+      },
     ],
     [
       'geo.itunes.apple.com/us/podcast/show/id1584274529?i=1000807033345&mt=2#top',
-      { kind: 'apple_episode', appleId: 1_584_274_529, episodeId: '1000807033345' },
+      { kind: 'apple_episode', appleId: 1_584_274_529, episodeId: '1000807033345', title: 'show' },
+    ],
+    [
+      'https://podcasts.apple.com/fr/podcast/%ZZ/id1584274529?i=1000',
+      { kind: 'apple_episode', appleId: 1_584_274_529, episodeId: '1000' },
     ],
     [
       'https://embed.podcasts.apple.com/WebObjects/MZStore.woa/wa/viewPodcast?id=1584274529&i=1000',

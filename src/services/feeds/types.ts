@@ -92,6 +92,7 @@ export interface Soundbite {
 
 /** One `<item>` or Atom `<entry>`. */
 export interface ParsedEpisode {
+  aiContent?: boolean;
   audio?: Audio;
   /** Chapters written into the feed itself, in time order. Absent when there are none. */
   chapters?: Chapter[];
@@ -125,6 +126,8 @@ export interface ParsedEpisode {
 }
 
 export interface ParsedFeed {
+  aiContent?: boolean;
+  description?: string;
   /** In the feed's own order. */
   episodes: ParsedEpisode[];
   funding: Funding[];
@@ -137,6 +140,7 @@ export interface ParsedFeed {
   /** Resolved `http(s)` URL from a channel-level `rel="next"` link, when the feed is paged. */
   nextPageUrl?: string;
   people: Credit[];
+  showType?: 'serial' | 'episodic';
   title?: string;
   trailers: Trailer[];
 }

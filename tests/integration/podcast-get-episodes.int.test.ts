@@ -43,6 +43,24 @@ shareCatalog({ 7028: { title: '' } });
 const CUT_OFF = smallFeed('Cut').slice(0, 420);
 const A_PAGE = '<!doctype html><html><body>Sign in</body></html>';
 
+it('returns subtitle notes and the item’s own AI disclosure', async () => {
+  const rest =
+    '<itunes:subtitle><b>Bee</b> whisperer</itunes:subtitle><podcast:txt purpose="ai-content">false</podcast:txt>';
+  serveShows({
+    7001: rss('<podcast:txt purpose="ai-content">true</podcast:txt>' + item('bee', { rest })),
+  });
+  const result = await ask(podcastGetEpisodes, { episodes: ['7001/bee'] });
+  expect(result.structured.results).toMatchObject([
+    { notes: '**Bee** whisperer', ai_content: false },
+  ]);
+  expect(result.blocks).toContainEqual({
+    kind: 'code',
+    language: 'text',
+    text: '**Bee** whisperer',
+  });
+  expect(textOf(result.blocks)).toContain('AI content: no');
+});
+
 describe('a call that fails', () => {
   it('declares no reason but those below', () => {
     expect(reasonsOf(podcastGetEpisodes)).toEqual([
@@ -610,6 +628,7 @@ it('takes no contact of an owner or author from a feed', async () => {
 
 it('publishes whole numbers as plain integers', () => {
   expect(numbersIn(podcastGetEpisodes.output)).toEqual({
+    'results.replaced_by': { type: 'integer', minimum: 1 },
     ...plainIntegers('results.feed_id', 'results.audio_bytes'),
     ...plainNumbers(
       'results.chapters.end_s',

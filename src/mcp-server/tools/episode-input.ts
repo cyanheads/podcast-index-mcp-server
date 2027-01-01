@@ -1,7 +1,7 @@
 /**
  * @fileoverview The episode references the episode tools take (`{feed_id}/{guid}` or
- * `pod.link`/`episodes.fm` episode links): reading them, finding each feed in the catalog,
- * deduplicating after resolution, and explaining Apple Podcasts `?i=` links.
+ * share links with a GUID, digest or Apple title): reading them, finding each feed in the catalog,
+ * and deduplicating after resolution.
  * @module mcp-server/tools/episode-input
  */
 
@@ -9,10 +9,16 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import type { Show } from '@/services/catalog/show-record.js';
 import { parseEpisodeLink, type ShowReference } from '@/services/catalog/show-reference.js';
+import { type AppleTitle, appleTitle } from '@/services/feeds/apple-title.js';
 import type { EpisodeReference, FeedReference } from '@/services/feeds/feed-operations.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { MAX_ENTRIES } from './show-input.js';
-import { missGuidance, type SharedIdentifier, sharedIdentifierNotice } from './show-output.js';
+import {
+  joinNotices,
+  missDetails,
+  type SharedIdentifier,
+  sharedIdentifierNotice,
+} from './show-output.js';
 
 /** Split at the first slash, since about a quarter of GUIDs hold one themselves. */
 const EPISODE_REFERENCE = /^(\d{1,15})\/(.+)$/;
@@ -24,31 +30,32 @@ export function episodesSchema(handled: string) {
     .min(1)
     .max(MAX_ENTRIES)
     .describe(
-      `Episodes, each as the episode value of a podcast_list_episodes row ({feed_id}/{guid}) or a pod.link or episodes.fm episode link. ${handled}`,
+      `Episodes, each as the episode value of a podcast_list_episodes row ({feed_id}/{guid}) or an episode link from pod.link, episodes.fm or Apple Podcasts (?i= with an episode title). ${handled}`,
     );
 }
 
 /** The message of the error for a call none of whose entries has an accepted form. */
 export const NO_EPISODE_REFERENCE =
-  'None of the entries in episodes is a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.';
+  'None of the entries in episodes is a {feed_id}/{guid} value or an episode link from pod.link, episodes.fm or Apple Podcasts (?i= with an episode title).';
 
 const APPLE_EPISODE_PROBLEM =
-  'Apple Podcasts links identify episodes by Apple’s own episode number (?i=), which podcast feeds do not carry.';
+  'This Apple Podcasts link lacks a usable title. Feeds do not carry Apple’s episode number (?i=).';
 const APPLE_EPISODE_HINT =
-  'Pass the Apple Podcasts link to podcast_list_episodes and search by episode title (the link’s path often spells the title out).';
+  'Pass the Apple Podcasts link to podcast_list_episodes and search by episode title.';
 const APPLE_EPISODE_GUIDANCE = `${APPLE_EPISODE_PROBLEM} ${APPLE_EPISODE_HINT}`;
 const INVALID_EPISODE_GUIDANCE =
-  'This is not a {feed_id}/{guid} value or a pod.link or episodes.fm episode link. Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.';
+  'This is not a {feed_id}/{guid} value or an episode link from pod.link, episodes.fm or Apple Podcasts (?i= with an episode title). Copy the episode value from a podcast_list_episodes row, or send a pod.link, episodes.fm or title-bearing Apple Podcasts episode link.';
 
 /** A parsed episode reference ready for catalog and feed lookup. */
 export type ParsedEpisodeReference =
+  | { appleId: number; appleTitle: AppleTitle; kind: 'apple_episode' }
   | { feedId: number; id: string; kind: 'feed_guid' }
   | { appleId: number; id: string; kind: 'share_guid' }
   | { appleId: number; fallbackId?: string; kind: 'share_md5'; md5: string };
 
 /** One episode a caller named. */
 export interface EpisodeInput {
-  /** Set when the entry is an Apple Podcasts `?i=` link, whose episode number feeds do not carry. */
+  /** Apple supplied an episode number but no usable title. */
   appleEpisode?: true;
   /** As sent, with its whitespace collapsed as the feed parser collapses a GUID's. */
   episode: string;
@@ -65,13 +72,17 @@ export function readEpisodeInput(value: string): EpisodeInput {
   }
   const link = parseEpisodeLink(episode);
   if (!link) return { episode };
-  if (link.kind === 'apple_episode') return { appleEpisode: true, episode };
+  if (link.kind === 'apple_episode') {
+    const title = link.title && appleTitle(link.title);
+    if (!title) return { appleEpisode: true, episode };
+    return { episode, reference: { kind: link.kind, appleId: link.appleId, appleTitle: title } };
+  }
   return { episode, reference: link };
 }
 
 /** The entries a call reads, and those left for the next one, both in input order. */
 export interface EpisodeInputs {
-  /** Whether all, some, or none of the non-blank entries are Apple Podcasts `?i=` links. */
+  /** How many non-blank entries are Apple links without a usable episode title. */
   appleEpisodes: 'all' | 'none' | 'some';
   deferred: string[];
   /** Whether any entry, deferred ones included, has an accepted form. */
@@ -107,7 +118,7 @@ export function invalidEpisodeInputsFailure({
       `${NO_EPISODE_REFERENCE} ${APPLE_EPISODE_PROBLEM}`,
       {
         recovery: {
-          hint: `${APPLE_EPISODE_HINT} Or copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.`,
+          hint: `${APPLE_EPISODE_HINT} Or copy the episode value from a podcast_list_episodes row, or send a pod.link, episodes.fm or title-bearing Apple Podcasts episode link.`,
         },
       },
     ];
@@ -127,7 +138,7 @@ export function invalidEpisodeInputFailure({
     ];
   }
   return [
-    `episode is not a {feed_id}/{guid} value or a pod.link or episodes.fm episode link: "${episode}".`,
+    `episode is not a {feed_id}/{guid} value or an episode link from pod.link, episodes.fm or Apple Podcasts (?i= with an episode title): "${episode}".`,
   ];
 }
 
@@ -139,7 +150,7 @@ export type AnsweredEpisode<Answer> = {
   input?: string;
 } & (
   | { answer: Answer; feed: FeedReference }
-  | { guidance: string; miss: 'invalid_reference' | 'not_in_catalog' }
+  | { guidance: string; miss: 'invalid_reference' | 'not_in_catalog'; replaced_by?: number }
 );
 
 function resolvedEpisodeId(answer: object): string | undefined {
@@ -158,7 +169,7 @@ function resolvedEpisodeId(answer: object): string | undefined {
 
 /**
  * Finds the feed of every entry in the catalog, asks about those that have one, and collapses
- * duplicates across `{feed_id}/{guid}`, base64, and MD5 links after resolution.
+ * duplicates across `{feed_id}/{guid}`, base64, MD5 and Apple title links after resolution.
  * @param ask Answers for each reference it is given, in that order.
  * @returns Deduplicated entries in first-seen order and a notice for shared Apple IDs before deduplication.
  */
@@ -187,29 +198,22 @@ export async function answerEpisodes<Answer extends object>(
   ];
   const { result: lookups, snapshotDate } = await getCatalogService().lookup(catalogRefs, signal);
 
-  const feedsByFeedId = new Map<number, FeedReference>();
-  for (const [index, feedId] of feedIds.entries()) {
+  type Resolution =
+    { feed: FeedReference; count: number | undefined } | ReturnType<typeof missDetails>;
+  const feedsByFeedId = new Map<number, Resolution>();
+  const feedsByAppleId = new Map<number, Resolution>();
+  for (const [index, reference] of catalogRefs.entries()) {
     const lookup = lookups[index];
-    if (lookup?.found) feedsByFeedId.set(feedId, toFeedReference(lookup.show));
-  }
-  const feedsByAppleId = new Map<number, { feed: FeedReference; count: number | undefined }>();
-  for (const [index, appleId] of appleIds.entries()) {
-    const lookup = lookups[feedIds.length + index];
-    if (lookup?.found)
-      feedsByAppleId.set(appleId, {
-        feed: toFeedReference(lookup.show),
-        count: lookup.other_match_count,
-      });
+    const result = lookup?.found
+      ? { feed: toFeedReference(lookup.show), count: lookup.other_match_count }
+      : missDetails(reference, snapshotDate, lookup?.replacement);
+    if (reference.kind === 'feed_id') feedsByFeedId.set(reference.feedId, result);
+    else if (reference.kind === 'apple_id') feedsByAppleId.set(reference.appleId, result);
   }
 
   type Planned =
-    | { feed: FeedReference; knownId?: string; sent: string; kind: 'asked' }
-    | {
-        guidance: string;
-        kind: 'miss';
-        miss: 'invalid_reference' | 'not_in_catalog';
-        sent: string;
-      };
+    | { feed: FeedReference; knownId?: string; sent: string; kind: 'asked'; byTitle?: true }
+    | { kind: 'miss'; entry: Extract<AnsweredEpisode<Answer>, { miss: string }> };
 
   const planned: Planned[] = [];
   const asked: EpisodeReference[] = [];
@@ -219,31 +223,31 @@ export async function answerEpisodes<Answer extends object>(
   for (const { appleEpisode, episode: sent, reference } of inputs) {
     if (!reference) {
       planned.push({
-        guidance: appleEpisode ? APPLE_EPISODE_GUIDANCE : INVALID_EPISODE_GUIDANCE,
         kind: 'miss',
-        miss: 'invalid_reference',
-        sent,
+        entry: {
+          episode: sent,
+          guidance: appleEpisode ? APPLE_EPISODE_GUIDANCE : INVALID_EPISODE_GUIDANCE,
+          miss: 'invalid_reference',
+        },
       });
       continue;
     }
-    const apple =
-      reference.kind === 'feed_guid' ? undefined : feedsByAppleId.get(reference.appleId);
-    if (apple?.count) shared.push({ input: sent, feedId: apple.feed.feedId, count: apple.count });
-    const feed = reference.kind === 'feed_guid' ? feedsByFeedId.get(reference.feedId) : apple?.feed;
-    if (!feed) {
-      const missingRef: ShowReference =
-        reference.kind === 'feed_guid'
-          ? { kind: 'feed_id', feedId: reference.feedId }
-          : { kind: 'apple_id', appleId: reference.appleId };
-      planned.push({
-        guidance: missGuidance(missingRef, snapshotDate),
-        kind: 'miss',
-        miss: 'not_in_catalog',
-        sent,
-      });
+    const result =
+      reference.kind === 'feed_guid'
+        ? feedsByFeedId.get(reference.feedId)
+        : feedsByAppleId.get(reference.appleId);
+    if (!result) throw new Error('The catalog left a feed without an answer.');
+    if (!('feed' in result)) {
+      planned.push({ kind: 'miss', entry: { ...result, episode: sent, miss: 'not_in_catalog' } });
       continue;
     }
-    if (reference.kind === 'share_md5') {
+    const { feed, count } = result;
+    if (reference.kind !== 'feed_guid' && count)
+      shared.push({ input: sent, feedId: feed.feedId, count });
+    if (reference.kind === 'apple_episode') {
+      asked.push({ feed, appleTitle: reference.appleTitle });
+      planned.push({ feed, kind: 'asked', sent, byTitle: true });
+    } else if (reference.kind === 'share_md5') {
       const key = `md5:${feed.feedId}/${reference.md5}`;
       if (seenBeforeFeed.has(key)) continue;
       seenBeforeFeed.add(key);
@@ -264,11 +268,12 @@ export async function answerEpisodes<Answer extends object>(
 
   const answers = (await ask(asked)).values();
   const seenCanonical = new Set<string>();
+  const inferred = new Set<string>();
   const entries: AnsweredEpisode<Answer>[] = [];
 
   for (const item of planned) {
     if (item.kind === 'miss') {
-      entries.push({ episode: item.sent, guidance: item.guidance, miss: item.miss });
+      entries.push(item.entry);
       continue;
     }
     const { value: answer } = answers.next();
@@ -277,6 +282,7 @@ export async function answerEpisodes<Answer extends object>(
     const id = resolvedId ?? item.knownId;
     const episode = id !== undefined ? `${item.feed.feedId}/${id}` : item.sent;
     if (id !== undefined) {
+      if (item.byTitle) inferred.add(episode);
       if (seenCanonical.has(episode)) continue;
       seenCanonical.add(episode);
     }
@@ -287,7 +293,15 @@ export async function answerEpisodes<Answer extends object>(
       ...(episode !== item.sent && { input: item.sent }),
     });
   }
-  return { entries, sharedNotice: sharedIdentifierNotice(shared) };
+  return {
+    entries,
+    sharedNotice: joinNotices([
+      sharedIdentifierNotice(shared),
+      inferred.size
+        ? `Apple Podcasts links matched by title: ${[...inferred].join(', ')}. The feed cannot confirm Apple’s episode number.`
+        : undefined,
+    ]),
+  };
 }
 
 /** Single-episode wrapper around {@link answerEpisodes} for tools that read one episode. */

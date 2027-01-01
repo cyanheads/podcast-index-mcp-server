@@ -91,9 +91,9 @@ function address(line: Line, label: string, from: 'images' | 'links'): string | 
 function readShow(title: Line, reader: Reader): Fields {
   const [facts, ratings, ids, links, artwork, ...more] = reader.lines();
   if (!links || !artwork || !ids) throw new Error(`A show with too few lines: ${title.text}`);
-  const { author, episodes, newest, oldest, asOf, added } = read(
+  const { author, episodes, newest, duration, oldest, asOf, added } = read(
     facts,
-    /^Feed ID \d+ \| By (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given), oldest (?<oldest>\S+|not given), as of (?<asOf>\S+|not given) \| Added (?<added>\S+|not given)$/,
+    /^Feed ID \d+ \| By (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given)(?: \((?<duration>\d+) s\))?, oldest (?<oldest>\S+|not given), as of (?<asOf>\S+|not given) \| Added (?<added>\S+|not given)$/,
   );
   const { popularity, recommended, explicit, language, categories } = read(
     ratings,
@@ -128,6 +128,7 @@ function readShow(title: Line, reader: Reader): Fields {
     explicit: explicit === 'yes',
     episode_count: number(episodes),
     newest_episode: unlessNotGiven(newest),
+    newest_duration_s: number(duration),
     oldest_episode: unlessNotGiven(oldest),
     episodes_as_of: unlessNotGiven(asOf),
     added: unlessNotGiven(added),
@@ -187,7 +188,7 @@ export function readLookups(blocks: readonly Block[]): Fields {
   const { count, fields } = readTop(reader);
   const results: Fields[] = [];
   for (let input = reader.heading(2); input; input = reader.heading(2)) {
-    const [state, guidance] = reader.lines();
+    const [state, guidance, replacement] = reader.lines();
     const { found, by } = read(state, /^Found: (?<found>yes|no)(?:, by (?<by>\w+))?$/);
     const title = reader.heading(3);
     const show = title && readShow(title, reader);
@@ -198,20 +199,22 @@ export function readLookups(blocks: readonly Block[]): Fields {
       found: found === 'yes',
       matched_by: by,
       guidance: guidance?.text,
+      replaced_by: number(replacement?.codes[0]),
       show,
       ...(others && {
         other_match_count: number(others.count),
         next_other_offset: number(others.next),
         other_matches: reader.items().map((line) => {
-          const { author, newest, asOf } = read(
+          const { author, newest, duration, asOf } = read(
             line,
-            /\(feed \d+\) by (?<author>.*) \| newest (?<newest>\S+|not given), as of (?<asOf>\S+|not given)$/,
+            /\(feed \d+\) by (?<author>.*) \| newest (?<newest>\S+|not given)(?: \((?<duration>\d+) s\))?, as of (?<asOf>\S+|not given)$/,
           );
           return {
             feed_id: number(line.codes[0]),
             title: given(line.bold[0]),
             author: given(author),
             newest_episode: unlessNotGiven(newest),
+            newest_duration_s: number(duration),
             episodes_as_of: unlessNotGiven(asOf),
           };
         }),
@@ -225,9 +228,9 @@ export function readLookups(blocks: readonly Block[]): Fields {
 /** A connected show, and what its list adds after the categories. */
 function readRelatedShow(line: Line): { details: string; show: Fields } {
   const [title = ''] = line.bold;
-  const { author, episodes, newest, asOf, popularity, recommended, ...rest } = read(
+  const { author, episodes, newest, duration, asOf, popularity, recommended, ...rest } = read(
     { ...line, text: line.text.slice(title.length) },
-    /^ \(feed \d+\) by (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given), as of (?<asOf>\S+|not given) \| Popularity tier (?<popularity>\d+) \| Recommended by (?<recommended>[\d,]+) \| Language: (?<language>.*) \| Categories: (?<categories>.*?)(?: \| (?<details>(?:Shared recommenders|Added) .*))?$/,
+    /^ \(feed \d+\) by (?<author>.*) \| (?<episodes>[\d,]+) episodes?, newest (?<newest>\S+|not given)(?: \((?<duration>\d+) s\))?, as of (?<asOf>\S+|not given) \| Popularity tier (?<popularity>\d+) \| Recommended by (?<recommended>[\d,]+) \| Language: (?<language>.*) \| Categories: (?<categories>.*?)(?: \| (?<details>(?:Shared recommenders|Added) .*))?$/,
   );
   return {
     details: rest.details ?? '',
@@ -239,6 +242,7 @@ function readRelatedShow(line: Line): { details: string; show: Fields } {
       categories: listed(rest.categories),
       episode_count: number(episodes),
       newest_episode: unlessNotGiven(newest),
+      newest_duration_s: number(duration),
       episodes_as_of: unlessNotGiven(asOf),
       popularity: number(popularity),
       recommended_by: number(recommended),
@@ -293,10 +297,15 @@ export function readRelated(blocks: readonly Block[]): Fields {
   const also = list(2, 'Also recommended by the same podcasters', readAlsoRecommended);
   const inputs: Fields[] = [];
   for (let input = reader.heading(2); input; input = reader.heading(2)) {
-    const [state, about] = reader.lines();
+    const [state, about, replacement] = reader.lines();
     const found = read(state, /^Found: (?<found>yes|no)$/).found === 'yes';
     if (!found) {
-      inputs.push({ input: input.codes[0], found, guidance: about?.text });
+      inputs.push({
+        input: input.codes[0],
+        found,
+        guidance: about?.text,
+        replaced_by: number(replacement?.codes[0]),
+      });
       continue;
     }
     const { added, language, categories } = read(

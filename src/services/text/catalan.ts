@@ -4,6 +4,7 @@
  * @module services/text/catalan
  */
 import { type FoldedText, foldText, nameSpellings } from './normalize.js';
+import { alternateText, nameAlternatives } from './spellings.js';
 
 /**
  * Some publishers type a period instead of a middle dot. Leave periods alone in a query.
@@ -18,14 +19,20 @@ export function joinCatalan(text: string, source: 'query' | 'publisher' = 'publi
 }
 
 /** Folded text with both readings available to the matcher. */
-export type SearchText = FoldedText & { joined?: FoldedText };
+export type SearchText = FoldedText & { joined?: FoldedText; alternate?: FoldedText };
 
 /** Name spellings and passage pairs need no source offsets. */
-export type SearchFieldText = { text: string; joined?: { text: string } };
+export type SearchFieldText = {
+  text: string;
+  joined?: { text: string };
+  alternate?: { text: string };
+};
 
 /** Notes, descriptions and speech never get the other spellings reserved for names. */
 export function searchText(raw: string): SearchText {
   const text: SearchText = foldText(raw);
+  const alternate = alternateText(text.text);
+  if (alternate) text.alternate = { text: alternate, offsetOf: text.offsetOf };
   const joined = joinCatalan(raw);
   if (joined !== raw) text.joined = foldText(joined);
   return text;
@@ -36,5 +43,6 @@ export function searchNames(name: string, language?: string | null) {
   const joined = joinCatalan(name);
   const spellings = nameSpellings(name, language);
   if (joined !== name) spellings.push(...nameSpellings(joined, language));
+  spellings.push(...nameAlternatives(name, spellings));
   return spellings.map((spelling) => ({ text: ` ${spelling} ` }));
 }

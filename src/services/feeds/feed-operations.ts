@@ -7,6 +7,7 @@
  */
 
 import type { ParsedQuery } from '@/services/text/query-parser.js';
+import type { AppleTitle } from './apple-title.js';
 import {
   type Audio,
   type Chapter,
@@ -17,6 +18,7 @@ import {
   type Funding,
   type License,
   type Location,
+  type ParsedFeed,
   type Soundbite,
   type Trailer,
   type TranscriptFailureReason,
@@ -40,10 +42,12 @@ export interface FeedReference {
 /**
  * An episode to read: exact GUID (`id`, whose whitespace is collapsed on lookup), or lowercase
  * hex MD5 of the GUID (`md5`, with an optional base64-decoded `fallbackId` tried only if MD5
- * misses across all read pages).
+ * misses across all read pages), or a title that must be unique across the feed.
  */
 export type EpisodeReference =
-  { feed: FeedReference; id: string } | { fallbackId?: string; feed: FeedReference; md5: string };
+  | { feed: FeedReference; id: string }
+  | { feed: FeedReference; appleTitle: AppleTitle }
+  | { fallbackId?: string; feed: FeedReference; md5: string };
 
 // How a feed was read
 
@@ -89,6 +93,7 @@ export type MatchField = (typeof MATCH_FIELDS)[number];
 /** Which episodes to list. An absent filter lets every episode through. */
 export interface EpisodeFilter {
   hasTranscript?: boolean;
+  number?: number;
   query?: ParsedQuery;
   season?: number;
   /** Inclusive. With either bound set, undated episodes are left out. */
@@ -110,6 +115,7 @@ export interface EpisodeListRequest extends EpisodeFilter {
 
 /** What a list row and a whole episode have in common. */
 export interface EpisodeSummary {
+  aiContent?: boolean;
   durationS?: number;
   /** Absent when not declared. */
   explicit?: boolean;
@@ -133,6 +139,8 @@ export interface EpisodeSummary {
 }
 
 export interface ListedEpisode extends EpisodeSummary {
+  /** A title or credit matched through a spelling introduced by the search index. */
+  alternateName?: true;
   /** Up to 240 characters of the notes on one line, around the first match when there is one. */
   excerpt?: string;
   /** Set when a term of the query, not only an exclusion, was found. */
@@ -148,6 +156,7 @@ export type PageStop = 'enough' | 'limit' | 'retry';
 export interface FeedCounts {
   episodesInFeed: number;
   episodesWithChapters: number;
+  episodesWithNumber: number;
   episodesWithTranscript: number;
   /** Set when the feed links further pages that were not read in this call. */
   hasMorePages?: true;
@@ -183,6 +192,8 @@ export interface EpisodeListing {
 /** An episode there is nothing to say about: its feed no longer lists it, or could not be read. */
 export type EpisodeMiss =
   | {
+      /** Present for an unresolved Apple title. A partial walk cannot establish uniqueness. */
+      candidates?: Pick<EpisodeSummary, 'id' | 'publishedMs'>[];
       episodesInFeed: number;
       feed: FeedCopy;
       /** Set when the feed links further pages that were not read in this call. */
@@ -227,7 +238,7 @@ export type EpisodeLookup =
 // podcast_get_shows with feed_details
 
 /** What a show's own feed says about the show. */
-export interface FeedDetails {
+export interface FeedDetails extends Pick<ParsedFeed, 'aiContent' | 'description' | 'showType'> {
   episodesInFeed: number;
   funding: Funding[];
   /** Set when page 1 links further pages with `rel="next"`, which `feed_details` does not read. */
@@ -265,7 +276,7 @@ export interface FailedTranscript {
 }
 
 /** What is known of a listed episode before any transcript file is opened. */
-interface TranscriptHeading {
+interface TranscriptHeading extends Pick<EpisodeSummary, 'pageUrl' | 'publishedMs'> {
   /** The languages its transcripts are in, each once, as lowercase tags. One that declares none is in the show's. */
   availableLanguages: string[];
   /** The episode's canonical GUID as listed in the feed. */

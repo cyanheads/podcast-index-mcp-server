@@ -10,6 +10,14 @@ import { readShowInputs, showsSchema } from '@/mcp-server/tools/show-input.js';
 const inputsOf = ({ taken }: ReturnType<typeof readShowInputs>) => taken.map(({ input }) => input);
 
 describe('readShowInputs', () => {
+  it('does not merge distinct space runs in feed URLs', () => {
+    const urls = ['https://a.org/a b', 'https://a.org/a  b'];
+    expect(inputsOf(readShowInputs(urls, 2))).toEqual(urls);
+  });
+  it('retains distinct escaped addresses', () => {
+    const urls = ['https://a.org/a%20b', 'https://a.org/a%20%20b'];
+    expect(inputsOf(readShowInputs(urls, 2))).toEqual(urls);
+  });
   it('takes the first entries and defers the rest, in order and as they were sent', () => {
     const read = readShowInputs(['5', '3', 'https://a.example.com/x', '4', '1'], 3);
     expect(read).toEqual({

@@ -37,6 +37,7 @@ const episode = fc.record(
       .integer({ min: Date.UTC(1999, 0), max: Date.UTC(2040, 0) })
       .map((ms) => ms - (ms % 1_000)),
     explicit: fc.boolean(),
+    aiContent: fc.boolean(),
     people: fc.array(fc.record({ name: words, role: fc.constantFrom('host', 'guest') }), {
       maxLength: 3,
     }),
@@ -57,6 +58,8 @@ it('an episode says the same whatever the escaping, spacing and order of its ele
           said.durationS && `<itunes:duration>${said.durationS}</itunes:duration>`,
           said.publishedMs && `<pubDate>${new Date(said.publishedMs).toUTCString()}</pubDate>`,
           said.explicit !== undefined && `<itunes:explicit>${said.explicit}</itunes:explicit>`,
+          said.aiContent !== undefined &&
+            `<podcast:txt purpose="ai-content">${write(String(said.aiContent))}</podcast:txt>`,
           ...people.map(
             ({ name, role }) => `<podcast:person role="${role}">${write(name)}</podcast:person>`,
           ),
@@ -98,6 +101,7 @@ it('IDs are unique, and a copy added at the top changes none below it', async ()
 
 /** Elements that carry a contact detail, whole, so that the detail is never loose text. */
 const CONTACTS = [
+  '<podcast:txt purpose="verify">LEAKED</podcast:txt>',
   '<itunes:owner><itunes:name>LEAKED</itunes:name><itunes:email>LEAKED</itunes:email></itunes:owner>',
   '<itunes:email>LEAKED</itunes:email>',
   '<managingEditor>LEAKED</managingEditor>',

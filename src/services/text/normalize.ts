@@ -50,8 +50,10 @@ const LONG_MARKS = new RegExp(
 /** ™ and ℠, whose compatibility forms are letters: `Podcast™` would become the word `podcasttm`. */
 const TRADEMARKS = /[\u{2120}\u{2122}]/gu;
 
-/** The characters a token is made of, the same set `schema.ts` gives FTS5. */
-const WORD_CHARACTERS = String.raw`\p{L}\p{N}\p{Mn}\p{Mc}`;
+/** FTS5 treats private-use characters as token characters. Keep C++ distinct even from “cplusplus”. */
+const PLUS_PLUS = '\uE001';
+const SHARP = '\uE002';
+const WORD_CHARACTERS = String.raw`\p{L}\p{N}\p{Mn}\p{Mc}${PLUS_PLUS}${SHARP}`;
 const SEPARATORS = new RegExp(`[^${WORD_CHARACTERS}]+`, 'gu');
 const ASCII_SEPARATORS = /[^a-z0-9]+/g;
 const TOKEN = new RegExp(`[${WORD_CHARACTERS}]+`, 'gu');
@@ -74,6 +76,12 @@ const APOSTROPHE_LETTERS = '\u{2b9}\u{2bb}\u{2bc}\u{2be}\u{2bf}';
 
 /** What publishers write for an apostrophe: quotes, accents and primes, and those letters. */
 const APOSTROPHE = String.raw`['\u{60}\u{b4}${APOSTROPHE_LETTERS}\u{5f3}\u{2018}\u{2019}\u{2032}\u{ff07}]`;
+
+const SYMBOL = new RegExp(
+  String.raw`(?<![\p{L}\p{N}\p{M}]|${APOSTROPHE})(\p{Script=Latin})(\+\+(?!\+)|[#♯](?![#♯]|[!@$%^&*]*[\p{L}\p{N}\p{M}]))`,
+  'gu',
+);
+const NEEDS_FOLD = /\P{ASCII}|#|\+\+/u;
 
 /**
  * The start of `l'air`, `c'est` or `qu'il`, before a vowel or h. Joined, these would make other
@@ -122,6 +130,10 @@ function fold(text: string): string {
     .toLowerCase()
     .replaceAll('ς', 'σ')
     .normalize('NFC')
+    .replace(
+      SYMBOL,
+      (_, letter: string, suffix: string) => `${letter}${suffix === '++' ? PLUS_PLUS : SHARP} `,
+    )
     .replaceAll('ё', 'е')
     .replace(OPTIONAL_MARKS, '')
     .normalize('NFD')
@@ -139,7 +151,7 @@ function fold(text: string): string {
  * than its character table, 🎙 among them, for letters. ASCII text it reads the same way.
  */
 export function normalizeText(text: string): string {
-  return NON_ASCII.test(text) ? fold(text) : text;
+  return NEEDS_FOLD.test(text) ? fold(text) : text;
 }
 
 /** Text folded for in-memory matching. */
@@ -152,7 +164,7 @@ export interface FoldedText {
 
 /** Folds text for {@link matchesText}-style matching. Linear in the text. */
 export function foldText(original: string): FoldedText {
-  const tokens = NON_ASCII.test(original)
+  const tokens = NEEDS_FOLD.test(original)
     ? fold(original).replace(SPACES, ' ')
     : original.toLowerCase().replace(ASCII_SEPARATORS, ' ');
   const trimmed = tokens.trim();
@@ -334,7 +346,7 @@ export function isSearchable(text: string): boolean {
 
 /** A folded term as a person would write it: characters of unspaced scripts rejoined. */
 export function displayTerm(term: string): string {
-  return term.replace(GAP_BETWEEN_UNSPACED, '');
+  return term.replace(GAP_BETWEEN_UNSPACED, '').replaceAll(PLUS_PLUS, '++').replaceAll(SHARP, '#');
 }
 
 /** Collapses every run of whitespace and control characters to one space, for values shown on one line. */

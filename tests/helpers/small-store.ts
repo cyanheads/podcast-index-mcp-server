@@ -13,6 +13,7 @@ import {
   readRecommendations,
 } from '@/services/catalog/build/load.js';
 import { publishStore } from '@/services/catalog/build/publish.js';
+import { readReplacements } from '@/services/catalog/build/read-replacements.js';
 import { openSqlite } from '@/services/catalog/sqlite.js';
 import { findReadyStore, type ReadyStore, storePaths } from '@/services/catalog/store-files.js';
 import {
@@ -27,6 +28,7 @@ import {
 
 export interface SmallStoreOptions {
   builtAt?: Date;
+  deadFeeds?: string;
   /** Rows of the lookalike file. */
   lookalikes?: readonly SourceLookalike[];
   recommendations?: readonly SourceRecommendation[];
@@ -46,6 +48,7 @@ export async function buildStore(
   storePath: string,
   {
     lookalikes,
+    deadFeeds = '9000000,\n',
     recommendations,
     shows = SOURCE_SHOWS,
     snapshotDate = SNAPSHOT_DATE,
@@ -64,7 +67,10 @@ export async function buildStore(
     writeFileSync(recommendationsPath, recommendationsJson(recommendations));
     const lookalikesPath = join(sourceDir, 'lookalikes.csv');
     writeFileSync(lookalikesPath, lookalikesCsv(lookalikes));
+    const deadPath = join(sourceDir, 'podcastindex_dead_feeds.csv');
+    writeFileSync(deadPath, deadFeeds);
     const loaded = loadStore({
+      replacements: await readReplacements(deadPath),
       lookalikes: await readLookalikes(lookalikesPath, report),
       recommendations: await readRecommendations(recommendationsPath),
       report,

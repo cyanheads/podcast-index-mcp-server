@@ -52,10 +52,11 @@ export interface CatalogRequest {
 export class CatalogHost {
   /** How the next downloads of the archive go, first one first. `whole` once they are used up. */
   readonly answers: ArchiveAnswer[] = [];
-  /** The two daily files by path. A `Response` factory is called for each request. */
+  /** Daily files by path. A `Response` factory is called for each request. */
   readonly files = new Map<string, string | (() => Response)>([
     ['/recommendations.json', recommendationsJson()],
     ['/lookalike_feeds_all.csv', lookalikesCsv()],
+    ['/podcastindex_dead_feeds.csv', '5296965,101\n42,\n'],
   ]);
   /** Statuses the next `HEAD` requests fail with. */
   readonly headFailures: number[] = [];

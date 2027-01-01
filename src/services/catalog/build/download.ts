@@ -1,6 +1,6 @@
 /**
  * @fileoverview Fetches Podcast Index's public files into `build/`: the weekly archive,
- * which resumes where an earlier run stopped, and two small daily files, which do not.
+ * which resumes where an earlier run stopped, and the small daily files, which do not.
  * @module services/catalog/build/download
  */
 
@@ -266,7 +266,7 @@ export async function downloadArchive(
  */
 export async function downloadDailyFile(
   { buildDir, fetch, report }: DownloadContext,
-  name: 'recommendations.json' | 'lookalike_feeds_all.csv',
+  name: 'recommendations.json' | 'lookalike_feeds_all.csv' | 'podcastindex_dead_feeds.csv',
 ): Promise<string> {
   const path = join(buildDir, name);
   report(`Downloading ${name}.`);

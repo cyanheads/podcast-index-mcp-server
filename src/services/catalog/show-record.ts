@@ -22,6 +22,7 @@ export interface Show {
   feed_url: string;
   image_url?: string | undefined;
   language?: string | undefined;
+  newest_duration_s?: number | undefined;
   newest_episode?: string | undefined;
   oldest_episode?: string | undefined;
   podcast_guid?: string | undefined;
@@ -42,6 +43,7 @@ export type RelatedShow = Pick<
   | 'feed_id'
   | 'language'
   | 'newest_episode'
+  | 'newest_duration_s'
   | 'popularity'
   | 'recommended_by'
   | 'title'
@@ -54,6 +56,7 @@ export interface ShowRow {
   author: string | null;
   categories: string | null;
   description: string | null;
+  duration_s: number | null;
   episodes: number;
   explicit: number;
   feed_id: number;
@@ -80,6 +83,7 @@ export type RelatedRow = Pick<
   | 'feed_id'
   | 'language'
   | 'newest'
+  | 'duration_s'
   | 'popularity'
   | 'pos'
   | 'recommended_by'
@@ -87,7 +91,7 @@ export type RelatedRow = Pick<
 >;
 
 export const RELATED_COLUMNS =
-  's.pos, s.feed_id, s.title, s.author, s.language, s.categories, f.episodes, f.newest, f.as_of, f.added, f.popularity, f.recommended_by';
+  's.pos, s.feed_id, s.title, s.author, s.language, s.categories, f.episodes, f.newest, f.duration_s, f.as_of, f.added, f.popularity, f.recommended_by';
 export const SHOW_COLUMNS = `${RELATED_COLUMNS}, s.description, s.website, s.feed_url, s.image_url, s.guid, s.apple_id, f.oldest, f.explicit`;
 
 /** What is present, with the columns that are NULL left out. */
@@ -114,6 +118,7 @@ export function toRelatedShow(row: RelatedRow): RelatedShow {
     episode_count: row.episodes,
     ...present({
       newest_episode: dayOrNull(row.newest),
+      newest_duration_s: row.duration_s,
       episodes_as_of: dayOrNull(row.as_of),
     }),
     popularity: row.popularity,
@@ -145,6 +150,7 @@ export function toShow(row: ShowRow, copyOf: Show['copy_of']): Show {
     episode_count: row.episodes,
     ...present({
       newest_episode: dayOrNull(row.newest),
+      newest_duration_s: row.duration_s,
       oldest_episode: dayOrNull(row.oldest),
       episodes_as_of: dayOrNull(row.as_of),
       added: dayOrNull(row.added),

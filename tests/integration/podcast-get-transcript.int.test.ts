@@ -216,6 +216,7 @@ describe('an episode without a transcript to read', () => {
     expect(silent.rest).toEqual({
       ...nothing,
       episode: '7001/silent',
+      published: '2024-01-10T12:00:00Z',
       show_title: 'Hive Hour',
       title: 'Silent',
     });
@@ -534,6 +535,7 @@ it('takes no contact of an owner or author from a feed', async () => {
 
 it('publishes whole numbers as plain integers', () => {
   expect(numbersIn(podcastGetTranscript.output)).toEqual({
+    replaced_by: { type: 'integer', minimum: 1 },
     ...plainIntegers(
       'failed_formats.http_status',
       'passages.index',

@@ -51,6 +51,44 @@ type Input = Parameters<typeof runTool<typeof podcastSearchShows>>[1];
 const search = (input: Input) => runTool(podcastSearchShows, input);
 const idsOf = (found: { feed_id: number }[]) => found.map((show) => show.feed_id);
 
+it('identifies spelling and spacing changes on both surfaces and preserves the caller’s symbols', async () => {
+  fakeDeadlines();
+  await serveCatalog({
+    shows: ['C++', 'C#', 'ecommerce', 'Spider-Man', 'أحمد', 'Radiolab', 'Radio Lab'].map(
+      (title, i) => sourceShow({ id: i + 1, title }),
+    ),
+  });
+  for (const [query, ids, notice] of [
+    ['C++', [1], undefined],
+    ['C#', [2], undefined],
+    ['e-commerce', [3], 'ecommerce'],
+    ['spiderman', [4], 'joined spellings'],
+    ['احمد', [5], 'keyboard'],
+    ['radio lab', [7, 6], 'Radiolab (6)'],
+    ['"radio lab"', [7], undefined],
+    ['"احمد"', [], 'احمد'],
+  ] as const) {
+    const result = await search({ query });
+    expect(idsOf(result.structured.shows), query).toEqual(ids);
+    if (notice) expect(result.structured.notice).toContain(notice);
+    expect(readSearch(blocksOf(result))).toEqual(result.structured);
+  }
+  const miss = await search({ query: 'C++ -C++' });
+  expect(miss.structured.no_match?.without_filter).toContainEqual({ filter: '-C++', matches: 1 });
+  expect(readSearch(blocksOf(miss))).toEqual(miss.structured);
+  const mixed = await search({ query: 'Ｃ＃ -C♯' });
+  expect(mixed.structured.no_match).toEqual({
+    words: [{ word: 'Ｃ＃', matches: 1 }],
+    without_filter: [{ filter: '-C♯', matches: 1 }],
+  });
+  expect(readSearch(blocksOf(mixed))).toEqual(mixed.structured);
+  const excluded = await search({ query: 'spider -spiderman' });
+  expect(excluded.structured.total).toBe(0);
+  expect(excluded.structured.notice).toContain('joined spellings');
+  expect(readSearch(blocksOf(excluded))).toEqual(excluded.structured);
+  expect((await search({ query: 'spider -"spiderman"' })).structured.total).toBe(1);
+});
+
 it('widens the whole query with filters retained', async () => {
   await serveCatalog({
     shows: [
@@ -610,6 +648,7 @@ it('publishes whole numbers as plain integers, without the range of a double', (
     'shows.copy_of.confidence': { type: 'number' },
     'shows.copy_of.feed_id': { type: 'integer' },
     'shows.episode_count': { type: 'integer' },
+    'shows.newest_duration_s': { type: 'integer' },
     'shows.feed_id': { type: 'integer' },
     'shows.popularity': { type: 'integer' },
     'shows.recommended_by': { type: 'integer' },
@@ -874,6 +913,7 @@ describe('over the made-up shows', () => {
       expect(reasonsOf(podcastSearchShows)).toEqual([
         'catalog_not_ready',
         'invalid_date',
+        'invalid_length',
         'invalid_query',
         'search_timed_out',
         'unknown_filter_value',

@@ -27,7 +27,7 @@ const IDENTIFIERS = [
     form: 'Feed ID',
     example: '920666',
     notes:
-      'Podcast Index’s own number for a feed, below 70,000,000. Every result carries it as feed_id.',
+      'Podcast Index’s own number for a feed, below 70,000,000. Show records carry it as feed_id. A miss can suggest a replacement in replaced_by.',
   },
   {
     form: 'Podcast GUID',
@@ -39,13 +39,13 @@ const IDENTIFIERS = [
     form: 'Feed URL',
     example: 'https://feeds.podcastindex.org/pc20.xml',
     notes:
-      'The feed’s current or first address. The scheme, the case of the host, a trailing slash and a fragment make no difference; the host, path and query string must match. An address not found with its query string is looked up without it. The catalog holds no Spotify, YouTube or Amazon Music IDs: find those shows by title with podcast_search_shows.',
+      'The feed’s current or first address. The scheme, the case of the host, a trailing slash and a fragment make no difference; the host, path and query string must match. Spaces and non-ASCII characters may be percent-encoded. An address not found with its query string is looked up without it. The catalog holds no Spotify, YouTube or Amazon Music IDs: find those shows by title with podcast_search_shows.',
   },
   {
     form: 'Apple Podcasts ID or link',
     example: 'https://podcasts.apple.com/podcast/id1584274529',
     notes:
-      'Also id1584274529, or the number alone: 70,000,000 and up is read as an Apple ID. Episode links carrying ?i= name only the show here because podcast feeds do not carry Apple’s episode numbers; find the episode by title with podcast_list_episodes.',
+      'Also id1584274529, or the number alone: 70,000,000 and up is read as an Apple ID. Show tools read the show from a ?i= episode link. For the episode, try the link in podcast_get_episodes or search by title with podcast_list_episodes.',
   },
   {
     form: 'Share link with an Apple ID',
@@ -61,7 +61,7 @@ const IDENTIFIERS = [
     form: 'Episode',
     example: '920666/PC2068',
     notes:
-      'A feed ID, a slash, and the GUID the feed gives the episode (from the episode value of a podcast_list_episodes row), or a pod.link/{apple_id}/episode/{token} or episodes.fm/{apple_id}/episode/{token} link (base64 GUID or 32-hex MD5). Accepted by podcast_get_episodes, podcast_search_transcripts and podcast_get_transcript; Apple Podcasts ?i= links are not, because feeds do not carry Apple’s episode numbers.',
+      'A feed ID, a slash, and the GUID the feed gives the episode (from the episode value of a podcast_list_episodes row), or a pod.link/{apple_id}/episode/{token} or episodes.fm/{apple_id}/episode/{token} link (base64 GUID or 32-hex MD5). Accepted by podcast_get_episodes, podcast_search_transcripts and podcast_get_transcript. Those tools also try Apple Podcasts ?i= links by matching the title in the path to one episode in the feed. They cannot check Apple’s episode number.',
   },
 ];
 

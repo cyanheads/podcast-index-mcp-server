@@ -52,7 +52,7 @@ const forms: [AnyToolDefinition, Record<string, unknown>, string[]][] = [
   [
     podcastListEpisodes,
     { shows },
-    ['season', 'type', 'has_transcript', 'order', 'limit', 'offset', 'full_count'],
+    ['season', 'number', 'type', 'has_transcript', 'order', 'limit', 'offset', 'full_count'],
   ],
   [podcastGetEpisodes, { episodes: [episode] }, ['include_chapters']],
   [
@@ -81,6 +81,8 @@ for (const [tool, input, fields] of forms) {
 it('still rejects blank required and invalid nonblank choices', async () => {
   const invalid: [AnyToolDefinition, Record<string, unknown>][] = [
     [podcastListReference, { topic: '' }],
+    [podcastListEpisodes, { shows, number: -1 }],
+    [podcastListEpisodes, { shows, number: 'abc' }],
     [podcastSearchShows, { sort: 'random' }],
     [podcastSearchTranscripts, { episodes: [episode], query: 'bees', match_offset: -1 }],
     [podcastSearchTranscripts, { episodes: [episode], query: 'bees', match_offset: 0.5 }],

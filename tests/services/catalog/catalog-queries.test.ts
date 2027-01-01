@@ -45,6 +45,42 @@ beforeAll(async () => {
 const idsOf = (shows: readonly { feed_id: number }[]) => shows.map((show) => show.feed_id);
 
 describe('a query', () => {
+  it('distinguishes language symbols in titles, phrases and exclusion labels', async () => {
+    const db = await openCatalog(onTestFinished, {
+      shows: ['C', 'C++', 'C#', 'F♯', 'Modern C++20', 'cplusplus', 'csharp'].map((title, i) =>
+        sourceShow({ id: i + 1, title }),
+      ),
+    });
+    expect(db.searchIds({ query: 'C++' })).toEqual([2, 5]);
+    expect(db.model.search({ terms: { all: [['c++']], title: 'c++' } })).toEqual([2, 5]);
+    expect(db.searchIds({ query: '"C#"' })).toEqual([3]);
+    expect(db.searchIds({ query: '"Modern C++20"' })).toEqual([5]);
+    expect(db.searchIds({ query: 'f#' })).toEqual([4]);
+    expect(db.searchIds({ query: 'c' })).toEqual([1]);
+    const miss = db.search({ query: 'C++ -C++' }).no_match;
+    expect(miss?.words).toEqual([{ word: 'C++', matches: 2 }]);
+    expect(miss?.without_filter).toEqual([{ filter: '-C++', matches: 2 }]);
+  });
+  it('matches title and author punctuation, never joins ordinary words or description punctuation', async () => {
+    const db = await openCatalog(onTestFinished, {
+      shows: [
+        sourceShow({ id: 1, title: 'Spider-Man', itunesAuthor: 'Joe, Ph.D.' }),
+        sourceShow({ id: 2, title: 'Spider Man fan', description: 'Spider-Man' }),
+        sourceShow({ id: 3, title: 'Podcast', description: 'كتاب', itunesAuthor: 'U.S.A.' }),
+        sourceShow({ id: 4, title: 'رحمه الله' }),
+        sourceShow({ id: 5, title: 'اب' }),
+      ],
+    });
+    expect(db.searchIds({ query: 'spiderman' })).toEqual([1]);
+    expect(db.searchIds({ query: 'phd', searchIn: 'author' })).toEqual([1]);
+    expect(db.searchIds({ query: 'us', searchIn: 'author' })).toEqual([]);
+    expect(db.searchIds({ query: 'کتاب' })).toEqual([3]);
+    expect(db.searchIds({ query: 'رحمة OR آب' })).toEqual([]);
+    expect(db.search({ query: 'spiderman e-commerce' }).no_match?.words).toEqual([
+      { word: 'spiderman', matches: 1 },
+      { word: 'e-commerce', matches: 0 },
+    ]);
+  });
   it('widens exclusions as well as words and applies title readings in all fields', async () => {
     const db = await openCatalog(onTestFinished, {
       shows: [

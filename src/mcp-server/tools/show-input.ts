@@ -10,6 +10,7 @@ import {
   parseShowReference,
   type ShowReference,
 } from '@/services/catalog/show-reference.js';
+import { appleTitle } from '@/services/feeds/apple-title.js';
 import { collapseWhitespace } from '@/services/text/normalize.js';
 import { joinNotices } from './show-output.js';
 
@@ -47,10 +48,22 @@ export interface ShowInputs {
 }
 
 export function readShowInputs(shows: readonly string[], maximum: number): ShowInputs {
-  const inputs = [...new Set(shows.map(collapseWhitespace))].filter(Boolean).map((input) => ({
-    input,
-    reference: parseShowReference(input),
-  }));
+  const inputs = [
+    ...new Set(
+      shows.map((show) => {
+        const trimmed = show.trim();
+        // A space in the path or query of a feed URL is data, even next to another space.
+        return /^https?:\/\//i.test(trimmed) && !/\p{Cc}|\p{Zl}|\p{Zp}/u.test(trimmed)
+          ? trimmed
+          : collapseWhitespace(show);
+      }),
+    ),
+  ]
+    .filter(Boolean)
+    .map((input) => ({
+      input,
+      reference: parseShowReference(input),
+    }));
   return {
     taken: inputs.slice(0, maximum),
     deferred: inputs.slice(maximum).map(({ input }) => input),
@@ -62,11 +75,14 @@ export function readShowInputs(shows: readonly string[], maximum: number): ShowI
 export function episodeLinkNotice(taken: readonly ShowInput[]): string | undefined {
   let shareCount = 0;
   let appleCount = 0;
+  let hasTitle = false;
   for (const { input } of taken) {
     const link = parseEpisodeLink(input);
     if (!link) continue;
-    if (link.kind === 'apple_episode') appleCount++;
-    else shareCount++;
+    if (link.kind === 'apple_episode') {
+      appleCount++;
+      hasTitle ||= !!(link.title && appleTitle(link.title));
+    } else shareCount++;
   }
   return joinNotices([
     shareCount > 0
@@ -76,8 +92,14 @@ export function episodeLinkNotice(taken: readonly ShowInput[]): string | undefin
       : undefined,
     appleCount > 0
       ? appleCount === 1
-        ? 'One Apple Podcasts link names a single episode (?i=), but only the show can be read from it because podcast feeds do not carry Apple’s episode numbers. Find the episode by title with podcast_list_episodes (the link’s path often spells the title out).'
-        : `${appleCount} Apple Podcasts links name single episodes (?i=), but only their shows can be read from them because podcast feeds do not carry Apple’s episode numbers. Find those episodes by title with podcast_list_episodes (each link’s path often spells the title out).`
+        ? 'One Apple Podcasts link names an episode (?i=). Only the show was read here.'
+        : `${appleCount} Apple Podcasts links name episodes (?i=). Only the shows were read here.`
+      : undefined,
+    hasTitle
+      ? 'For links with an episode title in the path, try podcast_get_episodes to match that title.'
+      : undefined,
+    appleCount > 0
+      ? 'Search by title with podcast_list_episodes and use the episode reference it returns.'
       : undefined,
   ]);
 }

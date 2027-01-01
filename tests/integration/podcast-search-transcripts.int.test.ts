@@ -293,6 +293,55 @@ describe('an episode that was not searched', () => {
 });
 
 describe('a transcript that was searched', () => {
+  it('keeps spelling alternatives distinct from literal terms and reports when a word expands', async () => {
+    const { host } = serveShows({ 7001: feed });
+    host.serve(FILE, vtt(['Mara', 'C++ and ecommerce'], ['Joe', 'C# with أحمد'], ['Mara', 'C']));
+    for (const [query, count, word] of [
+      ['C++', 1, 'C++'],
+      ['C#', 1, 'C#'],
+      ['C', 1, 'C'],
+      ['e-commerce', 1, 'ecommerce'],
+      ['"e-commerce"', 0, ''],
+      ['احمد', 1, 'أحمد'],
+      ['"احمد"', 0, ''],
+    ] as const) {
+      const { structured, notice, blocks } = await ask(podcastSearchTranscripts, {
+        episodes: ['7001/g1'],
+        query,
+      });
+      const result = structured.results[0];
+      expect(result?.total_matches).toBe(count);
+      if (word) expect(result?.matches[0]?.text).toContain(word);
+      if (query === 'e-commerce') expect(notice).toContain('ecommerce');
+      if (query === 'احمد') expect(notice).toContain('Arabic');
+      if (count > 0)
+        expect(notShown({ matches: result?.matches }, blocks, ['matches.text'])).toEqual([]);
+    }
+  });
+
+  it('finds a phrase across inline clocks and opens the passage at a later mark', async () => {
+    const { host } = serveShows({
+      7001: rss(item('g1', { rest: transcriptLink(FILE, 'text/plain') })),
+    });
+    host.serve(
+      FILE,
+      '[00:00:00] First [00:01:10] a true crime [00:01:40] podcast [00:03:00] later',
+    );
+    const answer = await ask(podcastSearchTranscripts, {
+      episodes: ['7001/g1'],
+      query: '"true crime podcast"',
+    });
+    expect(answer.structured.results[0]?.matches).toMatchObject([
+      { start_s: 70, text: 'a true crime podcast' },
+    ]);
+    expect(
+      notShown({ matches: answer.structured.results[0]?.matches }, answer.blocks, ['matches.text']),
+    ).toEqual([]);
+    const page = await ask(podcastGetTranscript, { episode: '7001/g1', from_s: 180, limit: 1 });
+    expect(page.structured.passages).toEqual([{ index: 2, start_s: 180, text: 'later' }]);
+    expect(notShown(page.structured, page.blocks, ['passages.text'])).toEqual([]);
+  });
+
   it('gives each matching passage whole, with the moment the word is said', async () => {
     const { host } = serveShows({ 7001: feed });
     host.serve(
@@ -958,6 +1007,7 @@ it('takes no contact of an owner or author from a feed', async () => {
 
 it('publishes whole numbers as plain integers', () => {
   expect(numbersIn(podcastSearchTranscripts.output)).toEqual({
+    'results.replaced_by': { type: 'integer', minimum: 1 },
     ...plainIntegers(
       'results.failed_formats.http_status',
       'results.total_matches',

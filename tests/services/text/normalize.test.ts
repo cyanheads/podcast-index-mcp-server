@@ -89,6 +89,17 @@ describe('the words of a text', () => {
 });
 
 describe('foldText', () => {
+  it('indexes distinct C, C++, C# and F# tokens and preserves version and cue offsets', () => {
+    expect(new Set(['C', 'C++', 'C#', 'F#', 'csharp', 'cplusplus'].map(foldKey)).size).toBe(6);
+    expect(foldKey('Ｃ＋＋20 C#!')).toBe(`${foldKey('C++')} 20 ${foldKey('C♯')}`);
+    expect(offsetsOf(foldText('Ｃ＋＋20 C#! ok'))).toEqual([0, 3, 6, 10]);
+    expect(offsetsOf(foldText('C++20 C#! ok'))).toEqual([0, 3, 6, 10]);
+  });
+  it('keeps hashtags, censored words, grades and ordinary punctuation as separators', () => {
+    expect(foldKey('America’s#1 #metoo f### A+++ A+ Q+A T+ F#!k S#!T c#9')).toBe(
+      'america s 1 metoo f a a q a t f k s t c 9',
+    );
+  });
   it.each([
     ['ASCII case and punctuation', "The Bee-Keeper's  HOUR!", ' the bee keeper s hour '],
     ['Latin accents, composed or not', 'Café Cafe\u0301 Ñandú', ' cafe cafe nandu '],

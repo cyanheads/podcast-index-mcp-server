@@ -7,6 +7,7 @@
 import { type SearchText, searchText } from '@/services/text/catalan.js';
 import { displayTerm, foldKey } from '@/services/text/normalize.js';
 import {
+  expandedTerms,
   firstTerm,
   holds,
   matchesText,
@@ -68,7 +69,8 @@ export function searchPassages(
   checkpoint: Checkpoint,
 ): PassageSearch {
   /** A middle dot inside one word must never let it cross a passage boundary. */
-  const asked = withJoinedTerms(query);
+  const literal = withJoinedTerms(query);
+  const asked = expandedTerms(literal);
   const terms = [...new Set(asked.groups.flat())];
   /** Terms of several tokens, which can begin in one passage and end in the next. */
   const phrases = terms.filter((term) => term.includes(' '));
@@ -81,6 +83,9 @@ export function searchPassages(
     if ((passages[index]?.speaker || '') !== (passages[index + 1]?.speaker || '')) return;
     const text = {
       text: here.text + next.text.slice(1),
+      ...((here.alternate || next.alternate) && {
+        alternate: { text: (here.alternate ?? here).text + (next.alternate ?? next).text.slice(1) },
+      }),
       ...((here.joined || next.joined) && {
         joined: { text: (here.joined ?? here).text + (next.joined ?? next).text.slice(1) },
       }),
@@ -108,10 +113,14 @@ export function searchPassages(
 
   const passagesWith = (term: string) => {
     checkpoint();
-    const running = term.includes(' ') ? [term] : [];
-    return folded.filter((field, index) => holds(field, term) || joined(index, running)).length;
+    const words = [term, ...(query.alternatives?.get(term) ?? [])];
+    const running = words.filter((word) => word.includes(' '));
+    return folded.filter(
+      (field, index) => words.some((word) => holds(field, word)) || joined(index, running),
+    ).length;
   };
-  const noMatch = totalMatches > 0 ? [] : countTerms(terms, passagesWith, query);
+  const noMatch =
+    totalMatches > 0 ? [] : countTerms([...new Set(literal.groups.flat())], passagesWith, query);
   return {
     matches,
     totalMatches,
@@ -143,7 +152,7 @@ function countTerms(
   );
   return Array.from(counts, ([term, passages]) => ({
     passages,
-    word: dotted.get(term) ?? displayTerm(term),
+    word: query.dotted?.get(term) ?? dotted.get(term) ?? displayTerm(term),
   }));
 }
 

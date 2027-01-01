@@ -38,9 +38,14 @@ import { type PageRequest, StoreReader } from './store-reader.js';
 /** Further feeds listed for one identifier: one GUID is shared by 6,330. */
 const MAX_OTHER_MATCHES = 25;
 
+/** A suggestion only. The caller's reference still failed to resolve. */
+export type Replacement = Pick<Show, 'feed_id' | 'title'>;
+
+type ShowMiss = { found: false; replacement?: Replacement };
+
 /** The shows one reference names, best-ranked first. */
 export type ShowLookup =
-  | { found: false }
+  | ShowMiss
   | {
       found: true;
       matched_by: 'apple_id' | 'feed_id' | 'feed_url' | 'podcast_guid';
@@ -48,7 +53,7 @@ export type ShowLookup =
       other_match_count?: number;
       other_matches?: Pick<
         Show,
-        'author' | 'episodes_as_of' | 'feed_id' | 'newest_episode' | 'title'
+        'author' | 'episodes_as_of' | 'feed_id' | 'newest_episode' | 'newest_duration_s' | 'title'
       >[];
       show: Show;
     };
@@ -76,7 +81,7 @@ export type OtherFeed = RelatedShow &
   };
 
 export type ShowConnections =
-  | { found: false }
+  | ShowMiss
   | (Pick<Show, 'added' | 'categories' | 'feed_id' | 'language' | 'title'> & {
       found: true;
       other_match_count?: number;
@@ -128,9 +133,9 @@ export class CatalogQueries {
     const best = [...new Set(matches.map(({ first }) => first).filter((pos) => pos !== undefined))];
     const shows = new Map(this.#store.shows(best).map((show, index) => [best[index], show]));
     const others = this.#store.related(matches.flatMap(({ page }) => page));
-    return matches.map(({ matchedBy, first, count, page }) => {
+    return matches.map(({ matchedBy, first, count, page }, index) => {
       const show = shows.get(first);
-      if (!show || !matchedBy) return { found: false };
+      if (!show || !matchedBy) return this.#miss(references[index]);
       const next = otherOffset + page.length;
       return {
         found: true,
@@ -148,6 +153,7 @@ export class CatalogQueries {
                     title: row.title,
                     author: row.author,
                     newest_episode: dayOrNull(row.newest),
+                    newest_duration_s: row.duration_s,
                     episodes_as_of: dayOrNull(row.as_of),
                   }),
                 }
@@ -175,9 +181,9 @@ export class CatalogQueries {
     const alsoRecommended = this.#alsoRecommended(feedIds, page);
     return {
       also_recommended: alsoRecommended,
-      inputs: matches.map(({ pos, count }) => {
+      inputs: matches.map(({ pos, count }, index) => {
         const row = pos === undefined ? undefined : rows.get(pos);
-        if (!row) return { found: false };
+        if (!row) return this.#miss(references[index]);
         checkpoint();
         return {
           found: true,
@@ -214,6 +220,17 @@ export class CatalogQueries {
               )
               .map(({ value, shows }) => ({ value, shows })),
     };
+  }
+
+  #miss(reference: ShowReference | undefined): ShowMiss {
+    if (reference?.kind !== 'feed_id') return { found: false };
+    const [row] = this.#store.all<{ feed_id: number; title: string | null }>(
+      'SELECT s.feed_id, s.title FROM replacement r JOIN show s ON s.feed_id = r.target WHERE r.retired = ?',
+      reference.feedId,
+    );
+    return row
+      ? { found: false, replacement: { feed_id: row.feed_id, ...present({ title: row.title }) } }
+      : { found: false };
   }
 
   #resolve(reference: ShowReference): {

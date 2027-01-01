@@ -125,7 +125,7 @@ async function expectNextBuildToCleanUp(): Promise<void> {
   expect(readdirSync(dataDir)).toHaveLength(3);
 }
 
-const DAILY = ['lookalike_feeds_all.csv', 'recommendations.json'];
+const DAILY = ['lookalike_feeds_all.csv', 'recommendations.json', 'podcastindex_dead_feeds.csv'];
 const ARCHIVE = ['archive.json', 'archive.tgz'];
 
 describe.each(['bun', 'node'] as const)('a build under %s', (runtime) => {

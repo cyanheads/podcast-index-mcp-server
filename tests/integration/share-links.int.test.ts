@@ -19,6 +19,7 @@ import {
   askInVain,
   feedUrl,
   item,
+  outlastCall,
   serveShows,
   shareCatalog,
   smallFeed,
@@ -26,17 +27,91 @@ import {
   VALIDATION_ERROR,
   vtt,
 } from '../helpers/live-tools.js';
-import { sections, textOf } from '../helpers/shown.js';
+import { notShown, sections, textOf } from '../helpers/shown.js';
 
 vi.mock('node:worker_threads', async (original) =>
   (await import('../helpers/feed-workers.js')).withCatalogAndFeedWorkers(await original()),
 );
 
-shareCatalog({
-  7001: { itunesId: 1_056_838_077 },
-  7002: { itunesId: 0, url: 'https://pod.link/1775699172.rss' },
-  7003: { itunesId: 1_600_000_001, popularityScore: 2, title: 'Lower Ranked' },
-  7004: { itunesId: 1_600_000_001, popularityScore: 9, title: 'Best Ranked' },
+shareCatalog(
+  {
+    7001: { itunesId: 1_056_838_077 },
+    7002: { itunesId: 0, url: 'https://pod.link/1775699172.rss' },
+    7003: { itunesId: 1_600_000_001, popularityScore: 2, title: 'Lower Ranked' },
+    7004: { itunesId: 1_600_000_001, popularityScore: 9, title: 'Best Ranked' },
+    7005: { itunesId: 1_600_000_002, title: 'An Unusually Long Name for a Podcast' },
+  },
+  '6998,6999\n6999,7004\n',
+);
+
+it('suggests a replacement for a retired feed without trying the old GUID there', async () => {
+  const { host } = serveShows({});
+  const episode = '6998/old';
+  const episodes = [episode, '6997/unknown'];
+  const get = await ask(podcastGetEpisodes, { episodes });
+  const search = await ask(podcastSearchTranscripts, { episodes, query: 'honey' });
+  const read = await ask(podcastGetTranscript, { episode });
+  expect(get.structured.results[0]).toMatchObject({ found: false, miss: 'not_in_catalog' });
+  expect(search.structured.results[0]?.status).toBe('not_in_catalog');
+  expect(read.structured.found).toBe(false);
+  for (const row of [get.structured.results[0], search.structured.results[0], read.structured]) {
+    expect(row).toMatchObject({
+      episode,
+      replaced_by: 7004,
+      guidance: expect.stringContaining('Best Ranked'),
+    });
+  }
+  for (const batch of [get, search])
+    expect(batch.structured.results[1]).not.toHaveProperty('replaced_by');
+  for (const { blocks } of [get, search, read])
+    expect(textOf(blocks)).toContain('Suggested replacement: feed 7004');
+  expect(host.count).toBe(0);
+});
+
+it('keeps the episode citation separate from the transcript on each listing outcome', async () => {
+  const page = 'https://publisher.example/story';
+  const file = 'https://publisher.example/captions.vtt';
+  const citation = { published: '2026-10-01T12:00:00Z', page_url: page };
+  const { host } = serveShows({
+    7001: rss(
+      ['available', 'silent', 'missing']
+        .map((id) =>
+          item(id, {
+            title: id,
+            day: '2026-10-01',
+            rest:
+              '<link>' +
+              page +
+              '</link>' +
+              (id === 'silent'
+                ? ''
+                : transcriptLink(id === 'available' ? file : file + '?gone', 'text/vtt')),
+          }),
+        )
+        .join(''),
+    ),
+  });
+  host.serve(file, vtt(['Ada', 'Honey bees.']));
+  host.serve(file + '?gone', { status: 404 });
+  const episodes = ['7001/available', '7001/silent', '7001/missing'];
+  const search = await ask(podcastSearchTranscripts, { episodes, query: 'bees' });
+  expect(search.structured.results.map((row) => row.status)).toEqual([
+    'searched',
+    'no_transcript',
+    'unavailable',
+  ]);
+  const groups = sections(search.blocks, 2);
+  for (const [i, row] of search.structured.results.entries()) {
+    expect(row).toMatchObject(citation);
+    expect(notShown(citation, groups[i] ?? [])).toEqual([]);
+  }
+  for (const episode of ['7001/available', '7001/silent']) {
+    const read = await ask(podcastGetTranscript, { episode });
+    expect(read.structured).toMatchObject(citation);
+    expect(read.structured.source_url).toBe(episode === '7001/available' ? file : undefined);
+    expect(notShown(citation, read.blocks)).toEqual([]);
+  }
+  expect(host.count).toBe(3);
 });
 
 const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64');
@@ -150,6 +225,7 @@ describe('a share link that holds the Apple ID', () => {
     ]) {
       const result = await call();
       expect(result.notice).toMatch(/only the show.*podcast_list_episodes/i);
+      expect(result.notice).toContain('podcast_get_episodes');
     }
 
     // Plain pod.link/<n> and Apple link without ?i= emit no episode-link notice.
@@ -157,6 +233,28 @@ describe('a share link that holds the Apple ID', () => {
       shows: ['https://pod.link/1056838077', 'https://podcasts.apple.com/podcast/id1056838077'],
     });
     expect(plain.notice).toBeUndefined();
+  });
+
+  it('only suggests a direct Apple lookup for links with a usable title', async () => {
+    serveShows({ 7001: smallFeed('Hive Hour') });
+    const bare = 'https://podcasts.apple.com/us/podcast/id1056838077?i=1000807033345';
+    const blank = bare.replace('/id', '/%21%21/id');
+    const titled = bare.replace('/id', '/episode-one/id');
+    for (const call of [
+      (shows: string[]) => ask(podcastGetShows, { shows }),
+      (shows: string[]) => ask(podcastListEpisodes, { shows }),
+      (shows: string[]) => ask(podcastGetRelatedShows, { shows }),
+    ]) {
+      for (const shows of [[bare], [blank], [bare, blank]]) {
+        const { notice } = await call(shows);
+        expect(notice).toMatch(/only the show.*podcast_list_episodes/i);
+        expect(notice).not.toContain('podcast_get_episodes');
+        expect(notice).toContain('use the episode reference');
+      }
+      const mixed = await call([bare, titled]);
+      expect(mixed.notice).toMatch(/links with an episode title.*podcast_get_episodes/i);
+      expect(mixed.notice).toContain('podcast_list_episodes');
+    }
   });
 
   it('names share links holding the Apple ID in invalid_show_reference and miss guidance', async () => {
@@ -487,11 +585,204 @@ describe('episode share links on episode tools', () => {
     expect(paged.structured.deferred).toEqual([many[25]]);
   });
 
-  it('gives Apple-specific guidance or error for Apple Podcasts ?i= links on all three episode tools', async () => {
+  const appleLink = (slug: string) =>
+    `https://podcasts.apple.com/us/podcast/${slug}/id1056838077?i=1000807033345`;
+
+  it('resolves a unique Apple title across tools and deduplicates with GUIDs and share links', async () => {
     const { host } = serveShows({ 7001: makeFeed() });
     host.serve(T_URL, vtt(['Mara', 'Golden honey.']));
-    const appleEp =
-      'https://podcasts.apple.com/us/podcast/episode-280-cridle-tickle/id1056838077?i=1000807033345';
+    const input = appleLink('episode-one');
+    const episodes = [input, '7001/ep-one', 'pod.link/1056838077/episode/' + b64('ep-one')];
+    const get = await ask(podcastGetEpisodes, { episodes });
+    const search = await ask(podcastSearchTranscripts, { episodes, query: 'honey' });
+    const read = await ask(podcastGetTranscript, { episode: input });
+    expect(get.structured.results).toMatchObject([{ input, episode: '7001/ep-one', found: true }]);
+    expect(search.structured.results).toMatchObject([
+      { input, episode: '7001/ep-one', total_matches: 1 },
+    ]);
+    expect(read.structured).toMatchObject({ input, episode: '7001/ep-one', found: true });
+    for (const { blocks, notice } of [get, search, read]) {
+      expect(notice).toMatch(/Apple.*title.*number/i);
+      expect(textOf(blocks)).toContain(input);
+      expect(textOf(blocks)).toContain('7001/ep-one');
+    }
+    expect(host.count).toBe(2);
+  });
+
+  it('does not extend the catalog show name when a publisher renames the channel', async () => {
+    serveShows({
+      7005: rss(
+        '<title>Updated name</title>' +
+          item('a', { title: 'An Unusually Long Name for a Podcast with Dana' }),
+      ),
+    });
+    const link = appleLink('an-unusually-long-name-for-a-podcast').replace(
+      '1056838077',
+      '1600000002',
+    );
+    const get = await ask(podcastGetEpisodes, { episodes: [link] });
+    expect(get.structured.results[0]).toMatchObject({ found: false, miss: 'not_listed' });
+  });
+
+  it.each([1, 2])(
+    'keeps a transcript found on page %i when the title walk times out',
+    async (page) => {
+      const older = 'https://publisher.example/older';
+      const last = 'https://publisher.example/last';
+      const link = (url: string) => `<atom:link href="${url}" rel="next"/>`;
+      const known = item('a', { title: 'First', rest: transcriptLink(T_URL, 'text/vtt') });
+      const served = serveShows({
+        7001: rss(page === 1 ? known + link(last) : item('b') + link(older)),
+      });
+      served.host.serve(T_URL, vtt(['Mara', 'Golden honey.']));
+      served.host.serve(older, rss(known + link(last)));
+      served.host.serve(last, rss(item('c')));
+      const answer = await outlastCall(served, last, () =>
+        ask(podcastSearchTranscripts, { episodes: [appleLink('old'), '7001/a'], query: 'honey' }),
+      );
+      expect(answer.structured.results).toMatchObject([
+        { status: 'not_listed', guidance: expect.stringMatching(/linked pages.*again/i) },
+        { status: 'searched', episode: '7001/a', total_matches: 1 },
+      ]);
+    },
+  );
+
+  it('checks all titles behind an Apple slug that dropped programming symbols', async () => {
+    serveShows({
+      7001: rss(
+        item('cpp', { title: 'Learning C++' }) +
+          item('sharp', { title: 'Learning C＃' }) +
+          item('music', { title: 'Playing F♯' }),
+      ),
+    });
+    const result = await ask(podcastGetEpisodes, {
+      episodes: [appleLink('learning-c'), appleLink('playing-f')],
+    });
+    expect(result.structured.results).toMatchObject([
+      { found: false, guidance: expect.stringMatching(/7001\/cpp.*7001\/sharp/) },
+      { found: true, episode: '7001/music' },
+    ]);
+  });
+
+  it('compares decoded episode titles, preferring full names to shortened ones', async () => {
+    const long = 'this-is-a-really-long-episode-title';
+    const title = 'This is a really long episode title';
+    const { host } = serveShows({
+      7001: rss(
+        '<title>Hive Hour</title>' +
+          item('a', { title: 'Café d’été!' }) +
+          item('b', { title: title + ' on bees' }) +
+          item('c', { title }) +
+          item('d', { title: 'Hive Hour' }) +
+          item('e', { title: 'Hive Hour Part Two' }),
+      ),
+    });
+    const names = ['caf%C3%A9-dete', long, long + '-on', 'hive-hour', 'hive', 'missing'];
+    const get = await ask(podcastGetEpisodes, { episodes: names.map(appleLink) });
+    expect(get.structured.results.map((r) => r.episode)).toEqual([
+      '7001/a',
+      '7001/c',
+      '7001/b',
+      '7001/d',
+      appleLink('hive'),
+      appleLink('missing'),
+    ]);
+    expect(get.structured.results[4]?.guidance).toMatch(/title.*podcast_list_episodes/i);
+    expect(host.count).toBe(1);
+  });
+
+  it('checks later pages for the same title even after finding the first match', async () => {
+    const url = 'https://publisher.example/older';
+    const link = appleLink('repeat');
+    const first = item('a', { title: 'Repeat', day: '2026-10-21' });
+    const { host } = serveShows({ 7001: rss(first + `<atom:link rel="next" href="${url}"/>`) });
+    host.serve(url, rss(first + '<atom:link rel="next" href="https://publisher.example/last"/>'));
+    host.serve(
+      'https://publisher.example/last',
+      rss(item('b', { title: 'Repeat', day: '2025-01-03' })),
+    );
+    const answer = await ask(podcastGetEpisodes, { episodes: [link, '7001/a'] });
+    expect(answer.structured.results).toMatchObject([
+      {
+        episode: link,
+        found: false,
+        guidance: expect.stringMatching(/7001\/a.*2026-10-21.*7001\/b.*2025-01-03/),
+      },
+      { episode: '7001/a', found: true },
+    ]);
+    expect(host.count).toBe(3);
+  });
+
+  it('distinguishes an exhausted page budget from a unique title, across all episode tools', async () => {
+    const url = (page: number) => 'https://publisher.example/archive/' + page;
+    const page = (i: number) =>
+      rss(
+        item('g' + i, { title: i === 1 ? 'First' : 'Episode ' + i }) +
+          `<atom:link rel="next" href="${url(i + 1)}"/>`,
+      );
+    const { host } = serveShows({ 7001: page(1) });
+    for (let i = 2; i <= 20; i++) host.serve(url(i), page(i));
+    const episode = appleLink('first');
+    const get = await ask(podcastGetEpisodes, { episodes: [episode] });
+    const read = await ask(podcastGetTranscript, { episode });
+    const search = await ask(podcastSearchTranscripts, { episodes: [episode], query: 'word' });
+    for (const row of [get.structured.results[0], search.structured.results[0], read.structured]) {
+      expect(row).toMatchObject({ episode, guidance: expect.stringMatching(/title.*limit/i) });
+      expect(row?.guidance).not.toContain('again');
+    }
+    expect(host.count).toBe(20);
+  });
+
+  it('matches non-Latin slugs and prefers an exact title on a later page over an earlier prefix', async () => {
+    const url = 'https://publisher.example/another';
+    const long = 'This is a sufficiently long title';
+    const { host } = serveShows({
+      7001: rss(
+        item('first', { title: long + ' with more' }) +
+          item('hi', { title: 'हिन्दी भाषा' }) +
+          item('ar', { title: 'أخبار اليوم' }) +
+          `<atom:link rel="next" href="${url}"/>`,
+      ),
+    });
+    host.serve(url, rss(item('last', { title: long })));
+    const episodes = ['this-is-a-sufficiently-long-title', 'ह-न-द-भ-ष', 'اخبار-اليوم'].map((slug) =>
+      appleLink(encodeURIComponent(slug)),
+    );
+    const get = await ask(podcastGetEpisodes, { episodes });
+    expect(get.structured.results.map((r) => r.episode)).toEqual([
+      '7001/last',
+      '7001/hi',
+      '7001/ar',
+    ]);
+    expect(host.count).toBe(2);
+  });
+
+  it('does not decide uniqueness from an unread page or match a show title as a prefix', async () => {
+    const title = 'This is a really long episode title';
+    const slug = 'this-is-a-really-long-episode-title';
+    const url = 'https://publisher.example/error';
+    const { host } = serveShows({
+      7001: rss(item('a', { title }) + `<atom:link rel="next" href="${url}"/>`),
+      7004: rss(`<title>${title}</title>` + item('b', { title: title + ' part two' })),
+    });
+    host.serve(url, { status: 404 });
+    const episodes = [
+      appleLink(slug),
+      appleLink(slug).replace('1056838077', '1600000001'),
+      '7001/a',
+    ];
+    const result = await ask(podcastGetEpisodes, { episodes });
+    expect(result.structured.results).toMatchObject([
+      { found: false, guidance: expect.stringMatching(/linked pages.*again/i) },
+      { found: false, guidance: expect.stringMatching(/title/i) },
+      { found: true, episode: '7001/a' },
+    ]);
+  });
+
+  it('gives Apple-specific guidance or error for titleless Apple Podcasts links on all three episode tools', async () => {
+    const { host } = serveShows({ 7001: makeFeed() });
+    host.serve(T_URL, vtt(['Mara', 'Golden honey.']));
+    const appleEp = 'https://podcasts.apple.com/us/podcast/id1056838077?i=1000807033345';
 
     // Mixed batch in podcast_get_episodes & podcast_search_transcripts
     const mixedGet = await ask(podcastGetEpisodes, { episodes: ['7001/ep-one', appleEp] });

@@ -39,6 +39,18 @@ const found = (query: string) =>
   list(HIVE_HOUR, { query }).rows.map(({ id, matchedIn }) => [id, matchedIn]);
 
 describe('a list', () => {
+  it('locates symbols, joined names, spelling alternatives and inherited credits', () => {
+    const xml = rss(`<podcast:person>Jane Ph.D.</podcast:person>
+      <item><guid>one</guid><title>C++ Spider-Man</title><description>${'pad '.repeat(90)} ecommerce كتاب</description></item>
+      <item><guid>two</guid><title>C#</title><description>Spider-Man</description><podcast:person>Joe</podcast:person></item>`);
+    const { rows } = list(xml, { query: 'C++ spiderman phd e-commerce کتاب' });
+    expect(rows).toMatchObject([
+      { id: 'one', peopleFrom: 'show', excerpt: expect.stringContaining('ecommerce') },
+    ]);
+    expect(rows[0]?.matchedIn?.toSorted()).toEqual(['notes', 'people', 'title']);
+    expect(ids({ query: 'C# -e-commerce' }, xml)).toEqual(['two']);
+    expect(ids({ query: '"spiderman"' }, xml)).toEqual([]);
+  });
   it('finds Catalan spellings in names and credits, and centers excerpts on the notes hit', () => {
     const xml = rss(`<podcast:person>Col·legi</podcast:person>
       <item><guid>one</guid><title>Intel•ligència</title><description>${'pad '.repeat(100)}El Paral·lel</description></item>
@@ -59,6 +71,7 @@ describe('a list', () => {
     expect(counts).toEqual({
       episodesInFeed: 4,
       episodesWithChapters: 2,
+      episodesWithNumber: 0,
       episodesWithTranscript: 1,
       matches: 4,
       newestMs: WEDNESDAY,
@@ -109,6 +122,7 @@ describe('a list', () => {
       counts: {
         episodesInFeed: 0,
         episodesWithChapters: 0,
+        episodesWithNumber: 0,
         episodesWithTranscript: 0,
         matches: 0,
         undatedLeftOut: 0,
@@ -136,6 +150,23 @@ describe('a filter', () => {
     expect(leftOut({ sinceMs: MONDAY, query: 'swarms' })).toBe(0);
     expect(leftOut({ sinceMs: MONDAY, season: 1 })).toBe(0);
     expect(leftOut({ query: 'honey' })).toBe(0);
+  });
+
+  const numbered = rss(`<item><guid>a</guid><itunes:episode>0</itunes:episode></item>
+    <item><guid>b</guid><podcast:episode>315.5</podcast:episode><itunes:season>1</itunes:season></item>
+    <item><guid>c</guid><podcast:episode>315.5</podcast:episode><itunes:season>2</itunes:season></item>
+    <item><guid>d</guid><title>Episode 315.5</title></item>`);
+
+  it('keeps declared numbers separate from searchable text', () => {
+    expect(list(numbered).rows.map((row) => row.number)).toEqual([0, 315.5, 315.5, undefined]);
+    expect(ids({ query: '315.5' }, numbered)).toEqual(['d']);
+  });
+
+  it('matches every declaration until another filter narrows the list', () => {
+    expect(ids({ number: 0 }, numbered)).toEqual(['a']);
+    expect(ids({ number: 315.5 }, numbered)).toEqual(['b', 'c']);
+    expect(ids({ number: 315.5, season: 2 }, numbered)).toEqual(['c']);
+    expect(ids({ number: 315.5, query: '315.5' }, numbered)).toEqual([]);
   });
 
   it('by season takes only episodes that give it', () => {

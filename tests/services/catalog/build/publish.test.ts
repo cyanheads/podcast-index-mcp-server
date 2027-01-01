@@ -136,6 +136,7 @@ describe('clearBuildDir', () => {
       'archive.json.tmp',
       'etilqs_a1b2c3',
       'lookalike_feeds_all.csv',
+      'podcastindex_dead_feeds.csv',
       'recommendations.json',
       'source.db',
       'state.json.tmp',
@@ -209,7 +210,7 @@ describe('publishStore', () => {
     copyFileSync(goodStore, second);
     const pointer = publishStore(dataDir, second, store);
     expect(pointer).toEqual({
-      schema: 3,
+      schema: 4,
       file: expect.stringMatching(/^catalog-2026-12-19-[0-9a-f]{8}\.sqlite$/),
       snapshot_date: '2026-12-19',
       shows: 200,

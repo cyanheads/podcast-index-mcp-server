@@ -9,6 +9,7 @@ import { searchText, searchNames as spellingsOf } from '@/services/text/catalan.
 import { normalizeLanguage } from '@/services/text/language-names.js';
 import { collapseWhitespace, type FoldedText } from '@/services/text/normalize.js';
 import {
+  expandedTerms,
   firstTerm,
   hasCapitalNotInTitle,
   holds,
@@ -16,7 +17,9 @@ import {
   type ParsedQuery,
   withJoinedTerms,
 } from '@/services/text/query-parser.js';
+import { isAlternative } from '@/services/text/spellings.js';
 import type { Checkpoint } from '@/services/worker-client.js';
+import { type AppleTitle, titleMatches } from './apple-title.js';
 import {
   byPublished,
   CHECKPOINT_EVERY,
@@ -82,6 +85,8 @@ export interface FeedEpisodes extends Pick<FeedCounts, 'episodesInFeed' | 'oldes
   /** Page-1 channel credits, carried forward for extra pages of a paged feed. */
   showPeople?: Credit[];
   title?: string;
+  /** Per requested title, keep one full record only while the match is unique. */
+  titles?: Map<number, TitleMatch>;
 }
 
 /** A list or search of one feed: matches `skip` to `skip + count`. */
@@ -100,8 +105,16 @@ export type ListQuestion = EpisodeFilter & {
   skip: number;
 };
 
-/** One episode lookup target: exact GUID, or MD5 hex digest with optional base64 fallback GUID. */
-export type EpisodeQuery = string | { fallbackId?: string; md5: string };
+/** One page's strongest matches for an Apple episode link. */
+export interface TitleMatch {
+  candidates: Pick<FeedEpisode, 'id' | 'publishedMs'>[];
+  episode?: FeedEpisode;
+  exact: boolean;
+}
+
+/** One episode lookup target: GUID, share digest or the title from an Apple link. */
+export type EpisodeQuery =
+  string | { fallbackId?: string; md5: string } | { appleTitle: AppleTitle };
 
 export interface EpisodesQuestion {
   /** Episode IDs already seen on earlier pages of this feed. */
@@ -113,6 +126,8 @@ export interface EpisodesQuestion {
 
 export function detailsOf(
   {
+    aiContent,
+    description,
     episodes,
     funding,
     license,
@@ -121,6 +136,7 @@ export function detailsOf(
     newFeedUrl,
     nextPageUrl,
     people,
+    showType,
     trailers,
   }: ParsedFeed,
   nowMs?: number,
@@ -131,6 +147,9 @@ export function detailsOf(
     funding,
     people,
     trailers,
+    ...(aiContent !== undefined && { aiContent }),
+    ...(description && { description }),
+    ...(showType && { showType }),
     ...(nextPageUrl && { hasMorePages: true }),
     ...(license && { license }),
     ...(location && { location }),
@@ -188,57 +207,76 @@ export function findEpisodes(
   const wanted = ids.map((query) =>
     typeof query === 'string'
       ? { id: collapseWhitespace(query) }
-      : {
-          ...(query.fallbackId !== undefined && {
-            fallbackId: collapseWhitespace(query.fallbackId),
-          }),
-          md5: query.md5.toLowerCase(),
-        },
+      : 'appleTitle' in query
+        ? query
+        : {
+            ...(query.fallbackId !== undefined && {
+              fallbackId: collapseWhitespace(query.fallbackId),
+            }),
+            md5: query.md5.toLowerCase(),
+          },
   );
   const exactFound = new Map<string, ParsedEpisode | undefined>();
   const md5Found = new Map<string, ParsedEpisode | undefined>();
   for (const target of wanted) {
     if ('id' in target) exactFound.set(target.id, undefined);
-    else {
+    else if ('md5' in target) {
       md5Found.set(target.md5, undefined);
       if (target.fallbackId !== undefined) exactFound.set(target.fallbackId, undefined);
     }
   }
-  const needMd5 = md5Found.size > 0;
-  for (const episode of episodes) {
-    if (exactFound.has(episode.id)) exactFound.set(episode.id, episode);
-    if (needMd5) {
+  if (exactFound.size || md5Found.size) {
+    for (const episode of episodes) {
+      if (exactFound.has(episode.id)) exactFound.set(episode.id, episode);
+      if (!md5Found.size) continue;
       const digest = createHash('md5').update(episode.id).digest('hex');
       if (md5Found.has(digest) && md5Found.get(digest) === undefined) {
         md5Found.set(digest, episode);
       }
     }
   }
+  const matches = titleMatches(
+    episodes,
+    wanted.flatMap((target) => ('appleTitle' in target ? [target.appleTitle] : [])),
+  );
+  const titles = new Map<number, TitleMatch>();
+  for (const [index, target] of wanted.entries()) {
+    if (!('appleTitle' in target)) continue;
+    const found = matches.get(target.appleTitle);
+    if (!found) continue;
+    const { items, exact } = found;
+    const first = items[0];
+    titles.set(index, {
+      exact,
+      candidates: items.map(({ id, publishedMs }) => ({
+        id,
+        ...(publishedMs !== undefined && { publishedMs }),
+      })),
+      ...(first && items.length === 1 && { episode: toFeedEpisode(effectivePeople, first) }),
+    });
+  }
   const { oldestMs } = dateRangeOf(episodes);
   const isPaged = feed.nextPageUrl !== undefined || isContinuation;
-  let hasFallback = false;
-  const fallbackEpisodes = isPaged
-    ? wanted.map((target) => {
-        const fallback =
-          'id' in target || target.fallbackId === undefined || md5Found.get(target.md5)
-            ? undefined
-            : exactFound.get(target.fallbackId);
-        if (fallback) hasFallback = true;
-        return fallback && toFeedEpisode(effectivePeople, fallback);
-      })
-    : undefined;
+  let fallbackEpisodes: FeedEpisodes['fallbackEpisodes'];
+  function lookup(target: (typeof wanted)[number], index: number): FeedEpisode | undefined {
+    if ('appleTitle' in target) return;
+    const found = 'id' in target ? exactFound.get(target.id) : md5Found.get(target.md5);
+    if (found) return toFeedEpisode(effectivePeople, found);
+    if (!('md5' in target) || target.fallbackId === undefined) return;
+    const fallback = exactFound.get(target.fallbackId);
+    if (!fallback) return;
+    const episode = toFeedEpisode(effectivePeople, fallback);
+    if (!isPaged) return episode;
+    // A later page can still supply the preferred digest match.
+    fallbackEpisodes ??= Array<FeedEpisode | undefined>(wanted.length).fill(undefined);
+    fallbackEpisodes[index] = episode;
+    return;
+  }
+  const results = wanted.map(lookup);
   return {
-    episodes: wanted.map((target) => {
-      const episode =
-        'id' in target
-          ? exactFound.get(target.id)
-          : (md5Found.get(target.md5) ??
-            (!isPaged && target.fallbackId !== undefined
-              ? exactFound.get(target.fallbackId)
-              : undefined));
-      return episode && toFeedEpisode(effectivePeople, episode);
-    }),
-    ...(hasFallback && fallbackEpisodes ? { fallbackEpisodes } : {}),
+    ...(titles.size && { titles }),
+    episodes: results,
+    ...(fallbackEpisodes && { fallbackEpisodes }),
     episodesInFeed: episodes.length,
     ...(feed.language && { language: feed.language }),
     ...(oldestMs !== undefined && { oldestMs }),
@@ -273,6 +311,7 @@ function toFeedEpisode(showPeople: readonly Credit[], episode: ParsedEpisode): F
 
 function toSummary(episode: ParsedEpisode): FeedRow {
   const {
+    aiContent,
     durationS,
     explicit,
     id,
@@ -295,6 +334,7 @@ function toSummary(episode: ParsedEpisode): FeedRow {
     transcriptTypes: [
       ...new Set(transcripts.map(({ type }) => type?.toLowerCase() ?? UNDECLARED_TYPE)),
     ],
+    ...(aiContent !== undefined && { aiContent }),
     ...(durationS !== undefined && { durationS }),
     ...(explicit !== undefined && { explicit }),
     ...(number !== undefined && { number }),
@@ -335,6 +375,7 @@ const textOf = (
 
 /** What the show's credits settle of a query, for every episode that has none of its own. */
 interface ShowMatch {
+  alternateName: boolean;
   /** Whether they hold one of its terms. */
   isFound: boolean;
   /** What such an episode's own text has yet to match. Absent when they hold an excluded term. */
@@ -351,6 +392,9 @@ function matchShow(
   const isHeld = (term: string) => names.some((name) => holds(name, term));
   const left = groups.filter((group) => !group.some(isHeld));
   return {
+    alternateName: groups.some((group) =>
+      group.some((term) => isAlternative(term) && isHeld(term)),
+    ),
     isFound: left.length < groups.length,
     ...(!excluded.some(isHeld) && { left: { excluded, groups: left } }),
   };
@@ -416,12 +460,18 @@ export function listEpisodes(
   const start = mergePages && isPaged ? 0 : skip;
   const common = {
     episodesInFeed: episodes.length,
-    episodesWithChapters: episodes.filter(hasChapters).length,
-    episodesWithTranscript: episodes.filter(({ transcripts }) => transcripts.length > 0).length,
+    episodesWithChapters: 0,
+    episodesWithNumber: 0,
+    episodesWithTranscript: 0,
     ...dateRangeOf(episodes, nowMs),
   };
+  for (const episode of episodes) {
+    if (hasChapters(episode)) common.episodesWithChapters++;
+    if (episode.number !== undefined) common.episodesWithNumber++;
+    if (episode.transcripts.length > 0) common.episodesWithTranscript++;
+  }
   function select(activeQuery?: ParsedQuery): Pick<FeedList, 'counts' | 'rows'> {
-    const expanded = activeQuery && withJoinedTerms(activeQuery);
+    const expanded = activeQuery && expandedTerms(withJoinedTerms(activeQuery));
     const search = expanded && {
       query: expanded,
       show: matchShow(expanded, effectivePeople, language),
@@ -472,9 +522,10 @@ export function listEpisodes(
 
 /** Everything but the query. An undated episode is let through, to be counted. */
 function passesFilter(
-  { publishedMs, season, transcripts, type = 'full' }: ParsedEpisode,
+  { number, publishedMs, season, transcripts, type = 'full' }: ParsedEpisode,
   filter: Omit<EpisodeFilter, 'query'>,
 ): boolean {
+  if (filter.number !== undefined && number !== filter.number) return false;
   if (filter.season !== undefined && season !== filter.season) return false;
   if (filter.type !== undefined && type !== filter.type) return false;
   if (filter.hasTranscript !== undefined && transcripts.length > 0 !== filter.hasTranscript) {
@@ -493,7 +544,7 @@ function explain(
   episode: ParsedEpisode,
   show: ShowMatch,
   language?: string,
-): Pick<ListedEpisode, 'excerpt' | 'matchedIn' | 'peopleFrom'> {
+): Pick<ListedEpisode, 'alternateName' | 'excerpt' | 'matchedIn' | 'peopleFrom'> {
   const terms = groups.flat();
   const { notes } = episode;
   const text = textOf(episode, language);
@@ -505,7 +556,14 @@ function explain(
     title: isIn(text.titles),
   } satisfies Record<MatchField, boolean>;
   const matchedIn = MATCH_FIELDS.filter((field) => found[field]);
+  const alternateName =
+    (episode.people.length === 0 && show.alternateName) ||
+    terms.some(
+      (term) =>
+        isAlternative(term) && [...text.titles, ...text.names].some((field) => holds(field, term)),
+    );
   return {
+    ...(alternateName && { alternateName: true as const }),
     ...(notes && { excerpt: excerptAround(notes, firstTerm(text.notes, terms) ?? 0) }),
     ...(matchedIn.length > 0 && { matchedIn }),
     ...(found.people && { peopleFrom: episode.people.length > 0 ? 'episode' : 'show' }),

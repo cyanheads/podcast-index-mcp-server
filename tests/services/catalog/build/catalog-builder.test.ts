@@ -127,7 +127,7 @@ describe('a build', () => {
     expect(steps).toEqual(BUILD_STEPS);
 
     const pointer = {
-      schema: 3,
+      schema: 4,
       file: expect.stringMatching(/^catalog-2026-12-26-[0-9a-f]{8}\.sqlite$/),
       snapshot_date: '2026-12-26',
       shows: 200,
@@ -147,6 +147,7 @@ describe('a build', () => {
       'HEAD /podcastindex_feeds.db.tgz',
       'GET /recommendations.json',
       'GET /lookalike_feeds_all.csv',
+      'GET /podcastindex_dead_feeds.csv',
       'GET /podcastindex_feeds.db.tgz',
     ]);
     expect(lines.filter((line) => !line.startsWith('  '))).toEqual([
@@ -155,6 +156,7 @@ describe('a build', () => {
       'Downloading recommendations.json.',
       'Downloading lookalike_feeds_all.csv.',
       'Left out 4 rows of lookalike_feeds_all.csv this version cannot read.',
+      'Downloading podcastindex_dead_feeds.csv.',
       'Downloading the archive (0 MB).',
       'Unpacking the archive.',
       'Loading the shows.',
@@ -165,6 +167,25 @@ describe('a build', () => {
       'Checking the new store.',
       'Putting the new store in place.',
     ]);
+  });
+
+  it('keeps only retired IDs pointing into the published snapshot', async () => {
+    host.files.set(
+      '/podcastindex_dead_feeds.csv',
+      '56,57\n57,101\n58,65000001\n102,101\n59,60\n60,\n',
+    );
+    await build();
+    const store = findReadyStore(dataDir);
+    if (!store) throw new Error('Missing published store');
+    const db = openSqlite(store.path, { readonly: true });
+    try {
+      expect(db.prepare('SELECT retired,target FROM replacement ORDER BY retired').all()).toEqual([
+        { retired: 56, target: 101 },
+        { retired: 57, target: 101 },
+      ]);
+    } finally {
+      db.close();
+    }
   });
 
   it('replaces the store before it', async () => {
@@ -374,6 +395,14 @@ describe('a failed build', () => {
       });
     },
   );
+
+  it('rejects malformed retirement data before downloading the archive', async () => {
+    const before = installCopy(dataDir, oldStore);
+    host.files.set('/podcastindex_dead_feeds.csv', '12,22\n44,55,66\n');
+    await expect(build()).rejects.toMatchObject({ data: { reason: 'bad_daily_file' } });
+    expect(host.downloads).toEqual([]);
+    expect(findReadyStore(dataDir)).toEqual(before);
+  });
 
   it('for a daily file spares the host the archive', async () => {
     host.files.set('/lookalike_feeds_all.csv', 'a,b\n1,2\n');

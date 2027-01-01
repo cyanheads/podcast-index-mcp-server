@@ -9,7 +9,8 @@ import type { RequestContext } from '@cyanheads/mcp-ts-core/utils';
 import { urlKey } from '@/services/catalog/schema.js';
 import { createPublicFetch, type PublicFetch } from '@/services/public-fetch.js';
 import { isTimeout } from '@/services/worker-client.js';
-import type { EpisodeQuery, FeedEpisode } from './feed-episodes.js';
+import { appleTitle } from './apple-title.js';
+import type { EpisodeQuery, FeedEpisode, TitleMatch } from './feed-episodes.js';
 import type { FileFailureReason, FileOperations, PublisherFile } from './feed-index.js';
 import {
   byPublished,
@@ -289,7 +290,7 @@ export class FeedService {
   /**
    * Looks episodes up, reading each feed's page 1 once, and goes on with each feed as soon as its
    * wanted episodes are found. Any feed that still has unfound GUIDs waits for every named feed's
-   * page 1 to finish before following `rel="next"`, and stops as soon as all its GUIDs are found.
+   * page 1 to finish before following `rel="next"`. Title searches need all pages to prove uniqueness.
    */
   async #eachEpisode<Result>(
     references: readonly EpisodeReference[],
@@ -328,15 +329,79 @@ export class FeedService {
         }
 
         const foundByIndex = new Map<number, { episode: FeedEpisode; feed: FeedCopy }>();
+        const titles = new Map<number, TitleMatch>();
+        const showTitle = page1.answer.title ?? feed.title;
+        const showLanguage = page1.answer.language ?? feed.language;
+        const needsTitles = group.some(([, reference]) => 'appleTitle' in reference);
+        const showKeys = needsTitles
+          ? [feed.title, page1.answer.title].map((name) => name && appleTitle(name)?.key)
+          : [];
+        const addTitle = (index: number, match: TitleMatch) => {
+          const reference = group[index]?.[1];
+          if (
+            !match.exact &&
+            reference &&
+            'appleTitle' in reference &&
+            showKeys.includes(reference.appleTitle.key)
+          )
+            return;
+          const prior = titles.get(index);
+          if (!prior || (match.exact && !prior.exact)) {
+            titles.set(index, match);
+          } else if (prior.exact === match.exact) {
+            for (const candidate of match.candidates) prior.candidates.push(candidate);
+            delete prior.episode;
+          }
+        };
         const fallbackByIndex = new Map<number, { episode: FeedEpisode; feed: FeedCopy }>();
-        const page1Copy = copyOf(page1);
-        for (const [index, episode] of page1.answer.episodes.entries()) {
-          if (episode) foundByIndex.set(index, { episode, feed: page1Copy });
-        }
-        for (const [index, episode] of (page1.answer.fallbackEpisodes ?? []).entries()) {
-          if (episode) fallbackByIndex.set(index, { episode, feed: page1Copy });
-        }
-        let missing = group.map((_, index) => index).filter((index) => !foundByIndex.has(index));
+        // Each page answers only the still-open positions, in request order.
+        let missing = group.map((_, index) => index);
+        const answerFound = (episode: FeedEpisode, copy: FeedCopy) =>
+          proceed({
+            episode,
+            feed: copy,
+            reference: feed,
+            status: 'found',
+            ...(showLanguage && { showLanguage }),
+            ...(showTitle && { showTitle }),
+          });
+        const collect = async (reading: Extract<FileReading<'episodes'>, { ok: true }>) => {
+          const { episodes, fallbackEpisodes, titles } = reading.answer;
+          const copy = copyOf(reading);
+          missing = missing.filter((index, offset) => {
+            const title = titles?.get(offset);
+            if (title) addTitle(index, title);
+            const episode = episodes[offset];
+            if (episode) {
+              foundByIndex.set(index, { episode, feed: copy });
+              return false;
+            }
+            const fallback = fallbackEpisodes?.[offset];
+            if (fallback && !fallbackByIndex.has(index)) {
+              fallbackByIndex.set(index, { episode: fallback, feed: copy });
+            }
+            return true;
+          });
+          // A title-only continuation can exhaust the deadline for a known episode's files.
+          if (
+            needsTitles &&
+            reading.answer.nextPageUrl &&
+            foundByIndex.size &&
+            missing.every((index) => {
+              const reference = group[index]?.[1];
+              return reference && 'appleTitle' in reference;
+            })
+          ) {
+            await Promise.all(
+              group.map(async ([position], index) => {
+                const found = foundByIndex.get(index);
+                if (found) results[position] = await answerFound(found.episode, found.feed);
+              }),
+            );
+            foundByIndex.clear();
+          }
+        };
+        await collect(page1);
 
         let episodesInFeed = page1.answer.episodesInFeed;
         let oldestMs = page1.answer.oldestMs;
@@ -354,6 +419,7 @@ export class FeedService {
             tryClaimFetch,
             {
               hasMoreWork: () => missing.length > 0,
+              followOverlaps: needsTitles,
               onPage: (reading) => {
                 episodesInFeed += reading.answer.episodesInFeed;
                 if (reading.answer.oldestMs !== undefined) {
@@ -364,22 +430,7 @@ export class FeedService {
                 }
                 usedCopies.push(reading);
 
-                const pageCopy = copyOf(reading);
-                for (const [offsetIndex, episode] of reading.answer.episodes.entries()) {
-                  const targetIndex = missing[offsetIndex];
-                  if (episode && targetIndex !== undefined) {
-                    foundByIndex.set(targetIndex, { episode, feed: pageCopy });
-                  }
-                }
-                for (const [offsetIndex, episode] of (
-                  reading.answer.fallbackEpisodes ?? []
-                ).entries()) {
-                  const targetIndex = missing[offsetIndex];
-                  if (episode && targetIndex !== undefined && !fallbackByIndex.has(targetIndex)) {
-                    fallbackByIndex.set(targetIndex, { episode, feed: pageCopy });
-                  }
-                }
-                missing = missing.filter((index) => !foundByIndex.has(index));
+                return collect(reading);
               },
               question: (excludeIds) => ({
                 excludeIds,
@@ -399,30 +450,30 @@ export class FeedService {
           if (fallback) foundByIndex.set(index, fallback);
         }
 
-        const showLanguage = page1.answer.language ?? feed.language;
-        const showTitle = page1.answer.title ?? feed.title;
         const mergedCopy = mergeCopies(usedCopies);
+        if (!pageStop) {
+          for (const [index, match] of titles) {
+            if (match.episode)
+              foundByIndex.set(index, { episode: match.episode, feed: mergedCopy });
+          }
+        }
 
         await Promise.all(
-          group.map(async ([position], index) => {
+          group.map(async ([position, reference], index) => {
+            if (position in results) return;
             const found = foundByIndex.get(index);
-            const lookup: FoundEpisode | EpisodeMiss = found
-              ? {
-                  episode: found.episode,
-                  feed: found.feed,
-                  reference: feed,
-                  status: 'found',
-                  ...(showLanguage && { showLanguage }),
-                  ...(showTitle && { showTitle }),
-                }
-              : {
+            results[position] = found
+              ? await answerFound(found.episode, found.feed)
+              : await proceed({
                   episodesInFeed,
                   feed: mergedCopy,
                   status: 'not_listed',
+                  ...('appleTitle' in reference && {
+                    candidates: titles.get(index)?.candidates ?? [],
+                  }),
                   ...(pageStop && { hasMorePages: true, pageStop }),
                   ...(oldestMs !== undefined && { oldestMs }),
-                };
-            results[position] = await proceed(lookup);
+                });
           }),
         );
       }),
@@ -441,7 +492,8 @@ export class FeedService {
     tryClaimFetch: () => boolean,
     options: {
       hasMoreWork: () => boolean;
-      onPage: (reading: Extract<FileReading<Operation>, { ok: true }>) => void;
+      followOverlaps?: boolean;
+      onPage: (reading: Extract<FileReading<Operation>, { ok: true }>) => void | Promise<void>;
       question: (
         excludeIds: string[],
       ) => { operation: Operation } & FileOperations[Operation]['request'];
@@ -478,12 +530,13 @@ export class FeedService {
       visited.add(normalizedNext);
       visited.add(normalizePageUrl(reading.finalUrl));
       const pageIds = reading.answer.episodeIds ?? [];
-      if (reading.answer.rawEpisodeCount === 0 || pageIds.length === 0) return;
+      if (!options.followOverlaps && (reading.answer.rawEpisodeCount === 0 || pageIds.length === 0))
+        return;
 
       pagesRead++;
       bytesUsed += reading.bodyBytes;
       for (const id of pageIds) seenIds.add(id);
-      options.onPage(reading);
+      await options.onPage(reading);
       nextUrl = reading.answer.nextPageUrl;
     }
     return undefined;
@@ -521,6 +574,8 @@ export class FeedService {
       availableLanguages: languages,
       episodeId: episode.id,
       feed,
+      ...(episode.pageUrl !== undefined && { pageUrl: episode.pageUrl }),
+      ...(episode.publishedMs !== undefined && { publishedMs: episode.publishedMs }),
       ...(showTitle && { showTitle }),
       ...(episode.title && { title: episode.title }),
     };
@@ -555,6 +610,7 @@ function toFileCall({ context, signal }: FeedCall): FileCall {
 const feedFile = ({ feedUrl }: FeedReference) => ({ kind: 'feed', url: feedUrl }) as const;
 
 function toEpisodeQuery(reference: EpisodeReference): EpisodeQuery {
+  if ('appleTitle' in reference) return { appleTitle: reference.appleTitle };
   return 'id' in reference
     ? reference.id
     : {
@@ -591,6 +647,7 @@ function mergeCounts(
   let newestToDateMs: number | undefined;
   let episodesInFeed = 0;
   let episodesWithChapters = 0;
+  let episodesWithNumber = 0;
   let episodesWithTranscript = 0;
   let matches = 0;
   let undatedLeftOut = 0;
@@ -599,6 +656,7 @@ function mergeCounts(
   for (const counts of countsList) {
     episodesInFeed += counts.episodesInFeed;
     episodesWithChapters += counts.episodesWithChapters;
+    episodesWithNumber += counts.episodesWithNumber;
     episodesWithTranscript += counts.episodesWithTranscript;
     matches += counts.matches;
     undatedLeftOut += counts.undatedLeftOut;
@@ -614,6 +672,7 @@ function mergeCounts(
   return {
     episodesInFeed,
     episodesWithChapters,
+    episodesWithNumber,
     episodesWithTranscript,
     matches,
     undatedLeftOut,

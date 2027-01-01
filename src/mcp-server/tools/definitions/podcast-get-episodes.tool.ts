@@ -43,6 +43,8 @@ import {
   noticeSchema,
   noticeTrailer,
   plural,
+  replacementLines,
+  replacementSchema,
 } from '../show-output.js';
 
 const NAME = 'podcast_get_episodes';
@@ -129,8 +131,9 @@ const resultSchema = z
       .enum(['not_listed', 'not_in_catalog', 'feed_unavailable', 'invalid_reference'])
       .optional()
       .describe(
-        'not_listed: the feed pages read do not have it. not_in_catalog: no show has that feed ID or Apple ID. feed_unavailable: the feed could not be read, so nothing is known. invalid_reference: not a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
+        'not_listed: the pages read did not identify one episode. not_in_catalog: no show has that feed ID or Apple ID. feed_unavailable: the feed could not be read, so nothing is known. invalid_reference: not a {feed_id}/{guid} value or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title).',
       ),
+    replaced_by: replacementSchema,
     guidance: z
       .string()
       .optional()
@@ -241,7 +244,7 @@ function recordSections(result: Result): string[] {
 export const podcastGetEpisodes = tool(NAME, {
   title: 'Get Podcast Episodes',
   description:
-    'Get everything a feed says about up to 25 episodes: full show notes, credited people, audio, transcript links, soundbites, location and license. Set include_chapters to read chapter lists. Takes episode values from podcast_list_episodes or pod.link and episodes.fm episode links. For what was said in an episode, use podcast_search_transcripts or podcast_get_transcript.',
+    'Get everything a feed says about up to 25 episodes: full show notes, credited people, audio, transcript links, soundbites, location and license. Set include_chapters to read chapter lists. Takes episode values from podcast_list_episodes or pod.link, episodes.fm and title-bearing Apple Podcasts episode links. For what was said in an episode, use podcast_search_transcripts or podcast_get_transcript.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -280,9 +283,9 @@ export const podcastGetEpisodes = tool(NAME, {
     {
       reason: 'invalid_episode_reference',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
+      when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title).',
       recovery:
-        'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.',
+        'Copy the episode value from a podcast_list_episodes row, or send a pod.link, episodes.fm or title-bearing Apple Podcasts episode link.',
     },
     {
       reason: 'feed_unavailable',
@@ -320,7 +323,7 @@ export const podcastGetEpisodes = tool(NAME, {
     const results = entries.map((entry): Result => {
       const { episode, input: sent } = entry;
       if (!('answer' in entry)) {
-        return { episode, found: false, miss: entry.miss, guidance: entry.guidance };
+        return { ...entry, found: false };
       }
       const { answer, feed } = entry;
       return answer.status === 'found'
@@ -373,6 +376,7 @@ export const podcastGetEpisodes = tool(NAME, {
         [
           `## ${result.found ? nameText(result.title) : code(result.episode)}`,
           `Found: ${result.found ? 'yes' : 'no'}${result.miss === undefined ? '' : `, ${result.miss}`}${result.input === undefined ? '' : ` | Input: ${code(result.input)}`}`,
+          ...replacementLines(result.replaced_by),
           ...(result.guidance === undefined ? [] : [escapeMarkdownInline(result.guidance)]),
         ].join('\n'),
         ...(result.found ? recordSections(result) : []),

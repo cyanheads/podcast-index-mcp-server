@@ -36,6 +36,29 @@ function pages() {
   return served;
 }
 
+it('counts numbered items once across overlapping pages and keeps AI declarations local', async () => {
+  const zero = '<itunes:episode>0</itunes:episode>';
+  const declared = '<podcast:txt purpose="ai-content">true</podcast:txt>';
+  const first = item('a', { rest: zero });
+  const { host } = serveShows({ 7001: rss(declared + next(2) + first) });
+  host.serve(url(2), rss(next(3) + first + item('b')));
+  host.serve(url(3), rss(item('c', { rest: zero + declared })));
+  const page = await ask(list, { shows, number: 0, offset: 1, limit: 1 });
+  expect(page.structured.episodes).toMatchObject([{ episode: '7001/c', ai_content: true }]);
+  expect(textOf(page.blocks)).toContain('AI content: yes');
+  const past = await ask(list, { shows, number: 0, offset: 2 });
+  expect(past.structured.total).toBe(2);
+  expect(past.notice).not.toContain('declare an episode number');
+  const none = await ask(list, { shows, number: 8 });
+  expect(none.notice).toContain('2 of 3 episodes declare an episode number');
+  const details = await ask(get, { episodes: ['7001/a', '7001/b', '7001/c'] });
+  expect(details.structured.results.map((row) => row.ai_content)).toEqual([
+    undefined,
+    undefined,
+    true,
+  ]);
+});
+
 it('merges tied dates in page order for oldest-first and handles a past-end offset', async () => {
   pages();
   const page = await ask(list, { shows, order: 'oldest', offset: 3, limit: 2 });

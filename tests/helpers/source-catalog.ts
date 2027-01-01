@@ -31,6 +31,7 @@ export interface SourceShow {
   /** When Podcast Index last stored the feed's episodes. */
   lastUpdate: SqliteValue | bigint;
   link: string | null;
+  newestEnclosureDuration?: SqliteValue | bigint;
   newestItemPubdate: SqliteValue | bigint;
   oldestItemPubdate: SqliteValue | bigint;
   originalUrl: string | null;

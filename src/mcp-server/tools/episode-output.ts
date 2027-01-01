@@ -94,6 +94,14 @@ export function linkText(label: string, url: string | undefined): string {
 
 // Episodes
 
+/** The publisher's declaration applies only to the channel or item carrying it. */
+export const aiContentSchema = z
+  .boolean()
+  .optional()
+  .describe(
+    'Whether the publisher declares use of AI-generated content in production. Absent when unknown.',
+  );
+
 /** What a list row and a whole episode have in common. */
 export const episodeSchema = z
   .object({
@@ -114,6 +122,7 @@ export const episodeSchema = z
       .optional()
       .describe('Absent when the feed does not declare it, which means a full episode.'),
     explicit: z.boolean().optional().describe('Absent when the feed does not declare it.'),
+    ai_content: aiContentSchema,
     transcript_formats: z
       .array(z.string())
       .describe(
@@ -132,23 +141,34 @@ export const episodeSchema = z
   .describe('One episode.');
 export type EpisodeRow = z.infer<typeof episodeSchema>;
 
+/** The feed's episode page and date, independent of the transcript file. */
+export function episodeCitation({
+  pageUrl,
+  publishedMs,
+}: Pick<EpisodeSummary, 'pageUrl' | 'publishedMs'>) {
+  return {
+    ...(publishedMs !== undefined && { published: isoTime(publishedMs) }),
+    ...(pageUrl !== undefined && { page_url: pageUrl }),
+  };
+}
+
 export function toEpisodeRow(episode: EpisodeSummary): EpisodeRow {
-  const { durationS, explicit, feedId, number, pageUrl, publishedMs, season, showTitle } = episode;
+  const { durationS, explicit, feedId, number, season, showTitle } = episode;
   return {
     episode: `${feedId}/${episode.id}`,
     feed_id: feedId,
     ...(showTitle !== undefined && { show_title: showTitle }),
     ...(episode.title !== undefined && { title: episode.title }),
-    ...(publishedMs !== undefined && { published: isoTime(publishedMs) }),
+    ...episodeCitation(episode),
     ...(durationS !== undefined && { duration_s: durationS }),
     ...(season !== undefined && { season }),
     ...(number !== undefined && { number }),
     ...(episode.type !== undefined && { type: episode.type }),
     ...(explicit !== undefined && { explicit }),
+    ...(episode.aiContent !== undefined && { ai_content: episode.aiContent }),
     transcript_formats: episode.transcriptTypes,
     transcript_languages: episode.transcriptLanguages,
     has_chapters: episode.hasChapters,
-    ...(pageUrl !== undefined && { page_url: pageUrl }),
   };
 }
 
@@ -177,6 +197,7 @@ export function episodeLines(
       `Number: ${row.number ?? 'Not given'}`,
       `Type: ${row.type ?? 'Not given'}`,
       `Explicit: ${yesNo(row.explicit)}`,
+      ...(row.ai_content === undefined ? [] : [`AI content: ${yesNo(row.ai_content)}`]),
     ].join(' | '),
     [
       `Transcripts: ${transcriptsText(row.transcript_formats ?? [], row.transcript_languages ?? [])}`,
@@ -355,6 +376,21 @@ export function episodeMissGuidance(feedId: number, miss: EpisodeMiss): string {
   }
   const { episodesInFeed, feed, hasMorePages, oldestMs } = miss;
   const copy = feed.status === 'stale' ? ` in the copy read at ${isoTime(feed.readAtMs)}` : '';
+  if (miss.candidates) {
+    if (hasMorePages) {
+      return miss.pageStop === 'limit'
+        ? `The Apple title could not be confirmed in feed ${feedId}${copy}. Linked pages remain beyond the page or size limit. Check the publisher’s site and use the episode reference from podcast_list_episodes.`
+        : `The Apple title could not be confirmed in feed ${feedId}${copy}. Some linked pages were not read. Call again to check for other episodes with the same title.`;
+    }
+    if (miss.candidates.length > 1) {
+      const choices = miss.candidates.map(
+        ({ id, publishedMs }) =>
+          `${feedId}/${id}${publishedMs === undefined ? '' : ` (${isoTime(publishedMs)})`}`,
+      );
+      return `The Apple title matches several episodes${copy}. Use the episode reference for the one you meant: ${choices.join(', ')}.`;
+    }
+    return `The title in the Apple link did not identify an episode in feed ${feedId}${copy}. Feeds do not carry Apple’s episode number. Search by title with podcast_list_episodes using shows ["${feedId}"].`;
+  }
   const oldest = oldestMs === undefined ? '' : `, the oldest from ${isoDay(oldestMs)}`;
   if (hasMorePages) {
     if (miss.pageStop === 'limit')
@@ -368,6 +404,8 @@ export function episodeMissGuidance(feedId: number, miss: EpisodeMiss): string {
 
 /** The file an answer came from, and those tried before it. */
 export const transcriptSchema = z.object({
+  published: episodeSchema.shape.published,
+  page_url: episodeSchema.shape.page_url,
   format: z.enum(TRANSCRIPT_FORMATS).optional().describe('What the file read turned out to be.'),
   language: z.string().optional().describe('The file’s declared language, else the show’s.'),
   source_url: z.string().optional().describe('The transcript file read, to cite.'),
@@ -412,11 +450,23 @@ export function toTranscript(
   };
 }
 
-/** The file read, on one line. Nothing when none was. */
-export function transcriptSourceLine({ format, language, source_url: url }: Transcript): string[] {
-  return url === undefined
-    ? []
-    : [`${markdownLink('Transcript', url)} | Format: ${format} | Language: ${nameText(language)}`];
+/** The publisher's episode citation, followed by the file read when there is one. */
+export function transcriptSourceLine({
+  format,
+  language,
+  source_url: url,
+  published,
+  page_url,
+}: Transcript): string[] {
+  return [
+    ...(published === undefined ? [] : [`Published: ${published}`]),
+    ...(page_url === undefined ? [] : [markdownLink('Episode page', page_url)]),
+    ...(url === undefined
+      ? []
+      : [
+          `${markdownLink('Transcript', url)} | Format: ${format} | Language: ${nameText(language)}`,
+        ]),
+  ];
 }
 
 export function failedFormatsSection({ failed_formats: failed }: Transcript): string[] {

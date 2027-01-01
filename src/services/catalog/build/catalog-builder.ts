@@ -32,6 +32,7 @@ import {
 } from './download.js';
 import { finishStore, loadStore, readLookalikes, readRecommendations } from './load.js';
 import { checkStore, clearBuildDir, publishStore, removeOtherStores } from './publish.js';
+import { readReplacements } from './read-replacements.js';
 import { BAD_ARCHIVE, DISK_TOO_SMALL, gigabytes, unpackArchive } from './unpack.js';
 
 /** The most a build has on disk at once, during the load, for each byte of the archive. */
@@ -138,6 +139,9 @@ export class CatalogBuilder {
       await downloadDailyFile(this.#download, 'lookalike_feeds_all.csv'),
       this.#report,
     );
+    const replacements = await readReplacements(
+      await downloadDailyFile(this.#download, 'podcastindex_dead_feeds.csv'),
+    );
     const { path: archivePath, remote } = await downloadArchive(this.#download, available);
 
     enter('unpacking', 'Unpacking the archive.');
@@ -149,6 +153,7 @@ export class CatalogBuilder {
       sourcePath,
       storePath,
       recommendations,
+      replacements,
       lookalikes,
       snapshotDate: remote.snapshotDate,
       report: this.#report,

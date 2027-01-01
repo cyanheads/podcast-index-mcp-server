@@ -15,6 +15,7 @@ import {
   tokensBefore,
   unifyForms,
 } from './normalize.js';
+import { termAlternatives } from './spellings.js';
 
 const MAX_TERMS = 32;
 const MAX_CHARACTERS = 1_000;
@@ -38,6 +39,8 @@ export const LOWERCASE_OR_NOTICE =
 
 /** A parsed query. Terms are folded: tokens joined by single spaces. */
 export interface ParsedQuery {
+  /** Extra indexed words grouped by the one input term they represent. */
+  alternatives?: Map<string, string[]>;
   /**
    * The query with uppercase `NOT` kept as a regular word, for when a show or episode title holds
    * capital `NOT`. Set when `NOT` excluded a term directly, no ASCII `-` was used, and the result
@@ -49,10 +52,16 @@ export interface ParsedQuery {
    * that dash (`Foo –Bar`). Set when a Unicode dash excluded a term and no ASCII `-` was used.
    */
   asUnicodeDashTitle?: ParsedQuery;
-  /** Original spelling for terms whose middle dot would otherwise display as a space. */
+  /** Caller spelling for terms whose punctuation would otherwise be lost. */
   dotted?: Map<string, string>;
   /** Terms no result may hold. */
   excluded: string[];
+  /** A quoted exclusion can have the same folded text as an expanded positive term. */
+  excludedAlternatives?: Map<string, string[]>;
+  /** An exclusion can use a different spelling than a required term. */
+  excludedSpellings?: Map<string, string>;
+  /** Expanded inside each OR group before duplicate groups are removed. Quotes bind per occurrence. */
+  expandedGroups?: string[][];
   /** Every group must match. The terms inside one group are alternatives. */
   groups: string[][];
   /** Whether lowercase `or` stood between two positive searchable terms (so its notice was emitted). */
@@ -63,6 +72,9 @@ export interface ParsedQuery {
   notTargets?: string[];
   /** Sentences saying where the query was read other than as written. */
   rereadings: string[];
+  /** Raw plain words, the only input eligible for a spacing correction. */
+  spacing?: string;
+  spellingNotices?: string[];
   /** The query as a `titleKey`, to compare with whole titles. Set only for plain words or one phrase. */
   title?: string;
   /** Folded targets excluded by a leading Unicode dash (used to verify raw titles). */
@@ -101,6 +113,7 @@ function hasLostGroup(text: string): boolean {
 
 interface PieceToken {
   folded?: string;
+  original?: string;
   piece: RegExpExecArray;
   plain?: string;
   startsAtBoundary: boolean;
@@ -129,7 +142,7 @@ function parsePieces(
   text: string,
   { allCaps, literalNot, literalUnicodeDash, throwOnErrors }: ParseOptions,
 ): InternalParseResult | undefined {
-  const groups: string[][] = [];
+  const groups: number[][] = [];
   const excluded = new Set<string>();
   const isPositive = new Array<boolean>(pieces.length).fill(false);
   const notTargets = new Set<string>();
@@ -202,8 +215,8 @@ function parsePieces(
       continue;
     }
     isPositive[index] = true;
-    if (pendingOr) groups.at(-1)?.push(term);
-    else groups.push([term]);
+    if (pendingOr) groups.at(-1)?.push(index);
+    else groups.push([index]);
     pendingOr = false;
     joinable = true;
   }
@@ -242,15 +255,47 @@ function parsePieces(
   const unicodeDashTargetList = [...unicodeDashTargets];
   const joined = new Map<string, string>();
   const dotted = new Map<string, string>();
-  for (const { piece, term, plain } of pieces) {
+  const alternatives = new Map<string, string[]>();
+  const byOccurrence = new Map<number, string[]>();
+  const excludedAlternatives = new Map<string, string[]>();
+  const excludedSpellings = new Map<string, string>();
+  const notices = new Set<string>();
+  for (const [index, { original, piece, term, plain }] of pieces.entries()) {
+    const raw = (piece[2] ?? piece[0]).replace(LEADING_DASH, '').trim();
+    const labels = isPositive[index] ? dotted : excludedSpellings;
+    if (/[\uE001\uE002]/u.test(term)) labels.set(term, original ?? raw);
+    if (piece[2] === undefined && (isPositive[index] || excluded.has(term))) {
+      const extra = termAlternatives(raw, term, notices, terms);
+      if (extra.length) {
+        if (isPositive[index]) byOccurrence.set(index, extra);
+        (isPositive[index] ? alternatives : excludedAlternatives).set(term, extra);
+      }
+      if (extra.length && term.includes(' ')) labels.set(term, raw);
+    }
     if (!plain) continue;
     joined.set(term, plain);
-    dotted.set(term, (piece[2] ?? piece[0]).replace(LEADING_DASH, '').trim());
+    labels.set(term, raw);
   }
 
+  const at = (index: number) => (pieces[index] as PieceToken).term;
   const parsed: ParsedQuery = {
-    ...(joined.size && { joined, dotted }),
-    groups: distinct(groups),
+    ...(joined.size && { joined }),
+    ...(dotted.size && { dotted }),
+    ...(alternatives.size && {
+      alternatives,
+      expandedGroups: distinct(
+        groups.map((group) => group.flatMap((i) => [at(i), ...(byOccurrence.get(i) ?? [])])),
+      ),
+    }),
+    ...(excludedAlternatives.size && { excludedAlternatives }),
+    ...(excludedSpellings.size && { excludedSpellings }),
+    ...(notices.size && { spellingNotices: [...notices] }),
+    ...(isPlain &&
+      !phrases &&
+      !literalNot &&
+      !literalUnicodeDash &&
+      !pieces.some(({ piece }) => /^(?:AND|OR|NOT)$/.test(piece[0])) && { spacing: text }),
+    groups: distinct(groups.map((group) => group.map(at))),
     excluded: [...excluded],
     rereadings: [
       ...(strayOr ? ['An OR without a word to match on both sides was ignored.'] : []),
@@ -307,11 +352,26 @@ export function parseQuery(query: string): ParsedQuery {
     );
   }
   const text = unifyForms(query).replace(/[“”„‟«»]/g, '"');
+  // Compatibility folding can change offsets. Only reuse the original token after checking it.
+  const originals =
+    text !== query && /[+#♯＋＃]/u.test(query)
+      ? Array.from(
+          query
+            .replace(/[“”„‟«»＂]/g, '"')
+            .replaceAll('－', '-')
+            .matchAll(PIECE),
+        )
+      : [];
   const pieces: PieceToken[] = Array.from(text.matchAll(PIECE), (piece) => ({
     piece,
     startsAtBoundary: piece.index === 0 || WHITESPACE.test(text[piece.index - 1] ?? ''),
     term: foldKey(piece[2] ?? piece[0]),
   }));
+  for (const [i, source] of originals.entries()) {
+    const token = pieces[i];
+    if (token && unifyForms(source[0]) === token.piece[0])
+      token.original = (source[2] ?? source[0]).replace(LEADING_DASH, '').trim();
+  }
   if (text.includes('·') || text.includes('•')) {
     // Keep a literal phrase such as "el la" distinct from el·la even in one query.
     const spellings = new Map<string, Set<string>>();
@@ -532,8 +592,23 @@ export function toFts5(
 }
 
 /** Whether a folded term, or a phrase of them, occurs in a field. */
-export const holds = ({ text, joined }: SearchFieldText, term: string) =>
-  text.includes(` ${term} `) || !!joined?.text.includes(` ${term} `);
+export const holds = ({ text, joined, alternate }: SearchFieldText, term: string) =>
+  text.includes(` ${term} `) ||
+  !!joined?.text.includes(` ${term} `) ||
+  !!alternate?.text.includes(` ${term} `);
+
+/** Expand after parsing, so grammar, titles and the caller’s term budget stay literal. */
+export function expandedTerms(query: ParsedQuery): ParsedQuery {
+  if (!query.alternatives && !query.excludedAlternatives) return query;
+  return {
+    ...query,
+    groups: query.expandedGroups ?? query.groups,
+    excluded: query.excluded.flatMap((term) => [
+      term,
+      ...(query.excludedAlternatives?.get(term) ?? []),
+    ]),
+  };
+}
 
 /** A dotted word can match a joined publisher spelling, never two ordinary words. */
 export function withJoinedTerms(query: ParsedQuery): ParsedQuery {
@@ -543,6 +618,9 @@ export function withJoinedTerms(query: ParsedQuery): ParsedQuery {
   return {
     ...query,
     groups: query.groups.map((group) => group.map(spelling)),
+    ...(query.expandedGroups && {
+      expandedGroups: query.expandedGroups.map((group) => group.map(spelling)),
+    }),
     excluded: query.excluded.map(spelling),
   };
 }
@@ -564,6 +642,10 @@ export function firstTerm(field: SearchText, terms: readonly string[]): number |
   const { text } = field;
   const found = terms.map((term) => text.indexOf(` ${term} `)).filter((at) => at !== -1);
   const at = found.length > 0 ? field.offsetOf(tokensBefore(text, Math.min(...found))) : undefined;
-  const joined = field.joined && firstTerm(field.joined, terms);
-  return at === undefined ? joined : joined === undefined ? at : Math.min(at, joined);
+  const earliest = Math.min(
+    at ?? Infinity,
+    field.joined ? (firstTerm(field.joined, terms) ?? Infinity) : Infinity,
+    field.alternate ? (firstTerm(field.alternate, terms) ?? Infinity) : Infinity,
+  );
+  return earliest === Infinity ? undefined : earliest;
 }

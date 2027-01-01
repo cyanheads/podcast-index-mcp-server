@@ -65,7 +65,7 @@ export type ShowReference =
 export type EpisodeLink =
   | { appleId: number; id: string; kind: 'share_guid' }
   | { appleId: number; fallbackId?: string; kind: 'share_md5'; md5: string }
-  | { appleId: number; episodeId: string; kind: 'apple_episode' };
+  | { appleId: number; episodeId: string; kind: 'apple_episode'; title?: string };
 
 /** An ID held exactly, or nothing a catalog row could equal. */
 function integer(digits: string): number | undefined {
@@ -157,7 +157,15 @@ export function parseEpisodeLink(input: string): EpisodeLink | undefined {
     ) {
       return;
     }
-    return { appleId, episodeId, kind: 'apple_episode' };
+    const result = { appleId, episodeId, kind: 'apple_episode' } as const;
+    const slug = /\/podcast\/([^/]+)\/id\d+(?:\/|$)/i.exec(link.pathname)?.[1];
+    if (!slug) return result;
+    try {
+      return { ...result, title: decodeURIComponent(slug) };
+    } catch (error) {
+      if (error instanceof URIError) return result;
+      throw error;
+    }
   }
   if (!EPISODE_SHARE_HOSTS.has(host)) return;
   const beforeId = APPLE_ID_LINKS.get(host);

@@ -11,7 +11,7 @@ import { decodeXML, escapeText } from 'entities';
 import { type Handler, Parser } from 'htmlparser2';
 import { HTML_ELEMENTS, oneLine } from '@/services/text/html.js';
 import { httpUrl, resolveHttpUrl } from '@/services/text/http-url.js';
-import { collapseWhitespace } from '@/services/text/normalize.js';
+import { collapseWhitespace, foldKey } from '@/services/text/normalize.js';
 import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 import { TooLargeError } from '@/services/text/too-large-error.js';
 import { parseDate, parseSeconds } from './dates.js';
@@ -71,7 +71,8 @@ const ITEM_FIELDS: FieldKinds = new Map([
       ' ',
     ),
   ),
-  ...fieldsOf('html', NOTES),
+  ...fieldsOf('html', [...NOTES, 'itunes:subtitle']),
+  ...fieldsOf('line', ['podcast:txt']),
   ...fieldsOf(
     'attributes',
     'enclosure itunes:image podcast:chapters podcast:transcript psc:chapters'.split(' '),
@@ -80,6 +81,8 @@ const ITEM_FIELDS: FieldKinds = new Map([
 
 /** Everything read from the channel, or from the root of an Atom feed. */
 const FEED_FIELDS: FieldKinds = new Map([
+  ...fieldsOf('html', NOTES),
+  ...fieldsOf('line', ['itunes:type', 'podcast:txt']),
   ...fieldsOf(
     'line',
     'dc:language itunes:new-feed-url itunes:title language podcast:funding podcast:license podcast:location podcast:medium podcast:person podcast:trailer title'.split(
@@ -329,6 +332,14 @@ class FeedReader implements Partial<Handler> {
   }
 
   #openElement(name: string, attributes: Record<string, string>, depth: number): void {
+    // Never capture verification text, even inside a description or a malformed field.
+    if (
+      name === 'podcast:txt' &&
+      (this.#capture || keyword(decodeXML(attributes.purpose ?? '')) !== 'ai-content')
+    ) {
+      if (this.#capture) this.#capture.hiddenDepth ??= depth;
+      return;
+    }
     if (this.#capture) {
       if (!this.#endsCapture(this.#capture, name, depth)) {
         this.#openInCapture(this.#capture, name, attributes, depth);
@@ -475,9 +486,10 @@ type ParsedShow = Omit<ParsedFeed, 'episodes'>;
  */
 function checkSize({
   notes = '',
+  description = '',
   ...values
-}: Partial<ParsedEpisode> | (ParsedShow & { notes?: string })): void {
-  let total = notes.length;
+}: Partial<ParsedEpisode & ParsedShow>): void {
+  let total = notes.length + description.length;
   const measure = (value: unknown): void => {
     if (typeof value === 'string') {
       total += value.length;
@@ -493,6 +505,12 @@ function checkSize({
 // Fields to values. One that is missing or unreadable is left out.
 
 function toShow(fields: Fields, baseUrl?: string): ParsedShow {
+  const aiContent = aiContentOf(fields);
+  const description = notesOf(fields);
+  const showType = firstOf(fields, ['itunes:type'], ({ text }) => {
+    const type = keyword(text);
+    return type === 'serial' || type === 'episodic' ? type : undefined;
+  });
   const title = lineOf(fields, ['title', 'itunes:title']);
   const language = firstOf(fields, ['language', 'dc:language'], ({ text }) => toLanguage(text));
   const license = firstOf(fields, ['podcast:license'], toLicense);
@@ -506,6 +524,9 @@ function toShow(fields: Fields, baseUrl?: string): ParsedShow {
     funding: allOf(fields, 'podcast:funding', toFunding),
     people: allOf(fields, 'podcast:person', toCredit),
     trailers: allOf(fields, 'podcast:trailer', toTrailer),
+    ...(aiContent !== undefined && { aiContent }),
+    ...(description && { description }),
+    ...(showType && { showType }),
     ...(title && { title }),
     ...(language && { language }),
     ...(license && { license }),
@@ -524,6 +545,7 @@ function toNextPageUrl(field: Field, baseUrl?: string): string | undefined {
 }
 
 function toEpisode(fields: Fields): ParsedEpisode {
+  const aiContent = aiContentOf(fields);
   const audio = audioOf(fields);
   const chapters = allOf(fields, 'psc:chapter', toChapter);
   const chaptersUrl = firstOf(fields, ['podcast:chapters'], linkedUrl);
@@ -533,7 +555,6 @@ function toEpisode(fields: Fields): ParsedEpisode {
   const imageUrl = firstOf(fields, ['itunes:image'], linkedUrl);
   const license = firstOf(fields, ['podcast:license'], toLicense);
   const location = locationOf(fields);
-  const notes = notesOf(fields);
   const number = firstOf(fields, ['itunes:episode', 'podcast:episode'], ({ text }) =>
     toNumber(text, /^\d{1,9}(?:\.\d{1,9})?$/),
   );
@@ -545,6 +566,7 @@ function toEpisode(fields: Fields): ParsedEpisode {
     toNumber(text, /^\d{1,9}$/),
   );
   const title = lineOf(fields, ['title', 'itunes:title']);
+  const notes = notesOf(fields) ?? subtitleOf(fields, title);
   const type = firstOf(fields, ['itunes:episodetype'], ({ text }) =>
     EPISODE_TYPES.find((type) => type === keyword(text)),
   );
@@ -560,6 +582,7 @@ function toEpisode(fields: Fields): ParsedEpisode {
     people: allOf(fields, 'podcast:person', toCredit),
     soundbites: allOf(fields, 'podcast:soundbite', toSoundbite),
     transcripts: allOf(fields, 'podcast:transcript', toTranscriptLink),
+    ...(aiContent !== undefined && { aiContent }),
     ...(audio && { audio }),
     ...(chapters.length > 0 && { chapters: chapters.sort((a, b) => a.startS - b.startS) }),
     ...(chaptersUrl && { chaptersUrl }),
@@ -660,8 +683,24 @@ function audioOf(fields: Fields): Audio | undefined {
   return other;
 }
 
+function aiContentOf(fields: Fields): boolean | undefined {
+  return firstOf(fields, ['podcast:txt'], ({ text }) => {
+    const value = keyword(text);
+    if (value === 'true' || value === 'false') return value === 'true';
+    return;
+  });
+}
+
+function subtitleOf(fields: Fields, title: string | undefined): string | undefined {
+  const subtitle = firstOf(fields, ['itunes:subtitle'], ({ text }) => notesToMarkdown(text));
+  if (!title || !subtitle) return subtitle;
+  const folded = foldKey(title);
+  const repeatsTitle = folded ? folded === foldKey(subtitle) : title === subtitle;
+  return repeatsTitle ? undefined : subtitle;
+}
+
 /**
- * The longest of an item's notes that shows anything, since publishers put an
+ * The longest description that shows anything, since publishers put an
  * excerpt or a bare tracking image in some of the elements.
  */
 function notesOf(fields: Fields): string | undefined {

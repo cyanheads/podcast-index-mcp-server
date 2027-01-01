@@ -24,13 +24,15 @@ import {
   deferredNotice,
   deferredSchema,
   joinNotices,
-  missGuidance,
+  missDetails,
   nameText,
   noticeSchema,
   noticeTrailer,
   plural,
   relatedShowLine,
   relatedShowSchema,
+  replacementLines,
+  replacementSchema,
   type SharedIdentifier,
   sharedIdentifierNotice,
   showSchema,
@@ -131,6 +133,7 @@ export const podcastGetRelatedShows = tool(NAME, {
             )
               .optional()
               .describe('Feeds that carry the same episodes, as automated labels to verify.'),
+            replaced_by: replacementSchema,
             guidance: z
               .string()
               .optional()
@@ -201,7 +204,11 @@ export const podcastGetRelatedShows = tool(NAME, {
     const inputs = taken.map(({ input: sent, reference }, index) => {
       const connection = connections[index];
       if (!connection?.found)
-        return { input: sent, found: false, guidance: missGuidance(reference, snapshotDate) };
+        return {
+          input: sent,
+          found: false,
+          ...missDetails(reference, snapshotDate, connection?.replacement),
+        };
       const { other_match_count: count, ...details } = connection;
       if (count) shared.push({ input: sent, feedId: details.feed_id, count });
       return { input: sent, ...details };
@@ -280,6 +287,7 @@ export const podcastGetRelatedShows = tool(NAME, {
           `## ${code(show.input)}`,
           `Found: ${show.found ? 'yes' : 'no'}`,
           ...(show.guidance === undefined ? [] : [escapeMarkdownInline(show.guidance)]),
+          ...replacementLines(show.replaced_by),
           ...(show.feed_id === undefined
             ? []
             : [

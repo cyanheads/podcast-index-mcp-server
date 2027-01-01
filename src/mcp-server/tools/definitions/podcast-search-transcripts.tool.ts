@@ -18,6 +18,7 @@ import {
   readEpisodeInputs,
 } from '../episode-input.js';
 import {
+  episodeCitation,
   episodeMissGuidance,
   failedFormatsSection,
   listSection,
@@ -43,6 +44,8 @@ import {
   noticeSchema,
   noticeTrailer,
   plural,
+  replacementLines,
+  replacementSchema,
 } from '../show-output.js';
 import { isTranscriptLanguage } from '../transcript-language.js';
 
@@ -75,9 +78,10 @@ const resultSchema = z
         'invalid_reference',
       ])
       .describe(
-        'Only searched means the words were looked for. no_transcript: the feed links none, or none in language. unavailable: it links some, but no file could be read. not_listed: the feed pages read do not have the episode. not_in_catalog: no show has that feed ID or Apple ID. feed_unavailable: the feed could not be read. invalid_reference: not a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
+        'Only searched means the words were looked for. no_transcript: the feed links none, or none in language. unavailable: it links some, but no file could be read. not_listed: the pages read did not identify one episode. not_in_catalog: no show has that feed ID or Apple ID. feed_unavailable: the feed could not be read. invalid_reference: not a {feed_id}/{guid} value or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title).',
       ),
     ...transcriptSchema.shape,
+    replaced_by: replacementSchema,
     available_languages: z
       .array(z.string())
       .optional()
@@ -143,7 +147,8 @@ function toResult(
   const { episode, input } = entry;
   const identity = { episode, ...(input !== undefined && { input }) };
   if (!('answer' in entry)) {
-    return { ...identity, status: entry.miss, matches: [], guidance: entry.guidance };
+    const { miss, ...unresolved } = entry;
+    return { ...unresolved, status: miss, matches: [] };
   }
   const { answer, feed } = entry;
   if (answer.status === 'not_listed' || answer.status === 'feed_unavailable') {
@@ -157,6 +162,7 @@ function toResult(
   }
   const heading = {
     ...identity,
+    ...episodeCitation(answer),
     ...(answer.title !== undefined && { title: answer.title }),
     ...(answer.showTitle !== undefined && { show_title: answer.showTitle }),
     status: answer.status,
@@ -267,7 +273,7 @@ function zeroNotice(results: readonly Result[], hasExclusion: boolean): string |
 export const podcastSearchTranscripts = tool(NAME, {
   title: 'Search Podcast Transcripts',
   description:
-    'Find where something was said in up to 25 episodes. Use episode values from podcast_list_episodes (has_transcript finds transcript links) or pod.link and episodes.fm episode links. Matches give the speaker and times when known, and the transcript URL to cite. A quoted phrase can join two adjacent passages with the same speaker label or both unlabeled. Continue the search with match_offset. For context use podcast_get_transcript with start_s as from_s, or offset at the first passage or one or two earlier. Read both passages to check a crossing quote. Zero matches cannot establish that something was never said. no_match counts terms separately. no_transcript and unavailable mean nothing was searched.',
+    'Find where something was said in up to 25 episodes. Use episode values from podcast_list_episodes (has_transcript finds transcript links) or pod.link, episodes.fm and title-bearing Apple Podcasts episode links. Matches give the speaker and times when known, and the transcript URL to cite. A quoted phrase can join two adjacent passages with the same speaker label or both unlabeled. Continue the search with match_offset. For context use podcast_get_transcript with start_s as from_s, or offset at the first passage or one or two earlier. Read both passages to check a crossing quote. Zero matches cannot establish that something was never said. no_match counts terms separately. no_transcript and unavailable mean nothing was searched.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -275,7 +281,7 @@ export const podcastSearchTranscripts = tool(NAME, {
     query: z
       .string()
       .describe(
-        'Use one to three distinctive words, ignoring case and accents. All must match in one passage unless a quoted phrase crosses into the next with the same speaker label or both unlabeled. Catalan l·l also matches ll. There is no stemming, so use mite OR mites. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: varroa OR "mite treatment".',
+        'Use one to three distinctive words, ignoring case and accents. All must match in one passage unless a quoted phrase crosses into the next with the same speaker label or both unlabeled. Catalan l·l also matches ll. An unquoted hyphenated word also finds its joined form. Quote a term to skip that expansion and Arabic spelling alternatives. There is no stemming, so use mite OR mites. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: varroa OR "mite treatment".',
       ),
     language: z
       .string()
@@ -336,9 +342,9 @@ export const podcastSearchTranscripts = tool(NAME, {
     {
       reason: 'invalid_episode_reference',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
+      when: 'No entry in episodes is a {feed_id}/{guid} value or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title).',
       recovery:
-        'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.',
+        'Copy the episode value from a podcast_list_episodes row, or send a pod.link, episodes.fm or title-bearing Apple Podcasts episode link.',
     },
     {
       reason: 'feed_unavailable',
@@ -417,6 +423,7 @@ export const podcastSearchTranscripts = tool(NAME, {
     const notice = joinNotices([
       sharedNotice,
       ...query.rereadings,
+      ...(query.spellingNotices ?? []),
       limitNotice,
       unsearched > 0
         ? `${searched === 0 ? 'Nothing was searched, so this says nothing about what was said' : `${unsearched} of ${plural(results.length, 'episode')} ${unsearched === 1 ? 'was' : 'were'} not searched`}: see guidance on ${unsearched === 1 ? 'that result' : 'those results'}.`
@@ -452,6 +459,7 @@ export const podcastSearchTranscripts = tool(NAME, {
             ? []
             : [`next match offset ${result.next_match_offset}`]),
           ...transcriptSourceLine(result),
+          ...replacementLines(result.replaced_by),
           ...(result.available_languages
             ? [
                 `Available languages: ${escapeMarkdownInline(result.available_languages.join(', '))}`,

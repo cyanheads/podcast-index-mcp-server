@@ -121,7 +121,7 @@ export const podcastSearchShows = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Words that must all match, ignoring case and accents. Catalan l·l and ll match each other. Other words match only in the form typed: beekeeper does not find beekeepers, so join the forms with OR, and leave out words like "podcast". "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: beekeeping OR "urban farming" -politics. Omit to browse.',
+        'Words that must all match, ignoring case and accents. Catalan l·l and ll match each other. Unquoted words also find joined hyphens, joined initials in names, Arabic spelling variants and whole titles with different spacing. No stemming: beekeeper does not find beekeepers, so join the forms with OR and leave out words like "podcast". "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it: beekeeping OR "urban farming" -politics. Omit to browse.',
       ),
     search_in: z
       .enum(['all', 'title', 'author'])
@@ -159,6 +159,20 @@ export const podcastSearchShows = tool(NAME, {
       .optional()
       .describe(
         'At least this episode_count, which can be months old and stops at 1,000 for most shows.',
+      ),
+    min_minutes: z
+      .number()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Minimum length in minutes, inclusive, of the newest enclosure in the catalog. Unknown lengths are excluded. Other episodes may differ.',
+      ),
+    max_minutes: z
+      .number()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Maximum length in minutes, inclusive, of the newest enclosure in the catalog. Unknown lengths are excluded. Check individual episodes with podcast_list_episodes.',
       ),
     exclude_explicit: z
       .boolean()
@@ -246,6 +260,12 @@ export const podcastSearchShows = tool(NAME, {
       thrownBy: 'service',
     },
     {
+      reason: 'invalid_length',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'min_minutes is greater than max_minutes.',
+      recovery: 'Send min_minutes less than or equal to max_minutes, or omit one bound.',
+    },
+    {
       reason: 'invalid_date',
       code: JsonRpcErrorCode.ValidationError,
       when: 'A date is not one this tool can read.',
@@ -262,6 +282,13 @@ export const podcastSearchShows = tool(NAME, {
   ],
 
   async handler(input, ctx) {
+    const { min_minutes: minMinutes, max_minutes: maxMinutes } = input;
+    if (minMinutes !== undefined && maxMinutes !== undefined && minMinutes > maxMinutes) {
+      throw ctx.fail(
+        'invalid_length',
+        `min_minutes ${minMinutes} is greater than max_minutes ${maxMinutes}.`,
+      );
+    }
     const query = input.query?.trim() ? parseQuery(input.query) : undefined;
     const readDate = (field: 'added_since' | 'published_since') => {
       const bound = readDateInput(field, input[field], 'start', (message, data) =>
@@ -289,6 +316,8 @@ export const podcastSearchShows = tool(NAME, {
         ...(publishedSince !== undefined && { publishedSince }),
         ...(addedSince !== undefined && { addedSince }),
         ...(input.min_episodes !== undefined && { minEpisodes: input.min_episodes }),
+        ...(minMinutes !== undefined && { minMinutes }),
+        ...(maxMinutes !== undefined && { maxMinutes }),
         excludeExplicit: input.exclude_explicit,
         sort,
         limit,
@@ -309,11 +338,24 @@ export const podcastSearchShows = tool(NAME, {
       ...(result.isTitle ? [SHOW_NOT_AS_WORD] : []),
       ...(result.unicodeDashTitle ? [SHOW_DASH_AS_TITLE] : []),
       ...rereadings,
+      ...(readAs?.spellingNotices ?? []),
+      result.expandedExclusion
+        ? 'Exclusions also check joined spellings of names and keyboard variants. Quote an excluded term to keep its spelling, for example -"coop".'
+        : undefined,
+      result.spacing
+        ? `Possible titles with different spacing: ${result.spacing.join(', ')}. Quote the query to omit spacing alternatives.`
+        : undefined,
+      result.alternateNames && !readAs?.spellingNotices?.length
+        ? 'Includes alternate matches from joined spellings of names or Arabic keyboard variants. Quote the term to omit these alternatives.'
+        : undefined,
       limitNotice,
       pastSnapshotNotice(
         { published_since: publishedSince, added_since: addedSince },
         snapshotDate,
       ),
+      input.min_episodes !== undefined && input.min_episodes > 1_000
+        ? `Many catalog counts stop at 1,000, so min_episodes ${input.min_episodes} can miss qualifying shows. Try min_episodes 1000, then check episodes_in_feed with podcast_list_episodes and full_count true. Counts cover only the feed pages read.`
+        : undefined,
       total === 0 ? zeroNotice(readAs, searchIn, noMatch) : undefined,
       total > 0 && shows.length === 0
         ? pastEndNotice(offset, total, limit, 'matching show')

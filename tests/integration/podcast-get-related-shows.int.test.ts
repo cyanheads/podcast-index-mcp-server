@@ -83,7 +83,7 @@ it('publishes whole numbers as plain integers, without the range of a double', (
   const lists = ['also_recommended', 'inputs.recommending_shows', 'inputs.recommended_shows'];
   const integers = [...lists, 'inputs.other_feeds'].flatMap((list) => [
     `${list}.total`,
-    ...['episode_count', 'feed_id', 'popularity', 'recommended_by'].map(
+    ...['episode_count', 'feed_id', 'newest_duration_s', 'popularity', 'recommended_by'].map(
       (field) => `${list}.shows.${field}`,
     ),
   ]);
@@ -97,6 +97,7 @@ it('publishes whole numbers as plain integers, without the range of a double', (
   expect(numbersIn(podcastGetRelatedShows.output)).toEqual({
     ...Object.fromEntries(integers.map((path) => [path, { type: 'integer' }])),
     'inputs.other_feeds.shows.confidence': { type: 'number' },
+    'inputs.replaced_by': { type: 'integer', minimum: 1 },
   });
 });
 

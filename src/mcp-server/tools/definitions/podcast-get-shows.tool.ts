@@ -10,8 +10,10 @@ import { escapeMarkdownInline, markdownLink } from '@cyanheads/mcp-ts-core/utils
 import { getCatalogService } from '@/services/catalog/catalog-service.js';
 import { FEED_STATUSES, type FeedDetailsResult } from '@/services/feeds/feed-operations.js';
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
+import { collapseWhitespace } from '@/services/text/normalize.js';
 import { toFeedReference } from '../episode-input.js';
 import {
+  aiContentSchema,
   FEED_STATUS_TEXT,
   feedDates,
   futureFeedNotice,
@@ -41,16 +43,20 @@ import {
 } from '../show-input.js';
 import {
   asOfText,
+  block,
   code,
   deferredLine,
   deferredNotice,
   deferredSchema,
   joinNotices,
-  missGuidance,
+  missDetails,
   nameText,
+  newestText,
   noticeSchema,
   noticeTrailer,
   plural,
+  replacementLines,
+  replacementSchema,
   showLines,
   showSchema,
 } from '../show-output.js';
@@ -59,6 +65,19 @@ const MAX_SHOWS = 100;
 const MAX_FEEDS = 10;
 
 const feedDetailsSchema = z.object({
+  ai_content: aiContentSchema,
+  description: z
+    .string()
+    .optional()
+    .describe(
+      'Channel description as Markdown, omitted when it repeats the catalog description apart from whitespace.',
+    ),
+  show_type: z
+    .enum(['serial', 'episodic'])
+    .optional()
+    .describe(
+      'Listening order declared by the show. For serial shows try podcast_list_episodes with order "oldest".',
+    ),
   status: z.enum(FEED_STATUSES).describe(FEED_STATUS_TEXT),
   http_status: httpStatusSchema,
   read_at: z.string().optional().describe('When the feed was read, ISO 8601 UTC.'),
@@ -121,13 +140,23 @@ const feedDetailsSchema = z.object({
 });
 type FeedDetails = z.infer<typeof feedDetailsSchema>;
 
-function toFeedDetails(result: FeedDetailsResult, today: string): FeedDetails {
+function toFeedDetails(
+  result: FeedDetailsResult,
+  today: string,
+  catalogDescription?: string,
+): FeedDetails {
   if (!wasRead(result)) return { status: result.status, ...httpStatusField(result.httpStatus) };
   const { funding, license, location, medium, newFeedUrl, people, status } = result;
   return {
     status,
     read_at: isoTime(result.readAtMs),
     episodes_in_feed: result.episodesInFeed,
+    ...(result.aiContent !== undefined && { ai_content: result.aiContent }),
+    ...(result.showType && { show_type: result.showType }),
+    ...(result.description &&
+      collapseWhitespace(result.description) !== collapseWhitespace(catalogDescription ?? '') && {
+        description: result.description,
+      }),
     ...(result.hasMorePages && { has_more_pages: true }),
     ...feedDates(result, today),
     ...(newFeedUrl && { new_feed_url: newFeedUrl }),
@@ -165,10 +194,13 @@ function feedSection(feed: FeedDetails): string {
           ? [markdownLink('Publisher’s declared new feed', feed.new_feed_url)]
           : []),
         `Medium: ${nameText(feed.medium)}`,
+        ...(feed.show_type ? [`Show type: ${feed.show_type}`] : []),
+        ...(feed.ai_content === undefined ? [] : [`AI content: ${feed.ai_content ? 'yes' : 'no'}`]),
         ...(feed.has_more_pages ? ['More pages: yes (page 1 only)'] : []),
       ].join(' | '),
       placeAndTermsLine(feed.location, feed.license),
     ].join('\n'),
+    ...(feed.description ? [`Feed description:\n${block(feed.description)}`] : []),
     ...(feed.people ? [listSection('People', feed.people.map(personText))] : []),
     ...(feed.funding
       ? [
@@ -238,6 +270,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
                     title: true,
                     author: true,
                     newest_episode: true,
+                    newest_duration_s: true,
                     episodes_as_of: true,
                   })
                   .describe('One further feed.'),
@@ -251,6 +284,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
               .describe(
                 'Pass as other_offset for more feeds sharing this reference. Absent on the last page.',
               ),
+            replaced_by: replacementSchema,
             guidance: z
               .string()
               .optional()
@@ -330,13 +364,20 @@ export const podcastGetShows = tool('podcast_get_shows', {
           })
         : [];
     const detailsOf = new Map(
-      details.map((result) => [result.feedId, toFeedDetails(result, today)]),
+      details.map((result) => [
+        result.feedId,
+        toFeedDetails(result, today, shows.get(result.feedId)?.description),
+      ]),
     );
     const pastEnd: string[] = [];
     const results = taken.map(({ input: sent, reference }, index) => {
       const lookup = lookups[index];
       if (!lookup?.found) {
-        return { input: sent, found: false, guidance: missGuidance(reference, snapshotDate) };
+        return {
+          input: sent,
+          found: false,
+          ...missDetails(reference, snapshotDate, lookup?.replacement),
+        };
       }
       const count = lookup.other_match_count ?? 0;
       if (input.other_offset > 0 && input.other_offset >= count) {
@@ -396,6 +437,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
           `## ${code(result.input)}`,
           `Found: ${result.found ? 'yes' : 'no'}${result.matched_by === undefined ? '' : `, by ${result.matched_by}`}`,
           ...(result.guidance === undefined ? [] : [escapeMarkdownInline(result.guidance)]),
+          ...replacementLines(result.replaced_by),
           ...(result.show
             ? ['', `### ${nameText(result.show.title)}`, ...showLines(result.show)]
             : []),
@@ -410,7 +452,7 @@ export const podcastGetShows = tool('podcast_get_shows', {
                 '',
                 ...result.other_matches.map(
                   (other) =>
-                    `- **${nameText(other.title)}** (feed ${code(other.feed_id)}) by ${nameText(other.author)} | newest ${other.newest_episode ?? 'not given'}, ${asOfText(other)}`,
+                    `- **${nameText(other.title)}** (feed ${code(other.feed_id)}) by ${nameText(other.author)} | ${newestText(other)}, ${asOfText(other)}`,
                 ),
               ]
             : []),

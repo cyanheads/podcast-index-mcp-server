@@ -26,8 +26,12 @@ export interface ModelTerms {
   /** Every group has to match, by any of its terms. */
   all?: readonly (readonly string[])[];
   none?: readonly string[];
+  /** Plain whole query for tests that include differently spaced titles. */
+  spacing?: string;
   /** The whole query with `&` as "and", when it is plain words or one phrase. */
   title?: string;
+  /** Additional search terms tested separately from the literal set. */
+  variants?: readonly (readonly string[])[];
 }
 
 export interface ModelSearch {
@@ -74,7 +78,7 @@ export function wordsOf(text: string | null): string {
     .normalize('NFC')
     .replace(/[łøđðıəßæœþ]/g, (letter) => TYPED[letter] ?? letter)
     .replace(/[ʻʼ]/g, ' ');
-  return ` ${(plain.match(/[\p{L}\p{N}\p{M}]+/gu) ?? []).join(' ')} `;
+  return ` ${(plain.match(/(?<![\p{L}\p{N}\p{M}'’])[a-z](?:\+\+(?!\+)|[#♯](?![#♯]|[!@$%^&*]*[\p{L}\p{N}]))|[\p{L}\p{N}\p{M}]+/gu) ?? []).join(' ').replaceAll('♯', '#')} `;
 }
 
 /** A title as whole titles are compared: `&` is "and" and `<number>%` / `<number> per cent` is `<number> percent`. */
@@ -287,9 +291,29 @@ export class CatalogModel {
     const hasAll = (fields: readonly string[]) =>
       all.every((group) => group.some((term) => has(fields, term)));
 
+    const compact = (s: string) => s.toLowerCase().replaceAll(' ', '');
+    const same =
+      terms.spacing && searchIn !== 'author'
+        ? this.rows.filter(
+            (row) => row.show.title && compact(row.show.title) === compact(terms.spacing ?? ''),
+          )
+        : [];
+    const spaced =
+      same.length > SHARED_TITLE_LIMIT
+        ? []
+        : same
+            .filter(
+              (row) => keeps(row) && row.show.title?.toLowerCase() !== terms.spacing?.toLowerCase(),
+            )
+            .slice(0, MAX_PINNED_TITLES);
+    const added = new Set<ModelRow>();
     const matches = this.rows.filter((row) => {
       const fields = fieldsOf(row, searchIn);
-      return hasAll(fields) && !none.some((term) => has(fields, term)) && keeps(row);
+      if (!keeps(row) || none.some((term) => has(fields, term))) return false;
+      if (hasAll(fields) || spaced.includes(row)) return true;
+      if (!terms.variants?.every((group) => group.some((term) => has(fields, term)))) return false;
+      added.add(row);
+      return true;
     });
     const isTitled = ({ show }: ModelRow) =>
       title !== undefined && titleWordsOf(show.title ?? null) === ` ${title} `;
@@ -308,6 +332,7 @@ export class CatalogModel {
       pinned: [],
     };
     for (const row of matches) {
+      if (spaced.includes(row) || added.has(row)) continue;
       const isNamed = searchIn !== 'all' || hasAll(fieldsOf(row, 'names'));
       if (pins && isTitled(row) && lists.pinned.length < MAX_PINNED_TITLES) {
         lists.pinned.push(row);
@@ -320,7 +345,7 @@ export class CatalogModel {
       ...named.slice(turn, turn + 1),
       ...other.slice(turn, turn + 1),
     ]);
-    return idsOf([...pinned, ...turns.flat()]);
+    return idsOf([...pinned, ...spaced, ...turns.flat(), ...added]);
   }
 
   related(feedId: number): RelatedShow {

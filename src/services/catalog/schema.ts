@@ -11,14 +11,16 @@ import {
   hash48,
   isSearchable,
   nameSpellings,
+  normalizeText,
   titleKey,
 } from '@/services/text/normalize.js';
+import { indexedAlternatives, nameAlternatives } from '@/services/text/spellings.js';
 
 /**
  * Raise on any change to the tables, the tags, a function below, or the text folding and language
  * normalizing they rest on (`services/text/`): a store of another version is not opened.
  */
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 /** Tables only. {@link CREATE_INDEXES} follows once the rows are in. */
 export const CREATE_TABLES = `
@@ -28,7 +30,9 @@ CREATE TABLE show(pos INTEGER PRIMARY KEY, feed_id INTEGER NOT NULL, title TEXT,
   language TEXT, categories TEXT, title_hash INTEGER);
 -- newest, oldest and episodes hold as of as_of: when Podcast Index last stored the feed's episodes.
 CREATE TABLE facts(pos INTEGER PRIMARY KEY, newest INTEGER, oldest INTEGER, added INTEGER, as_of INTEGER,
-  episodes INTEGER NOT NULL, popularity INTEGER NOT NULL, recommended_by INTEGER NOT NULL, explicit INTEGER NOT NULL);
+  episodes INTEGER NOT NULL, popularity INTEGER NOT NULL, recommended_by INTEGER NOT NULL, explicit INTEGER NOT NULL,
+  duration_s INTEGER);
+CREATE TABLE replacement(retired INTEGER PRIMARY KEY, target INTEGER NOT NULL);
 CREATE TABLE url_key(hash INTEGER NOT NULL, pos INTEGER NOT NULL, PRIMARY KEY(hash, pos)) WITHOUT ROWID;
 CREATE TABLE recommendation(target INTEGER NOT NULL, source INTEGER NOT NULL, author INTEGER NOT NULL, PRIMARY KEY(target, source)) WITHOUT ROWID;
 -- The source names a as the likely original. a_is_original is 0 where the dates of the two shows speak against that.
@@ -94,7 +98,24 @@ const SPELLING_BREAK = '\u{e000}';
  * written first. `It's` is held as `it s` and `its`, and `Bees & Wax` as `bees wax` and `bees and wax`.
  */
 export function searchableName(name: string, language?: string | null): string {
-  return nameSpellings(name, language).join(` ${SPELLING_BREAK} `);
+  const spellings = nameSpellings(name, language);
+  return [...spellings, ...nameAlternatives(name, spellings)].join(` ${SPELLING_BREAK} `);
+}
+
+/** Descriptions get keyboard variants only, never the compound spellings of names. */
+export function searchableDescription(description: string): string {
+  const text = normalizeText(description);
+  return [text, ...indexedAlternatives(text)].join(` ${SPELLING_BREAK} `);
+}
+
+/** Keep punctuation when checking spacing, so an elision cannot turn into a word. */
+export function spacingKey(title: string): string {
+  return title.normalize('NFKC').toLowerCase().replace(/\s+/gu, '');
+}
+
+/** A separate lookup leaves exact-title caps and operator interpretation independent. */
+export function spacingTag(title: string): string {
+  return `s${hash48(spacingKey(title))}`;
 }
 
 /** On every show, so an expression of only exclusions has something to exclude from. */
@@ -160,7 +181,15 @@ export function urlKey(url: string): string {
   if (fragment !== -1) key = key.slice(0, fragment);
   let end = key.length;
   while (key[end - 1] === '/') end--;
-  return key.slice(0, end).replace(/^[^/?]+/, (host) => host.toLowerCase());
+  key = key.slice(0, end);
+  const path = key.search(/[/?]/);
+  if (path < 0) return key.toLowerCase();
+  const tail = key
+    .slice(path)
+    .replace(/%[\da-f]{2}|[ \u0080-\u{10ffff}]+/giu, (part) =>
+      part.startsWith('%') ? part.toUpperCase() : encodeURIComponent(part.toWellFormed()),
+    );
+  return key.slice(0, path).toLowerCase() + tail;
 }
 
 /** `url_key.hash`. A hit is confirmed by comparing {@link urlKey} of both addresses. */

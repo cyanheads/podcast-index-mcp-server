@@ -6,8 +6,10 @@
 
 import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { afterAll, describe, expect, it } from 'vitest';
+import { searchNames, searchText } from '@/services/text/catalan.js';
 import { foldText } from '@/services/text/normalize.js';
 import {
+  expandedTerms,
   firstTerm,
   fts5All,
   fts5Any,
@@ -47,6 +49,120 @@ function rejection(query: string): McpError {
 }
 
 describe('parseQuery', () => {
+  it('expands after counting distinct inputs and leaves quoted queries literal', () => {
+    const words = Array.from({ length: 32 }, (_, i) => `word-${i}`).join(' ');
+    const parsed = parseQuery(words);
+    expect(expandedTerms(parsed).groups[31]).toContain('word31');
+    expect(rejection(`${words} extra`).data?.reason).toBe('invalid_query');
+    expect(parseQuery('"to-do"').alternatives).toBeUndefined();
+    expect(parseQuery('U.S.').alternatives).toBeUndefined();
+    expect(parseQuery('رحمة آب').spellingNotices).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('رحمة OR رحمه'),
+        expect.stringContaining('آب OR اب'),
+      ]),
+    );
+  });
+  it.each([
+    ['coop "coop"', 'Co-Op', false],
+    ['"coop" OR daily coop', 'Co-Op', false],
+    ['"coop" OR daily coop', 'Daily Co-Op', true],
+    ['"coop" OR coop', 'Co-Op', true],
+    ['"coop" -coop', 'Co-Op', false],
+    ['coop -"coop"', 'Co-Op', true],
+    ['"well being" well-being', 'WellBeing', false],
+    ['كتاب "كتاب"', 'کتاب', false],
+    ['كتاب "كتاب"', 'كتاب', true],
+    ['spiderman', 'Spider-Man', true],
+    ['"spiderman"', 'Spider-Man', false],
+    ['scifi', 'sci‐fi', true],
+    ['kpop', 'K‑pop', true],
+    ['alphagal', 'Alpha-Gal', true],
+    ['phd', 'Ph.D.', true],
+    ['us', 'U.S.', true],
+    ['us', 'U.S.A.', false],
+    ['U.S.', 'us', false],
+    ['et', 'E.T.', true],
+    ['spiderman', 'Spider Man', false],
+    ['202526', '2025-26', false],
+    ['911', '9-11', false],
+    ['20', '2.0', false],
+    ['sci–fi', 'scifi', false],
+    ['-e-commerce', 'Ecommerce', false],
+    ['-"e-commerce"', 'Ecommerce', true],
+    ['e-commerce -"e-commerce"', 'Ecommerce', true],
+    ['spiderman -"spiderman"', 'Spider-Man', true],
+    ['كتاب -"كتاب"', 'کتاب', true],
+    ['-spiderman', 'Spider-Man', false],
+    ['-کتاب', 'كتاب', false],
+    ['99 percent spiderman und its', '99% Spider-Man & It’s', true],
+  ])('reads %s against name %s', (q, name, expected) => {
+    expect(matchesText(expandedTerms(parseQuery(q)), searchNames(name, 'de'))).toBe(expected);
+  });
+  it.each([
+    ['كتاب', 'کتاب'],
+    ['تاريخ', 'تاریخ'],
+    ['پادكست', 'پادکست'],
+    ['أحمد', 'احمد'],
+    ['إلى', 'الى'],
+    ['القرآن', 'القران'],
+    ['ٱلله', 'الله'],
+    ['اللہ', 'الله'],
+    ['ۀ', 'ه'],
+    ['ۂ', 'ه'],
+    ['ۃ', 'ة'],
+    ['٠١٢٣٤٥٦٧٨٩', '0123456789'],
+    ['۰۱۲۳۴۵۶۷۸۹', '0123456789'],
+  ])('matches keyboard variants in both directions %s and %s', (a, b) => {
+    for (const [q, text] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      expect(matchesText(expandedTerms(parseQuery(q)), [searchText(text)])).toBe(true);
+      expect(matchesText(expandedTerms(parseQuery(`"${q}"`)), [searchText(text)])).toBe(false);
+    }
+  });
+  it.each([
+    ['على', 'علي'],
+    ['رحمة', 'رحمه'],
+    ['آب', 'اب'],
+    ['ے', 'ی'],
+    ['ؤ', 'و'],
+    ['ئ', 'ي'],
+    ['ھ', 'ه'],
+    ['ە', 'ه'],
+  ])('keeps %s distinct from %s', (a, b) => {
+    expect(matchesText(expandedTerms(parseQuery(a)), [searchText(b)])).toBe(false);
+    expect(matchesText(expandedTerms(parseQuery(`-${a}`)), [searchText(b)])).toBe(true);
+  });
+  it.each(['رحمة OR رحمه', 'رحمه OR رحمة', 'آب OR اب', 'رحمة -رحمه'])(
+    'omits suggestions already present in %s',
+    (query) => {
+      expect(parseQuery(query).spellingNotices).toEqual([expect.stringContaining('keyboard')]);
+    },
+  );
+  it('suggests changing each ambiguous Arabic letter independently', () => {
+    expect(parseQuery('الرحمة').spellingNotices).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining('الرحمة OR الرحمه'),
+        expect.stringContaining('الرحمة OR آلرحمة'),
+      ]),
+    );
+  });
+  it.each(['F#!', 'Ph.D.', 'co-op\r\n', 'C++\n', 'كتاب-'])(
+    'bounds compound scans on repeated %s',
+    (part) => {
+      expectLinearCost((n) => part.repeat(n), searchNames, 32);
+    },
+  );
+  it.each([5000, 20000, 80000])(
+    'retains the final word after %i incomplete compounds and line breaks',
+    (size) => {
+      for (const part of ['F#!', 'co-op\r\n', 'x', 'Ph.D.']) {
+        expect(searchNames(`${part.repeat(size)}.\nmarker`)[0]?.text).toMatch(/ marker $/);
+      }
+    },
+  );
   it('counts the requested Catalan word once at the term limit', () => {
     const rest = Array.from({ length: 31 }, (_, i) => `term${i}`).join(' ');
     const parsed = parseQuery(`PARAŀLEL ${rest}`);

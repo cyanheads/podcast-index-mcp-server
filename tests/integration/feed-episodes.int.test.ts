@@ -65,6 +65,7 @@ describe('the episodes of several shows', () => {
       {
         episodesInFeed: 4,
         episodesWithChapters: 0,
+        episodesWithNumber: 0,
         episodesWithTranscript: 0,
         feedId: 1,
         matches: 4,
@@ -79,6 +80,7 @@ describe('the episodes of several shows', () => {
       {
         episodesInFeed: 3,
         episodesWithChapters: 0,
+        episodesWithNumber: 0,
         episodesWithTranscript: 0,
         feedId: 3,
         matches: 3,

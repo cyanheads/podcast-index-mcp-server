@@ -54,12 +54,13 @@ import {
   deferredNotice,
   deferredSchema,
   joinNotices,
-  missGuidance,
+  missDetails,
   nameText,
   noticeSchema,
   noticeTrailer,
   pastEndNotice,
   plural,
+  replacementSchema,
   type SharedIdentifier,
   sharedIdentifierNotice,
 } from '../show-output.js';
@@ -104,6 +105,7 @@ const feedSchema = z
       .describe(
         `${FEED_STATUS_TEXT} not_in_catalog: the reference was unrecognized or matched no show. See guidance for the reason.`,
       ),
+    replaced_by: replacementSchema,
     guidance: z
       .string()
       .optional()
@@ -236,6 +238,7 @@ function zeroNotice(
           `Search again without ${filters.length > 1 ? 'one or more of ' : ''}${filters.join(', ')}.`,
         ]
       : []),
+    ...(filters.includes('number') ? [numberAdvice(feeds, held)] : []),
     ...(hasQuery
       ? [
           'The query is matched against titles, show notes and credits, not against what was said: try fewer words or another spelling.',
@@ -245,6 +248,14 @@ function zeroNotice(
         ]
       : []),
   ].join(' ');
+}
+
+function numberAdvice(
+  feeds: readonly Extract<FeedReport, { matches: number }>[],
+  held: number,
+): string {
+  const numbered = sum(feeds.map(({ episodesWithNumber }) => episodesWithNumber));
+  return `${numbered.toLocaleString('en-US')} of ${plural(held, 'episode')} ${numbered === 1 ? 'declares' : 'declare'} an episode number. To search titles instead, replace number with query and send the number as text.`;
 }
 
 /** Keeps a URL's own pipes from ending a table cell. */
@@ -257,6 +268,7 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
   const count = (value: number | undefined) => value?.toLocaleString('en-US') ?? 'Not given';
   const showMorePages = feeds.some(({ has_more_pages: more }) => more);
   const showGuidance = feeds.some(({ guidance }) => guidance !== undefined);
+  const showReplacement = feeds.some(({ replaced_by: id }) => id !== undefined);
   const showElapsed = feeds.some((feed) => feed.newest_to_date_in_feed);
   return markdown()
     .table(
@@ -276,6 +288,7 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
         'Read at',
         ...(showMorePages ? ['More pages'] : []),
         ...(showGuidance ? ['Guidance'] : []),
+        ...(showReplacement ? ['Suggested replacement'] : []),
       ],
       feeds.map((feed) => [
         nameText(feed.title),
@@ -293,6 +306,9 @@ function feedsTable(feeds: readonly z.infer<typeof feedSchema>[]): string {
         feed.read_at ?? 'Not given',
         ...(showMorePages ? [feed.has_more_pages ? 'yes' : 'no'] : []),
         ...(showGuidance ? [nameText(feed.guidance)] : []),
+        ...(showReplacement
+          ? [feed.replaced_by === undefined ? 'Not given' : code(feed.replaced_by)]
+          : []),
       ]),
     )
     .build()
@@ -311,7 +327,7 @@ export const podcastListEpisodes = tool(NAME, {
       .string()
       .optional()
       .describe(
-        'Words that must all match in the title, show notes or credited names, ignoring case and accents. Catalan l·l also matches ll. There is no stemming, so use chimpanzee OR chimpanzees. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it, so quote a phrase there: "jane goodall" OR chimpanzees. Omit to list every episode.',
+        'Words that must all match in the title, show notes or credited names, ignoring case and accents. Catalan l·l also matches ll. Unquoted words also find joined hyphens, joined initials in names and Arabic spelling variants. There is no stemming, so use chimpanzee OR chimpanzees. "a phrase" matches in order, -word excludes, and OR joins only the two terms beside it: "jane goodall" OR chimpanzees. Omit to list every episode.',
       ),
     since: z
       .string()
@@ -326,6 +342,13 @@ export const podcastListEpisodes = tool(NAME, {
         'Published on or before this UTC date, in the same forms. A month or year includes its last day. A fractional second rounds down to the whole second. With since or until, episodes without a date are left out.',
       ),
     season: wholeNumberSchema(0).optional().describe('Only this season.'),
+    number: z
+      .number()
+      .nonnegative()
+      .optional()
+      .describe(
+        'Only episodes with this declared number, including zero or a decimal. Add season when numbering restarts.',
+      ),
     type: z
       .enum(EPISODE_TYPES)
       .optional()
@@ -439,7 +462,7 @@ export const podcastListEpisodes = tool(NAME, {
     const until = end?.second;
     const nowMs = Date.now();
     const today = isoDay(nowMs);
-    const { has_transcript: hasTranscript, offset, order, season, type } = input;
+    const { has_transcript: hasTranscript, number, offset, order, season, type } = input;
     const { applied: limit, notice: limitNotice } = resolveLimit(ctx, {
       tool: NAME,
       field: 'limit',
@@ -463,7 +486,14 @@ export const podcastListEpisodes = tool(NAME, {
       const show = lookup?.found ? lookup.show : undefined;
       if (show && seen.has(show.feed_id)) return [];
       if (show) seen.add(show.feed_id);
-      return [{ input: sent, show, reference }];
+      return [
+        {
+          input: sent,
+          show,
+          reference,
+          replacement: lookup?.found ? undefined : lookup?.replacement,
+        },
+      ];
     });
     const {
       episodes,
@@ -479,6 +509,7 @@ export const podcastListEpisodes = tool(NAME, {
         /** To the end of its last second. */
         ...(until !== undefined && { untilMs: until * 1_000 + 999 }),
         ...(season !== undefined && { season }),
+        ...(number !== undefined && { number }),
         ...(type !== undefined && { type }),
         ...(hasTranscript !== undefined && { hasTranscript }),
         order,
@@ -502,13 +533,16 @@ export const podcastListEpisodes = tool(NAME, {
     });
 
     const reportOf = new Map(reports.map((report) => [report.feedId, report]));
-    const feeds = named.map(({ input: sent, show, reference }) => {
+    const feeds = named.map(({ input: sent, show, reference, replacement }) => {
       const report = show && reportOf.get(show.feed_id);
       return {
         input: sent,
         ...(report
           ? toFeedRow(show, report, today)
-          : { status: 'not_in_catalog' as const, guidance: missGuidance(reference, snapshotDate) }),
+          : {
+              status: 'not_in_catalog' as const,
+              ...missDetails(reference, snapshotDate, replacement),
+            }),
       };
     });
     const missed = feeds.filter(({ status }) => status === 'not_in_catalog').length;
@@ -519,6 +553,7 @@ export const podcastListEpisodes = tool(NAME, {
       since,
       until,
       season,
+      number,
       type,
       has_transcript: hasTranscript,
     }).flatMap(([name, value]) => (value === undefined ? [] : [name]));
@@ -527,6 +562,10 @@ export const podcastListEpisodes = tool(NAME, {
     const notice = joinNotices([
       ...(notAsWord ? [EPISODE_NOT_AS_WORD] : []),
       ...(readAs?.rereadings ?? []),
+      ...(readAs?.spellingNotices ?? []),
+      !readAs?.spellingNotices?.length && episodes.some((episode) => episode.alternateName)
+        ? 'Includes alternate matches from joined spellings of names or Arabic keyboard variants. Quote the term to omit these alternatives.'
+        : undefined,
       limitNotice,
       episodeLinkNotice(taken),
       sharedIdentifierNotice(shared),

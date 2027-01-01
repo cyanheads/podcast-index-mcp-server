@@ -459,7 +459,58 @@ describe('text values', () => {
   });
 });
 
+describe('channel descriptions and declarations', () => {
+  it('reads long channel text and skips live items, contact elements and invisible versions', () => {
+    const long = 'long '.repeat(3000).trim();
+    expect(
+      channel(`<description>Short</description><itunes:summary>${long}</itunes:summary>`)
+        .description,
+    ).toBe(long);
+    const other =
+      '<podcast:liveItem><description>A much longer description</description></podcast:liveItem><item><itunes:type>serial</itunes:type></item>';
+    const feed = channel(
+      `<itunes:type>unknown</itunes:type>${other}<description>A<itunes:owner>private</itunes:owner> B</description><content:encoded><img width="1" height="1" src="https://example.org/pixel"/></content:encoded>`,
+    );
+    expect(feed.description).toBe('A B');
+    expect(feed.showType).toBeUndefined();
+  });
+
+  it('only reads AI text and keeps each scope independent', () => {
+    const ignored =
+      '<podcast:txt purpose="verify">true</podcast:txt><podcast:txt>false</podcast:txt>';
+    const valid =
+      '<p:txt xmlns:p="https://podcastindex.org/namespace/1.0" purpose="ai-content"> TRUE </p:txt>';
+    const feed = channel(
+      `${ignored}${valid}<item><guid>a</guid><podcast:txt purpose="ai-content">False</podcast:txt></item><item><guid>b</guid>${ignored}<podcast:txt purpose="ai-content">yes</podcast:txt></item>`,
+    );
+    expect(feed.aiContent).toBe(true);
+    expect(feed.episodes.map((e) => e.aiContent)).toEqual([false, undefined]);
+    expect(channel(ignored.repeat(5100)).aiContent).toBeUndefined();
+    expect(episode(`<description>before ${ignored}after</description>`).notes).toBe('before after');
+    expect(channel(`<description>before ${ignored}after</description>`).description).toBe(
+      'before after',
+    );
+  });
+});
+
 describe('notes', () => {
+  it('only falls back to a distinct item subtitle after every usable notes source', () => {
+    const sub = '<itunes:subtitle><b>Longer</b> subtitle</itunes:subtitle>';
+    for (const name of ['content:encoded', 'description', 'itunes:summary', 'summary', 'content']) {
+      expect(episode(`${sub}<${name}>Real</${name}>`).notes).toBe('Real');
+    }
+    expect(episode(`${sub}<description> </description>`).notes).toBe('**Longer** subtitle');
+    expect(
+      episode('<title>Café</title><itunes:subtitle>CAFE!</itunes:subtitle>').notes,
+    ).toBeUndefined();
+    expect(episode('', sub).notes).toBeUndefined();
+    expect(episode('<title>🚲</title><itunes:subtitle>🎙</itunes:subtitle>').notes).toBe('🎙');
+    expect(
+      episode(
+        `${sub}<description><img width="1" height="1" src="https://example.org/pixel"/></description>`,
+      ).notes,
+    ).toBe('**Longer** subtitle');
+  });
   const notes = (inner: string) => episode(inner).notes;
 
   it.each([
@@ -906,6 +957,20 @@ describe('paged feeds (rel="next")', () => {
 describe('cost', () => {
   const item = (inner: string) => rss(`<item><guid>a</guid>${inner}</item>`);
 
+  it.each([5000, 20000, 80000])(
+    'preserves long subtitle lines and handles incomplete entities at %i characters',
+    (size) => {
+      const long = 'a'.repeat(size);
+      const lines = item(
+        `<title>Title</title><itunes:subtitle>${long}\n${'x\r\n'.repeat(size)}</itunes:subtitle>`,
+      );
+      expect(onlyEpisode(lines).notes?.startsWith(long)).toBe(true);
+      expect(
+        channel(`<description>${'&amp'.repeat(size)}\n</description>`).description,
+      ).toBeTruthy();
+    },
+  );
+
   it.each<[name: string, make: (size: number) => string, size: number]>([
     [
       'stray end tags deep inside',
@@ -935,6 +1000,17 @@ describe('cost', () => {
       50,
     ],
     ['entities in a title', (size) => item(`<title>${'&amp;'.repeat(size)}</title>`), 200],
+    [
+      'subtitle text with line endings',
+      (size) =>
+        item(`<title>Title</title><itunes:subtitle>${'x\r\n'.repeat(size)}</itunes:subtitle>`),
+      625,
+    ],
+    [
+      'incomplete references in a channel description',
+      (size) => rss(`<description>${'&amp'.repeat(size)}\n</description>`),
+      625,
+    ],
     [
       'pieces of CDATA',
       (size) => item(`<description>${'<![CDATA[x]]>'.repeat(size)}</description>`),

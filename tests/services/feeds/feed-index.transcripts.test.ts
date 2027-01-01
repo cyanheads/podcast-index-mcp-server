@@ -60,6 +60,34 @@ const TALK = vtt(
   [110, 120, 'Ana: honey yield.'],
 );
 
+it('places expanded terms at their own cue and counts the caller’s terms once', () => {
+  const talk = words('C++20 C# ecommerce كتاب Spider-Man');
+  const find = (q: string) => search(talk, q, 10, 'application/json');
+  for (const [query, startS] of [
+    ['C++', 0],
+    ['C♯', 1],
+    ['e-commerce', 2],
+    ['کتاب', 3],
+  ] as const) {
+    expect(find(query).matches).toMatchObject([{ startS }]);
+  }
+  for (const q of ['c', '"e-commerce"', '"کتاب"', 'spiderman', 'C++ -e-commerce'])
+    expect(find(q).matches).toEqual([]);
+  expect(find('C++ e-commerce absent').noMatch).toEqual([
+    { word: 'C++', passages: 1 },
+    { word: 'e-commerce', passages: 1 },
+    { word: 'absent', passages: 0 },
+  ]);
+});
+
+it('checks keyboard variants on either side of a crossing phrase, including exclusions', () => {
+  const talk = vtt([0, 50, 'Ana: كتاب great'], [50, 100, 'Ana: show']);
+  expect(read(talk).totalPassages).toBe(2);
+  expect(at(talk, '"great show" کتاب')).toEqual([[0, 0]]);
+  expect(at(talk, '"great show" -کتاب')).toEqual([]);
+  expect(at(talk, '"great show" "کتاب"')).toEqual([]);
+});
+
 describe('a page of passages', () => {
   it('has every field of each passage, and where the next page begins', () => {
     expect(read(TALK, { limit: 2, offset: 1 })).toEqual({

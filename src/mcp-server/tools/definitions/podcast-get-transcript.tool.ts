@@ -10,6 +10,7 @@ import type { TranscriptReading } from '@/services/feeds/feed-operations.js';
 import { getFeedService, withCallDeadline } from '@/services/feeds/feed-service.js';
 import { answerEpisode, invalidEpisodeInputFailure, readEpisodeInput } from '../episode-input.js';
 import {
+  episodeCitation,
   episodeMissGuidance,
   failedFormatsSection,
   noFeedRead,
@@ -34,6 +35,8 @@ import {
   noticeTrailer,
   pastEndNotice,
   plural,
+  replacementLines,
+  replacementSchema,
 } from '../show-output.js';
 import { isTranscriptLanguage } from '../transcript-language.js';
 
@@ -60,7 +63,7 @@ function pageNotice(
 export const podcastGetTranscript = tool(NAME, {
   title: 'Get Podcast Transcript',
   description:
-    'Read one episode’s transcript as timed passages, from the start or from any second of it. Takes an episode value from podcast_list_episodes or a pod.link or episodes.fm episode link. To read around a quote, set offset to the passage number of a podcast_search_transcripts match, less one or two; to find a quote, use that tool. Speaker labels are the publisher’s and are often numbers, not names: the opening usually shows which is the host.',
+    'Read one episode’s transcript as timed passages, from the start or from any second of it. Takes an episode value from podcast_list_episodes or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title). To read around a quote, set offset to the passage number of a podcast_search_transcripts match, less one or two; to find a quote, use that tool. Speaker labels are the publisher’s and are often numbers, not names: the opening usually shows which is the host.',
   annotations: { readOnlyHint: true, idempotentHint: true, openWorldHint: true },
 
   input: z.object({
@@ -68,7 +71,7 @@ export const podcastGetTranscript = tool(NAME, {
       .string()
       .min(1)
       .describe(
-        'The episode value of a podcast_list_episodes row ({feed_id}/{guid}) or a pod.link or episodes.fm episode link.',
+        'The episode value of a podcast_list_episodes row ({feed_id}/{guid}) or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title).',
       ),
     language: z
       .string()
@@ -100,6 +103,7 @@ export const podcastGetTranscript = tool(NAME, {
       .optional()
       .describe('The episode link as sent, when it differs from episode.'),
     found: z.boolean().describe('Whether there is a transcript to read.'),
+    replaced_by: replacementSchema,
     title: z.string().optional().describe('Episode title, as published.'),
     show_title: z.string().optional().describe('Show title, from the feed, else from the catalog.'),
     ...transcriptSchema.shape,
@@ -157,9 +161,9 @@ export const podcastGetTranscript = tool(NAME, {
     {
       reason: 'invalid_episode_reference',
       code: JsonRpcErrorCode.ValidationError,
-      when: 'episode is not a {feed_id}/{guid} value or a pod.link or episodes.fm episode link.',
+      when: 'episode is not a {feed_id}/{guid} value or a pod.link, episodes.fm or Apple Podcasts episode link (?i= with a title).',
       recovery:
-        'Copy the episode value from a podcast_list_episodes row, or send a pod.link or episodes.fm episode link.',
+        'Copy the episode value from a podcast_list_episodes row, or send a pod.link, episodes.fm or title-bearing Apple Podcasts episode link.',
     },
     {
       reason: 'feed_unavailable',
@@ -221,6 +225,7 @@ export const podcastGetTranscript = tool(NAME, {
         available_languages: [],
         passages: [],
         guidance: entry.guidance,
+        ...(entry.replaced_by !== undefined && { replaced_by: entry.replaced_by }),
       };
     }
     const { answer, feed } = entry;
@@ -264,6 +269,7 @@ export const podcastGetTranscript = tool(NAME, {
     const heading = {
       ...identity,
       found: isRead,
+      ...episodeCitation(answer),
       ...(answer.title !== undefined && { title: answer.title }),
       ...(answer.showTitle !== undefined && { show_title: answer.showTitle }),
       available_languages: answer.availableLanguages,
@@ -303,6 +309,7 @@ export const podcastGetTranscript = tool(NAME, {
           ...(nextOffset === undefined ? [] : [`next offset ${nextOffset}`]),
         ].join(' · '),
         ...transcriptSourceLine(result),
+        ...replacementLines(result.replaced_by),
         `Available languages: ${languages.length > 0 ? escapeMarkdownInline(languages.join(', ')) : 'none given'}`,
         ...(result.guidance === undefined ? [] : [escapeMarkdownInline(result.guidance)]),
       ].join('\n'),

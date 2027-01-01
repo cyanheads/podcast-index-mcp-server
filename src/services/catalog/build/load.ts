@@ -1,5 +1,5 @@
 /**
- * @fileoverview Turns the unpacked source database and the two daily files into a store:
+ * @fileoverview Turns the unpacked source database and the daily files into a store:
  * one pass over the source in rank order, then the indexes.
  * @module services/catalog/build/load
  */
@@ -11,7 +11,7 @@ import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import papaparse from 'papaparse';
 import { isHtml, oneLine } from '@/services/text/html.js';
 import { normalizeLanguage } from '@/services/text/language-names.js';
-import { cleanLines, collapseWhitespace, normalizeText } from '@/services/text/normalize.js';
+import { cleanLines, collapseWhitespace } from '@/services/text/normalize.js';
 import { notesToMarkdown } from '@/services/text/notes-markdown.js';
 import {
   authorIdentity,
@@ -24,8 +24,10 @@ import {
   type LookalikeLabel,
   MAX_RANKED_POPULARITY,
   SCHEMA_VERSION,
+  searchableDescription,
   searchableName,
   showTags,
+  spacingTag,
   splitCategories,
   titleHash,
   urlHash,
@@ -138,6 +140,7 @@ interface SourceShow {
   author: string;
   categories: string;
   description: string;
+  durationS: number;
   episodes: number;
   explicit: number;
   feedId: number;
@@ -188,6 +191,7 @@ const SELECT_SHOWS = `
     ${text('originalUrl')} AS originalUrl, ${text('imageUrl')} AS imageUrl, ${text('podcastGuid')} AS guid,
     ${integer('itunesId')} AS appleId, ${text('language')} AS language, ${integer('explicit')} AS explicit,
     ${integer('episodeCount')} AS episodes, ${date('newestItemPubdate')} AS newest,
+    ${integer('newestEnclosureDuration')} AS durationS,
     ${date('oldestItemPubdate')} AS oldest, ${date('createdOn')} AS added, ${STORED_AT} AS asOf,
     ${integer('popularityScore')} AS popularity, coalesce(r.shows, 0) AS recommendedBy,
     concat_ws('|', ${SOURCE_CATEGORIES}) AS categories
@@ -340,7 +344,7 @@ function loadShows(
   report: (line: string) => void,
 ): number {
   const insertShow = store.prepare(`INSERT INTO show VALUES (${Array(14).fill('?').join(', ')})`);
-  const insertFacts = store.prepare('INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+  const insertFacts = store.prepare('INSERT INTO facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
   const insertText = store.prepare(
     'INSERT INTO search(rowid, title, author, description, tags) VALUES (?, ?, ?, ?, ?)',
   );
@@ -388,13 +392,17 @@ function loadShows(
       row.popularity,
       row.recommendedBy,
       row.explicit ? 1 : 0,
+      numberOrNull(row.durationS),
     );
     insertText.run(
       pos,
       searchableName(title, language),
       searchableName(author, language),
-      normalizeText(description),
-      showTags({ categories, language, explicit: row.explicit > 0 }),
+      searchableDescription(description),
+      [
+        showTags({ categories, language, explicit: row.explicit > 0 }),
+        ...(title ? [spacingTag(title)] : []),
+      ].join(' '),
     );
     urlKeys.add(row.feedUrl, pos);
     if (originalUrl !== null) urlKeys.add(originalUrl, pos);
@@ -417,6 +425,7 @@ function loadShows(
 export interface LoadInput {
   lookalikes: readonly Lookalike[];
   recommendations: readonly Recommendation[];
+  replacements: ReadonlyMap<number, number>;
   report: (line: string) => void;
   /** The date of the archive the source came from, as `YYYY-MM-DD`. */
   snapshotDate: string;
@@ -429,6 +438,7 @@ export interface LoadInput {
  * {@link finishStore}.
  */
 export function loadStore({
+  replacements,
   lookalikes,
   recommendations,
   report,
@@ -446,6 +456,8 @@ export function loadStore({
       store.exec('BEGIN');
       loadRecommendations(source, store, recommendations);
       loadLookalikes(source, store, lookalikes);
+      const insertReplacement = store.prepare('INSERT INTO replacement VALUES (?, ?)');
+      for (const [retired, target] of replacements) insertReplacement.run(retired, target);
       report(
         `Sorting ${sourceRows.toLocaleString('en-US')} shows. This prints nothing for several minutes.`,
       );
@@ -481,6 +493,8 @@ export function finishStore(storePath: string, report: (line: string) => void): 
     /** The pairs are fresher than the snapshot and name feeds it lacks. The new index finds those quickly. */
     store.exec(`DELETE FROM lookalike WHERE NOT EXISTS (SELECT 1 FROM show WHERE feed_id = a)
       OR NOT EXISTS (SELECT 1 FROM show WHERE feed_id = b)`);
+    store.exec(`DELETE FROM replacement WHERE NOT EXISTS (SELECT 1 FROM show WHERE feed_id = target)
+      OR EXISTS (SELECT 1 FROM show WHERE feed_id = retired)`);
     store.exec('ANALYZE');
   } finally {
     store.close();

@@ -114,11 +114,14 @@ export const SHARED_SHOWS = Array.from({ length: 30 }, (_, index) => 7_001 + ind
  * One catalog for all tests of a file, with the feed IDs 7001 to 7030. A test publishes the feeds
  * of the shows it needs with {@link serveShows}.
  */
-export function shareCatalog(shows: Shows = {}): void {
+export function shareCatalog(shows: Shows = {}, deadFeeds?: string): void {
   const dataDir = temporaryDirectory(afterAll);
   sharedDirectory = dataDir;
   beforeAll(async () => {
-    await installStore(dataDir, storeOf(SHARED_SHOWS, shows));
+    await installStore(dataDir, {
+      ...storeOf(SHARED_SHOWS, shows),
+      ...(deadFeeds && { deadFeeds }),
+    });
     initCatalogService({ dataDir });
   });
   afterAll(() => getCatalogService().close());

@@ -8,6 +8,7 @@ import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import { baseLanguage, normalizeLanguage } from '@/services/text/language-names.js';
 import { displayTerm, titleKey } from '@/services/text/normalize.js';
 import {
+  expandedTerms,
   fts5All,
   fts5Any,
   fts5String,
@@ -16,6 +17,7 @@ import {
   type ParsedQuery,
   toFts5,
 } from '@/services/text/query-parser.js';
+import { isAlternative } from '@/services/text/spellings.js';
 import type { Checkpoint } from '@/services/worker-client.js';
 import { type AdditionalHits, additionalHits } from './catalan-search.js';
 import {
@@ -33,6 +35,8 @@ import {
   categoryTag,
   type FacetKind,
   languageTag,
+  spacingKey,
+  spacingTag,
   titleHash,
 } from './schema.js';
 import type { Show } from './show-record.js';
@@ -44,6 +48,8 @@ const MAX_SHARED_TITLES = 25;
 const MAX_PINNED_TITLES = 3;
 /** Candidate ceiling when checking whether a catalog show title holds capital `NOT`. */
 const MAX_NOT_TITLE_CANDIDATES = 100;
+/** Catalan l·l is one word. Ordinary "el la" is never a keyboard spelling of "ella". */
+const SEPARATE_L_WORDS = /[aeiouàèéíïòóúü]l\s+l[aeiouàèéíïòóúü]/iu;
 
 /** Apple category names whose words the catalog spells another way. */
 const CATEGORY_WORDS = new Map([
@@ -73,7 +79,9 @@ export interface SearchRequest {
   excludeExplicit: boolean;
   languages: readonly string[];
   limit: number;
+  maxMinutes?: number;
   minEpisodes?: number;
+  minMinutes?: number;
   offset: number;
   publishedSince?: number;
   query?: ParsedQuery;
@@ -88,12 +96,15 @@ export interface NoMatch {
 }
 
 export interface SearchResult {
+  alternateNames?: true;
   /** Set when `search_in !== 'author'`, the query has a lowercase `or` notice, and an exact title exists. */
   exactTitle?: true;
+  expandedExclusion?: true;
   /** Set when a matching show title holds capital `NOT`, so the query ran as `ParsedQuery.asTitle`. */
   isTitle?: true;
   no_match?: NoMatch;
   shows: Show[];
+  spacing?: string[];
   total: number;
   /** Set when a show's exact title holds a leading/space-preceded Unicode dash, so the dash stayed punctuation. */
   unicodeDashTitle?: true;
@@ -154,7 +165,10 @@ export class ShowSearch {
       activeQuery?.hasLowercaseOr &&
       activeQuery.title !== undefined &&
       this.#sharing(activeQuery.title).length > 0;
-    const flags: Pick<SearchResult, 'exactTitle' | 'isTitle' | 'unicodeDashTitle'> = {
+    const flags: Pick<
+      SearchResult,
+      'exactTitle' | 'isTitle' | 'unicodeDashTitle' | 'expandedExclusion'
+    > = {
       ...(exactTitle && { exactTitle: true as const }),
       ...(isTitle && { isTitle }),
       ...(unicodeDashTitle && { unicodeDashTitle }),
@@ -170,26 +184,157 @@ export class ShowSearch {
   search(request: SearchRequest, controls: SearchControls): SearchResult {
     const { activeRequest, flags } = this.#resolve(request, controls);
     const constraints = this.#constraints(activeRequest, controls);
+    const excluded = activeRequest.query?.excludedAlternatives;
+    if (excluded) {
+      const aliases = [...excluded.values()].flat().filter(isAlternative);
+      const { require } = toFts5(
+        { groups: aliases.length ? [aliases] : [], excluded: [] },
+        SEARCH_COLUMNS[activeRequest.searchIn],
+      );
+      if (
+        require &&
+        this.#store.all('SELECT rowid FROM search WHERE search MATCH ? LIMIT 1', require).length
+      )
+        flags.expandedExclusion = true;
+    }
+    const spaced = this.#includeSpacing(activeRequest, constraints, controls);
     const total = this.#count(matchSet(constraints));
     if (total === 0) {
       const noMatch = this.#explain(activeRequest, constraints, controls);
       return { total, shows: [], ...(noMatch && { no_match: noMatch }), ...flags };
     }
-    if (activeRequest.offset >= total) return { total, shows: [], ...flags };
+    const spacing = spaced.map(({ feed_id, title }) => `${title} (${feed_id})`);
+    const spellingFlags = spacing.length ? { spacing } : {};
+    if (activeRequest.offset >= total) return { total, shows: [], ...flags, ...spellingFlags };
     controls.checkpoint();
-    const positions =
-      activeRequest.sort === 'best'
-        ? this.#bestPage(activeRequest, constraints, total, controls)
-        : this.#sortedPage(constraints, SORT_COLUMNS[activeRequest.sort], activeRequest);
+    const { query, sort, searchIn } = activeRequest;
+    const literal =
+      query?.alternatives && query.groups.length
+        ? toFts5({ groups: query.groups, excluded: [] }, SEARCH_COLUMNS[searchIn]).require
+        : undefined;
+    const additional = constraints.find((c) => c.additional)?.additional;
+    const indexed = additional
+      ? constraints.map(({ additional: _, ...rest }) => rest)
+      : constraints;
+    const exact = literal
+      ? indexed.map((c) => (c.filter === 'query' ? { ...c, require: literal } : c))
+      : indexed;
+    const exactSet = matchSet(exact);
+    const pins = [
+      ...(sort === 'best' ? this.#pinnedTitles(activeRequest, exactSet) : []),
+      ...spaced.map(({ pos }) => pos),
+    ];
+    const indexedTotal = additional
+      ? this.#count(matchSet(indexed), { except: pins })
+      : total - pins.length;
+    const literalTotal = literal ? this.#count(exactSet, { except: pins }) : indexedTotal;
+    const alternateNames = literalTotal < indexedTotal;
     controls.checkpoint();
-    return { total, shows: this.#store.shows(positions), ...flags };
+    let positions: number[];
+    if (sort !== 'best') {
+      positions = this.#sortedPage(constraints, SORT_COLUMNS[sort], activeRequest);
+    } else {
+      const { limit, offset } = activeRequest;
+      positions = pins.slice(offset, offset + limit);
+      // Each tier skips only the matches that earlier tiers did not already consume.
+      let skip = Math.max(0, offset - pins.length);
+      const take = (size: number, read: (page: PageRequest) => number[]) => {
+        if (skip < size && positions.length < limit) {
+          controls.checkpoint();
+          positions.push(
+            ...read({ limit: Math.min(limit - positions.length, size - skip), offset: skip }),
+          );
+        }
+        skip = Math.max(0, skip - size);
+      };
+      take(literalTotal, (page) =>
+        this.#indexedPage(activeRequest, exact, literalTotal, page, pins, controls.checkpoint),
+      );
+      if (literal && query && alternateNames) {
+        const variants = [...indexed, { filter: 'literal', exclude: literal }];
+        const size = indexedTotal - literalTotal;
+        take(size, (page) =>
+          this.#indexedPage(
+            { ...activeRequest, query: expandedTerms(query) },
+            variants,
+            size,
+            page,
+            pins,
+            controls.checkpoint,
+          ),
+        );
+      }
+      if (additional) {
+        const filters = indexed.filter((c) => c.filter !== 'query');
+        take(total - indexedTotal - pins.length, (page) =>
+          this.#additionalPage(filters, additional, page, controls.checkpoint, pins),
+        );
+      }
+    }
+    controls.checkpoint();
+    return {
+      total,
+      shows: this.#store.shows(positions),
+      ...flags,
+      ...spellingFlags,
+      ...(alternateNames && { alternateNames: true as const }),
+    };
   }
 
-  #positive(query: ParsedQuery, columns: string, controls: SearchControls): Constraint {
-    const additional = additionalHits(this.#store, query, columns, controls.checkpoint);
+  /** Verify the full title before applying the generic cutoff. Exact pins use a separate index. */
+  #includeSpacing(
+    { query, searchIn }: SearchRequest,
+    constraints: Constraint[],
+    controls: SearchControls,
+  ) {
+    const selected: { pos: number; title: string; feed_id: number }[] = [];
+    const raw = query?.spacing;
+    if (!raw || searchIn === 'author' || SEPARATE_L_WORDS.test(raw)) return selected;
+    const key = spacingKey(raw);
+    const tag = tagged(fts5String(spacingTag(raw)));
+    const filters = matchSet(constraints.filter(({ filter }) => filter !== 'query'));
+    let from = 0;
+    let count = 0;
+    for (;;) {
+      controls.checkpoint();
+      const rows = this.#store.all<{ pos: number; title: string; feed_id: number }>(
+        'SELECT s.pos,s.title,s.feed_id FROM search CROSS JOIN show s ON s.pos=search.rowid WHERE search MATCH ? AND search.rowid>CAST(? AS INTEGER) ORDER BY search.rowid LIMIT ?',
+        tag,
+        from,
+        MAX_SHARED_TITLES + 1,
+      );
+      for (const row of rows) {
+        from = row.pos;
+        if (spacingKey(row.title) !== key) continue;
+        if (++count > MAX_SHARED_TITLES) return [];
+        if (selected.length === MAX_PINNED_TITLES || titleKey(row.title) === query.title) continue;
+        if (SEPARATE_L_WORDS.test(row.title)) continue;
+        if (this.#count(filters, { from: row.pos, to: row.pos })) selected.push(row);
+      }
+      if (rows.length <= MAX_SHARED_TITLES) break;
+    }
+    const positive = constraints.find(({ filter }) => filter === 'query');
+    if (positive && selected.length) {
+      const hits = positive.additional ?? {
+        exact: [],
+        named: [],
+        positions: [],
+        rejected: [],
+        verified: [],
+      };
+      positive.additional = {
+        ...hits,
+        positions: [...new Set([...hits.positions, ...selected.map(({ pos }) => pos)])],
+      };
+    }
+    return selected;
+  }
+
+  #positive(expanded: ParsedQuery, columns: string, controls: SearchControls): Constraint {
+    const additional = additionalHits(this.#store, expanded, columns, controls.checkpoint);
     return {
       filter: 'query',
-      ...toFts5({ groups: query.groups, excluded: [] }, columns),
+      ...toFts5({ groups: expanded.groups, excluded: [] }, columns),
       ...(additional?.positions.length && { additional }),
       ...(additional?.rejected.length && {
         where: { sql: `f.pos NOT IN (${LISTED})`, value: JSON.stringify(additional.rejected) },
@@ -202,10 +347,10 @@ export class ShowSearch {
     const columns = SEARCH_COLUMNS[searchIn];
     const constraints: Constraint[] = [];
     if (query && query.groups.length > 0) {
-      constraints.push(this.#positive(query, columns, controls));
+      constraints.push(this.#positive(expandedTerms(query), columns, controls));
     }
     for (const term of query?.excluded ?? []) {
-      const word = query?.dotted?.get(term) ?? displayTerm(term);
+      const word = query?.excludedSpellings?.get(term) ?? displayTerm(term);
       const extra =
         query &&
         additionalHits(this.#store, { ...query, groups: [[term]] }, columns, controls.checkpoint);
@@ -217,7 +362,11 @@ export class ShowSearch {
           },
         }),
         filter: word.includes(' ') ? `-"${word}"` : `-${word}`,
-        ...(!query?.joined?.has(term) && toFts5({ groups: [], excluded: [term] }, columns)),
+        ...(!query?.joined?.has(term) &&
+          toFts5(
+            { groups: [], excluded: [term, ...(query?.excludedAlternatives?.get(term) ?? [])] },
+            columns,
+          )),
       });
     }
     if (request.categories.length > 0) {
@@ -254,6 +403,19 @@ export class ShowSearch {
       constraints.push({
         filter: 'min_episodes',
         where: { sql: 'f.episodes >= ?', value: minEpisodes },
+      });
+    }
+    // Convert on the seconds side so e.g. a 4.1 minute ceiling includes 246 seconds.
+    if (request.minMinutes !== undefined) {
+      constraints.push({
+        filter: 'min_minutes',
+        where: { sql: 'f.duration_s / 60.0 >= ?', value: request.minMinutes },
+      });
+    }
+    if (request.maxMinutes !== undefined) {
+      constraints.push({
+        filter: 'max_minutes',
+        where: { sql: 'f.duration_s / 60.0 <= ?', value: request.maxMinutes },
       });
     }
     return constraints;
@@ -351,50 +513,22 @@ export class ShowSearch {
       .map(({ pos }) => pos);
   }
 
-  /** The default order: exact titles, then the shows named for the query and those that describe it, in turns. */
-  #bestPage(
-    request: SearchRequest,
+  /** Inside one spelling tier, alternate title and author hits with description hits. */
+  #indexedPage(
+    { query, searchIn }: SearchRequest,
     constraints: readonly Constraint[],
     total: number,
-    controls: SearchControls,
+    page: PageRequest,
+    except: readonly number[],
+    checkpoint: Checkpoint,
   ): number[] {
-    const { checkpoint } = controls;
-    const { limit, offset, query, searchIn } = request;
-    const additional = constraints.find((c) => c.additional)?.additional;
-    if (additional) {
-      const literal = constraints.map(({ additional: _, ...rest }) => rest);
-      const literalTotal = this.#count(matchSet(literal));
-      const page =
-        offset < literalTotal ? this.#bestPage(request, literal, literalTotal, controls) : [];
-      if (page.length === limit || total === literalTotal) return page;
-      const filters = constraints.filter((c) => c.filter !== 'query');
-      return [
-        ...page,
-        ...this.#additionalPage(
-          filters,
-          additional,
-          { limit: limit - page.length, offset: Math.max(0, offset - literalTotal) },
-          checkpoint,
-        ),
-      ];
-    }
-    const set = matchSet(constraints);
-    const pinned = this.#pinnedTitles(request, set);
-    const page = pinned.slice(offset, offset + limit);
-    const unpinned = total - pinned.length;
-    const rest = { limit: limit - page.length, offset: Math.max(0, offset - pinned.length) };
-    if (rest.limit === 0 || rest.offset >= unpinned) return page;
-    checkpoint();
     const inNames =
       query && searchIn === 'all'
         ? toFts5({ groups: query.groups, excluded: [] }, 'title author').require
         : undefined;
-    page.push(
-      ...(inNames === undefined
-        ? this.#positions(set, rest, { except: pinned })
-        : this.#alternatingPage(constraints, inNames, rest, unpinned, pinned, checkpoint)),
-    );
-    return page;
+    return inNames === undefined
+      ? this.#positions(matchSet(constraints), page, { except })
+      : this.#alternatingPage(constraints, inNames, page, total, except, checkpoint);
   }
 
   /** Within the second tier, promote whole titles and alternate names with descriptions. */
@@ -403,6 +537,7 @@ export class ShowSearch {
     hits: AdditionalHits,
     { limit, offset }: PageRequest,
     checkpoint: Checkpoint,
+    except: readonly number[],
   ): number[] {
     checkpoint();
     const included = matchSet([
@@ -412,7 +547,11 @@ export class ShowSearch {
         where: { sql: `f.pos IN (${LISTED})`, value: JSON.stringify(hits.positions) },
       },
     ]);
-    const positions = this.#positions(included, { limit: hits.positions.length, offset: 0 });
+    const positions = this.#positions(
+      included,
+      { limit: hits.positions.length, offset: 0 },
+      { except },
+    );
     const available = new Set(positions);
     const pinned =
       hits.exact.length > MAX_SHARED_TITLES
@@ -562,7 +701,8 @@ export class ShowSearch {
       for (const term of new Set(query.groups.flat())) {
         checkpoint();
         if (!hasTimeToExplain()) return;
-        const alone = this.#positive({ ...query, groups: [[term]] }, columns, controls);
+        const group = [term, ...(query.alternatives?.get(term) ?? [])];
+        const alone = this.#positive({ ...query, groups: [group] }, columns, controls);
         report.words.push({
           word: query.dotted?.get(term) ?? displayTerm(term),
           matches: this.#count(matchSet([alone])),
@@ -571,7 +711,9 @@ export class ShowSearch {
     for (const { filter, constraints: remaining } of filters) {
       checkpoint();
       if (!hasTimeToExplain()) return;
-      report.without_filter.push({ filter, matches: this.#count(matchSet(remaining)) });
+      const retry = remaining.map((c) => ({ ...c }));
+      this.#includeSpacing(request, retry, controls);
+      report.without_filter.push({ filter, matches: this.#count(matchSet(retry)) });
     }
     if (query && searchIn !== 'all') {
       checkpoint();
@@ -580,9 +722,11 @@ export class ShowSearch {
       const { activeRequest } =
         searchIn === 'author' ? this.#resolve(wider, controls) : { activeRequest: wider };
       if (!hasTimeToExplain()) return;
+      const wide = this.#constraints(activeRequest, controls);
+      this.#includeSpacing(activeRequest, wide, controls);
       report.without_filter.push({
         filter: 'search_in',
-        matches: this.#count(matchSet(this.#constraints(activeRequest, controls))),
+        matches: this.#count(matchSet(wide)),
       });
     }
     return hasTimeToExplain() ? report : undefined;

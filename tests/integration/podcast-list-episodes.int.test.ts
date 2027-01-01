@@ -49,6 +49,54 @@ afterEach(() => vi.unstubAllEnvs());
 const CUT_OFF = smallFeed('Cut').slice(0, 420);
 const A_PAGE = '<!doctype html><html><body>Sign in</body></html>';
 
+it('combines fractional numbers with all filters and searches subtitle notes', async () => {
+  const rest =
+    '<podcast:episode>315.5</podcast:episode><itunes:season>2</itunes:season><itunes:subtitle>Bee whisperer</itunes:subtitle><podcast:txt purpose="ai-content">false</podcast:txt>';
+  serveShows({
+    7001: rss(item('bee', { day: '2024-01-02', rest }) + item('title', { title: '315.5' })),
+  });
+  const input = {
+    shows: ['7001'],
+    number: 315.5,
+    season: 2,
+    since: '2024',
+    until: '2024',
+    has_transcript: false,
+    type: 'full' as const,
+    query: 'whisperer',
+  };
+  const result = await ask(podcastListEpisodes, input);
+  expect(result.structured.episodes).toMatchObject([
+    { number: 315.5, matched_in: ['notes'], excerpt: 'Bee whisperer', ai_content: false },
+  ]);
+  expect(result.structured.episodes[0]?.people_from).toBeUndefined();
+  expect(result.blocks).toContainEqual({ kind: 'code', language: 'text', text: 'Bee whisperer' });
+  expect(textOf(result.blocks)).toContain('AI content: no');
+  const miss = await ask(podcastListEpisodes, { ...input, season: 3 });
+  expect(miss.notice).toContain('1 of 2 episodes declares an episode number');
+  expect(miss.notice).toContain('replace number with query');
+});
+
+it('searches alternate episode spellings with the published title on both surfaces', async () => {
+  serveShows({
+    7001: rss(
+      item('one', { title: 'C++ Spider-Man ecommerce أحمد' }) + item('two', { title: 'C#' }),
+    ),
+  });
+  for (const [query, expected] of [
+    ['C++', 'C++ Spider-Man ecommerce أحمد'],
+    ['C#', 'C#'],
+    ['spiderman', 'C++ Spider-Man ecommerce أحمد'],
+    ['e-commerce احمد', 'C++ Spider-Man ecommerce أحمد'],
+  ] as const) {
+    const result = await ask(podcastListEpisodes, { shows: ['7001'], query });
+    expect(result.structured.episodes.map((x) => x.title)).toEqual([expected]);
+    expect(textOf(result.blocks)).toContain(expected);
+    if (query === 'spiderman') expect(result.notice).toContain('joined spellings');
+    if (query === 'e-commerce احمد') expect(result.notice).toContain('ecommerce');
+  }
+});
+
 describe('a call that fails', () => {
   it('declares no reason but those below', () => {
     expect(reasonsOf(podcastListEpisodes)).toEqual([
@@ -942,6 +990,7 @@ it('takes no contact of an owner or author from a feed', async () => {
 
 it('publishes whole numbers as plain integers', () => {
   expect(numbersIn(podcastListEpisodes.output)).toEqual({
+    'feeds.replaced_by': { type: 'integer', minimum: 1 },
     ...plainIntegers(
       'episodes.feed_id',
       'total',

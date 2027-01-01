@@ -141,6 +141,10 @@ describe('searchableName', () => {
 });
 
 describe('an author', () => {
+  it('preserves distinct author identities and title hashes across keyboard variants', () => {
+    expect(authorIdentity('کتاب', 1)).not.toBe(authorIdentity('كتاب', 2));
+    expect(titleHash('أحمد')).not.toBe(titleHash('احمد'));
+  });
   it('is the same person in another spelling', () => {
     expect(authorIdentity('Café Studio', 1)).toBe(168_803_457_267_447);
     expect(authorIdentity('CAFE STUDIO.', 2)).toBe(168_803_457_267_447);
@@ -153,6 +157,15 @@ describe('an author', () => {
 });
 
 describe('a feed address', () => {
+  it('normalizes raw UTF-8, spaces and mixed hex case in paths and queries', () => {
+    expect(urlKey('https://A.org/ب  🐝%2f?q=é+%c3%a9')).toBe(
+      'a.org/%D8%A8%20%20%F0%9F%90%9D%2F?q=%C3%A9+%C3%A9',
+    );
+    expect(urlKey('https://a.org/\ud800')).toBe('a.org/%EF%BF%BD');
+  });
+  it('does not decode ASCII escapes or rewrite malformed ones', () => {
+    expect(urlKey('https://A.org/A%2Fb+%41%zz%')).toBe('a.org/A%2Fb+%41%zz%');
+  });
   it.each([
     ['https://feeds.example.com/shared/feed.xml'],
     ['http://FEEDS.Example.com/shared/feed.xml/'],
@@ -209,8 +222,8 @@ describe('the tables', () => {
    * What a store is made of. A store on disk is opened only when its version is the server's, so
    * a change here without a higher `SCHEMA_VERSION` has the server misread existing stores.
    */
-  it('are those of version 3', () => {
-    expect(SCHEMA_VERSION).toBe(3);
+  it('are those of version 4', () => {
+    expect(SCHEMA_VERSION).toBe(4);
     const db = openSqlite(':memory:', { readonly: false });
     try {
       db.exec(CREATE_TABLES);
@@ -225,7 +238,8 @@ describe('the tables', () => {
       expect(Object.fromEntries(tables.map(({ columns, name }) => [name, columns]))).toEqual({
         facet: 'kind TEXT!, value TEXT!, shows INTEGER!',
         facts:
-          'pos INTEGER, newest INTEGER, oldest INTEGER, added INTEGER, as_of INTEGER, episodes INTEGER!, popularity INTEGER!, recommended_by INTEGER!, explicit INTEGER!',
+          'pos INTEGER, newest INTEGER, oldest INTEGER, added INTEGER, as_of INTEGER, episodes INTEGER!, popularity INTEGER!, recommended_by INTEGER!, explicit INTEGER!, duration_s INTEGER',
+        replacement: 'retired INTEGER, target INTEGER!',
         lookalike: 'a INTEGER!, b INTEGER!, label TEXT!, confidence REAL!, a_is_original INTEGER!',
         meta: 'key TEXT!, value TEXT!',
         recommendation: 'target INTEGER!, source INTEGER!, author INTEGER!',

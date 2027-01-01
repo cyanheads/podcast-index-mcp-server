@@ -800,7 +800,7 @@ describe('the finished file', () => {
   it('says what it is', () => {
     const meta = db.prepare('SELECT key, value FROM meta ORDER BY key').all<object>();
     expect(meta.map((row) => ({ ...row }))).toEqual([
-      { key: 'schema', value: '3' },
+      { key: 'schema', value: '4' },
       { key: 'shows', value: '200' },
       { key: 'snapshot_date', value: '2026-12-19' },
     ]);
@@ -861,6 +861,7 @@ describe('an owner’s name and email domain', () => {
 describe('a source that is not what it should be', () => {
   const load = (sourcePath: string, target = join(temporaryDirectory(), 'store.sqlite')) =>
     loadStore({
+      replacements: new Map(),
       lookalikes: [],
       recommendations: [],
       report: () => {},

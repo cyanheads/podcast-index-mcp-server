@@ -42,6 +42,32 @@ const details = (...shows: (number | string)[]) => ({
 /** A feed that credits this person. */
 const credited = (name: string) => rss(`<podcast:person>${name}</podcast:person>${item('g1')}`);
 
+it('adds channel-only fields once, without repeating the catalog description', async () => {
+  const { host } = serveShows({
+    7001: rss(
+      '<description><b>Short</b></description><itunes:type>Serial</itunes:type><podcast:txt purpose="verify">private-marker</podcast:txt><podcast:txt purpose="ai-content">false</podcast:txt>',
+    ),
+    7002: rss(
+      '<description>Notes from\nhive number 7002.</description><itunes:type>episodic</itunes:type><item><podcast:txt purpose="ai-content">true</podcast:txt></item>',
+    ),
+  });
+  const result = await ask(podcastGetShows, details(7001, 7002));
+  expect(result.structured.results[0]?.feed).toMatchObject({
+    description: '**Short**',
+    show_type: 'serial',
+    ai_content: false,
+  });
+  const second = result.structured.results[1]?.feed;
+  expect(second?.description).toBeUndefined();
+  expect(second?.ai_content).toBeUndefined();
+  expect(second?.show_type).toBe('episodic');
+  expect(result.blocks).toContainEqual({ kind: 'code', language: 'text', text: '**Short**' });
+  expect(textOf(result.blocks)).toContain('Show type: serial');
+  expect(textOf(result.blocks)).toContain('AI content: no');
+  expect(JSON.stringify(result)).not.toContain('private-marker');
+  expect(host.count).toBe(2);
+});
+
 describe('a call that fails', () => {
   it('has no catalog to look the shows up in', async () => {
     await serveNoCatalog();

@@ -97,6 +97,94 @@ it('pages through literal titles before Catalan variants, with one order for exp
   ]);
 });
 
+it('pages through exact pins, differently spaced titles and ordinary matches once', async () => {
+  const db = await openCatalog(afterAll, {
+    shows: [
+      sourceShow({ id: 1, title: 'Radio Lab' }),
+      sourceShow({ id: 2, title: 'More Radio Lab', popularityScore: 9 }),
+      ...[3, 4, 5, 6].map((id) =>
+        sourceShow({
+          id,
+          title: 'Radiolab',
+          description: id === 6 ? 'radio lab' : '',
+          language: id === 5 ? 'fr' : 'en',
+        }),
+      ),
+      sourceShow({ id: 7, title: 'Radio Lab After Dark' }),
+      sourceShow({ id: 8, title: "d'une" }),
+      sourceShow({ id: 9, title: 'SmartLess' }),
+      sourceShow({ id: 10, title: 'The NoSleep Podcast' }),
+      sourceShow({ id: 11, title: 'Stuff You Should Know' }),
+      sourceShow({ id: 12, title: 'Darknet Diaries' }),
+    ],
+  });
+  const query = 'radio lab';
+  const terms = { all: [['radio'], ['lab']], title: query, spacing: query };
+  expect(db.model.search({ terms })).toEqual([1, 6, 5, 4, 2, 7]);
+  for (const sort of SORTS) {
+    const expected = db.model.search({ terms, sort });
+    for (let offset = 0; offset <= expected.length; offset++)
+      expectPage(db, { query, sort, offset, limit: 1 }, expected);
+  }
+  for (let offset = 0; offset < 9; offset++) {
+    expectPage(db, { query, offset, limit: 2 }, [1, 6, 5, 4, 2, 7]);
+    expectPage(db, { query, offset, limit: 2, sort: 'newest_episode' }, [7, 6, 5, 4, 2, 1]);
+  }
+  expect(db.searchIds({ query, languages: ['en'] })).toEqual([1, 6, 4, 3, 2, 7]);
+  expect(db.searchIds({ query: '"radio lab"' })).toEqual([1, 2, 6, 7]);
+  expect(db.searchIds({ query: 'smart less' })).toEqual([9]);
+  expect(db.searchIds({ query: 'the no sleep podcast' })).toEqual([10]);
+  expect(db.searchIds({ query: 'stuffyoushouldknow' })).toEqual([11]);
+  expect(db.searchIds({ query: 'dark net diaries' })).toEqual([12]);
+  expect(db.searchIds({ query: 'dune' })).toEqual([]);
+  for (const q of ['smart OR less', 'smart less -radio', 'smart AND less', '"smart less"']) {
+    expect(db.searchIds({ query: q })).not.toContain(9);
+  }
+  expect(
+    db.search({ query: 'smart less', searchIn: 'author' }).no_match?.without_filter,
+  ).toContainEqual({ filter: 'search_in', matches: 1 });
+  expect(
+    db.search({ query: 'smart less', languages: ['fr'] }).no_match?.without_filter,
+  ).toContainEqual({ filter: 'languages', matches: 1 });
+});
+
+it('does not let 26 spacing variants displace an exact pin', async () => {
+  const db = await openCatalog(afterAll, {
+    shows: [
+      sourceShow({ id: 1, title: 'History' }),
+      sourceShow({ id: 2, title: 'World History', popularityScore: 9 }),
+      ...Array.from({ length: 26 }, (_, i) => sourceShow({ id: i + 3, title: 'Hi Story' })),
+    ],
+  });
+  expect(db.searchIds({ query: 'history' })).toEqual([1, 2]);
+});
+
+it('orders literals before added spellings even across a page boundary', async () => {
+  const db = await openCatalog(afterAll, {
+    shows: [
+      sourceShow({ id: 1, title: 'E-commerce' }),
+      sourceShow({ id: 2, title: 'Today in E Commerce' }),
+      sourceShow({ id: 3, title: 'Ecommerce', popularityScore: 9 }),
+      sourceShow({ id: 4, title: 'Stories', description: 'Ecommerce' }),
+      sourceShow({ id: 5, title: 'القرآن', popularityScore: 9 }),
+      sourceShow({ id: 6, title: 'قصص القران' }),
+    ],
+  });
+  expect(
+    db.model.search({
+      terms: { all: [['e commerce']], variants: [['ecommerce']], title: 'e commerce' },
+    }),
+  ).toEqual([1, 2, 3, 4]);
+  for (let offset = 0; offset <= 5; offset++)
+    expectPage(db, { query: 'e-commerce', offset, limit: 2 }, [1, 2, 3, 4]);
+  expect(db.searchIds({ query: 'ecommerce' })).toEqual([3, 4, 1]);
+  expect(db.searchIds({ query: '"ecommerce"' })).toEqual([3, 4]);
+  expect(db.searchIds({ query: 'e-commerce -"e-commerce"' })).toEqual([3, 4]);
+  expect(db.searchIds({ query: 'القران' })).toEqual([6, 5]);
+  expect(db.searchIds({ query: '"القران"' })).toEqual([6]);
+  expect(db.searchIds({ query: '-e-commerce' })).toEqual([5, 6]);
+});
+
 describe('the made-up catalog', () => {
   let catalog: OpenCatalog;
   beforeAll(async () => {

@@ -11,6 +11,7 @@ import {
   markdownImage,
   markdownLink,
 } from '@cyanheads/mcp-ts-core/utils';
+import type { Replacement } from '@/services/catalog/catalog-queries.js';
 import type { RelatedShow, Show } from '@/services/catalog/show-record.js';
 import type { ShowReference } from '@/services/catalog/show-reference.js';
 import { wholeNumberSchema } from './limits.js';
@@ -27,6 +28,11 @@ const newestEpisode = z
   .string()
   .optional()
   .describe('As of episodes_as_of, YYYY-MM-DD. The feed may have newer ones.');
+const newestDuration = wholeNumberSchema()
+  .optional()
+  .describe(
+    'Reported seconds of the newest catalog enclosure as of episodes_as_of. It can be stale or atypical. Check individual lengths with podcast_list_episodes.',
+  );
 const episodesAsOf = z
   .string()
   .optional()
@@ -50,7 +56,7 @@ export const showSchema = z
       .string()
       .optional()
       .describe(
-        'As published, with HTML converted to Markdown. The source cuts descriptions at 1,000 characters.',
+        'Catalog description as Markdown. The source cuts descriptions at 1,000 characters. Use podcast_get_shows with feed_details for the publisher’s full text.',
       ),
     website: z.string().optional().describe('The show’s website, from its feed.'),
     feed_url: z.string().describe('RSS feed URL.'),
@@ -71,6 +77,7 @@ export const showSchema = z
     explicit: z.boolean().describe('Whether the catalog marks the show explicit.'),
     episode_count: episodeCount,
     newest_episode: newestEpisode,
+    newest_duration_s: newestDuration,
     oldest_episode: z.string().optional().describe('As of episodes_as_of, YYYY-MM-DD.'),
     episodes_as_of: episodesAsOf,
     added: z.string().optional().describe('When Podcast Index listed it, YYYY-MM-DD.'),
@@ -99,6 +106,7 @@ export const relatedShowSchema = z
     categories,
     episode_count: episodeCount,
     newest_episode: newestEpisode,
+    newest_duration_s: newestDuration,
     episodes_as_of: episodesAsOf,
     popularity,
     recommended_by: recommendedBy,
@@ -176,6 +184,12 @@ export function asOfText(show: Pick<Show, 'episodes_as_of'>): string {
   return `as of ${show.episodes_as_of ?? 'not given'}`;
 }
 
+/** Catalog date with the length only when reported. */
+export function newestText(show: Pick<Show, 'newest_episode' | 'newest_duration_s'>): string {
+  const length = show.newest_duration_s;
+  return `newest ${show.newest_episode ?? 'not given'}${length === undefined ? '' : ` (${length} s)`}`;
+}
+
 /** A show's whole record, below a heading the caller writes. */
 export function showLines(show: Show): string[] {
   const { copy_of: copy } = show;
@@ -183,7 +197,7 @@ export function showLines(show: Show): string[] {
     [
       `Feed ID ${code(show.feed_id)}`,
       `By ${nameText(show.author)}`,
-      `${plural(show.episode_count, 'episode')}, newest ${show.newest_episode ?? 'not given'}, oldest ${show.oldest_episode ?? 'not given'}, ${asOfText(show)}`,
+      `${plural(show.episode_count, 'episode')}, ${newestText(show)}, oldest ${show.oldest_episode ?? 'not given'}, ${asOfText(show)}`,
       `Added ${show.added ?? 'not given'}`,
     ].join(' | '),
     [
@@ -217,7 +231,7 @@ export function showLines(show: Show): string[] {
 export function relatedShowLine(show: RelatedShow, details: readonly string[] = []): string {
   return [
     `- **${nameText(show.title)}** (feed ${code(show.feed_id)}) by ${nameText(show.author)}`,
-    `${plural(show.episode_count, 'episode')}, newest ${show.newest_episode ?? 'not given'}, ${asOfText(show)}`,
+    `${plural(show.episode_count, 'episode')}, ${newestText(show)}, ${asOfText(show)}`,
     `Popularity tier ${show.popularity}`,
     `Recommended by ${count(show.recommended_by)}`,
     `Language: ${nameText(show.language)}`,
@@ -250,8 +264,34 @@ export function sharedIdentifierNotice(matches: readonly SharedIdentifier[]): st
   return `${choices.join(' ')} Use podcast_get_shows with ${matches.length === 1 ? 'that reference' : 'those references'} to list the alternatives.`;
 }
 
+/** A feed ID the caller can check separately. */
+export const replacementSchema = wholeNumberSchema(1)
+  .optional()
+  .describe(
+    'Suggested catalog feed ID for a retired ID. Never read in its place. Episode GUIDs may differ.',
+  );
+
+/** An ID to copy directly into another call. */
+export function replacementLines(id: number | undefined): string[] {
+  return id === undefined ? [] : [`Suggested replacement: feed ${code(id)}`];
+}
+
 /** What to tell a caller whose reference matched no show. */
-export function missGuidance(reference: ShowReference, snapshotDate: string): string {
+export function missDetails(
+  reference: ShowReference,
+  snapshotDate: string,
+  replacement?: Replacement,
+): { guidance: string; replaced_by?: number } {
+  if (!replacement || reference.kind !== 'feed_id')
+    return { guidance: missGuidance(reference, snapshotDate) };
+  const { feed_id: id, title: name } = replacement;
+  return {
+    replaced_by: id,
+    guidance: `Feed ID ${reference.feedId} is retired. Try feed ${id}${name ? ` (${name})` : ''} from the catalog snapshot of ${snapshotDate}. Episode GUIDs may differ.`,
+  };
+}
+
+function missGuidance(reference: ShowReference, snapshotDate: string): string {
   const snapshot = `the catalog snapshot of ${snapshotDate}`;
   switch (reference.kind) {
     case 'feed_id':
